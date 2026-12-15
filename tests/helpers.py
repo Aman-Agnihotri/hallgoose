@@ -20,6 +20,14 @@ if str(ENGINE) not in sys.path:
 BASH = shutil.which("bash")
 
 
+def rmtree(path):
+    """Removes a tree, including git's read-only object files on Windows."""
+    def onerr(func, p, _exc):
+        os.chmod(p, 0o700)
+        func(p)
+    shutil.rmtree(path, onerror=onerr)
+
+
 def run(cmd, cwd, env=None, input=None, check=False):
     e = os.environ.copy()
     if env:
@@ -86,10 +94,7 @@ class Project:
         p.write_text(text, encoding="utf-8")
 
     def close(self):
-        def onerr(func, path, _exc):
-            os.chmod(path, 0o700)
-            func(path)
-        shutil.rmtree(self.tmp, onerror=onerr)
+        rmtree(self.tmp)
 
 
 class ProjectTest(unittest.TestCase):

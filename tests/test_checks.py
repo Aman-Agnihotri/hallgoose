@@ -11,7 +11,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 
-from helpers import BASH, ProjectTest, git, run
+from helpers import BASH, ProjectTest, git, rmtree, run
 
 KEY_HEADER = "-----BEGIN RSA " + "PRIVATE KEY-----"
 
@@ -225,7 +225,7 @@ class StopStep(ProjectTest):
         self.assertIn("attribution trailer", self.stop()["reason"])
 
     def test_no_git_fails_closed_and_attempts_are_capped(self):
-        shutil.rmtree(os.path.join(self.p.root, ".git"))
+        rmtree(os.path.join(self.p.root, ".git"))
         self.assertEqual(self.stop()["rule"], "stop-no-git")
         self.assertEqual(self.stop(attempt=6)["decision"], "allow")
 
