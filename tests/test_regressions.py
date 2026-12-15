@@ -17,6 +17,10 @@ P1   one rollback covers every failure after the branch switch
 P1   pre-commit in a locked worktree blocks in every mode
 P2   a bare 'vercel' deploys, so it is human-only
 P2   GitLab's noun 'merge request' is not a merge (save_merge_request_review)
+
+Phase 1.2, third round:
+P1   a git switch that fails after changing branches (post-checkout hook) is rolled back
+P2   leading whitespace never hides a human-only command
 """
 
 import json
@@ -769,6 +773,101 @@ class MergeRequestIsANoun(ProjectTest):
             with self.subTest(tool=tool):
                 self.assertIsNone(mcp_actions.human_only(tool))
         self.assertEqual(mcp_actions.action_words("save_merge_request_review"), ["save", "mr", "review"])
+
+
+def _post_checkout_hook(root, body):
+    hooks = Path(git(root, "rev-parse", "--git-path", "hooks").stdout.strip())
+    if not hooks.is_absolute():
+        hooks = Path(root) / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "post-checkout"
+    hook.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    git(root, "config", "--unset", "core.hooksPath", check=False)
+
+
+class SwitchThatFailsAfterMoving(ProjectTest):
+    """Git switches branches, then a failing post-checkout hook makes it exit non-zero."""
+
+    def setUp(self):
+        super().setUp()
+        self.p.write(".hallgoose/scopes/notes.txt", "notes/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "notes scope")
+        scoped(self.p, "docs")
+        self.before = (self.p.hg / "scope-active.txt").read_bytes()
+
+    def branch(self):
+        return git(self.p.root, "branch", "--show-current").stdout.strip()
+
+    def assert_back_on_docs(self, p):
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.branch(), "work/docs", p.stdout)
+        self.assertEqual((self.p.hg / "scope-active.txt").read_bytes(), self.before)
+        self.assertIn("back to its previous state on work/docs", p.stdout)
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["decision"], "allow")
+
+    def test_hook_fails_on_the_way_in_only(self):
+        _post_checkout_hook(self.p.root, 'test "$(git branch --show-current)" = work/notes && exit 1\nexit 0\n')
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertIn("could not switch to work/notes", p.stdout)
+        self.assert_back_on_docs(p)
+        self.assertFalse(git(self.p.root, "branch", "--list", "work/notes").stdout.strip())
+
+    def test_hook_fails_both_ways(self):
+        _post_checkout_hook(self.p.root, "exit 1\n")
+        git(self.p.root, "branch", "work/notes")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assert_back_on_docs(p)
+
+    def test_hook_that_fails_and_strands_the_worktree_locks_it(self):
+        # The hook moves HEAD away again whenever it runs, so going back can never be confirmed.
+        _post_checkout_hook(self.p.root, "git switch -q --detach HEAD >/dev/null 2>&1\nexit 1\n")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("worktree is locked", p.stdout)
+        self.assertFalse((self.p.hg / "scope-active.txt").exists())
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["rule"], "locked-worktree")
+
+    def test_success_is_checked_against_the_real_head(self):
+        real_git = scope_cmd.G.git
+
+        def switch_does_nothing(root, *args, **kw):
+            if args[:1] == ("switch",) and args[-1] == "work/notes":
+                return ""
+            return real_git(root, *args, **kw)
+
+        buf = StringIO()
+        with redirect_stdout(buf), mock.patch.object(scope_cmd.G, "git", side_effect=switch_does_nothing):
+            code = scope_cmd.set_scope("notes", root=self.p.root, branch=True)
+        self.assertEqual(code, 1, buf.getvalue())
+        self.assertIn("git reported success", buf.getvalue())
+        self.assertEqual(self.branch(), "work/docs")
+        self.assertEqual((self.p.hg / "scope-active.txt").read_bytes(), self.before)
+
+
+class LeadingWhitespace(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        scoped(self.p)
+
+    def test_indented_human_only_commands_are_denied_in_every_mode(self):
+        cmds = ("vercel", "vercel --yes", "npx vercel", "netlify deploy --prod", "fly deploy", "firebase deploy",
+                "gcloud run deploy web", "git push origin work/docs", "git merge main", "terraform apply")
+        for mode in ("standard", "audit"):
+            self.p.set_mode(mode)
+            for cmd in cmds:
+                for pad in ("  ", "\t", " \t  ", "\u00a0"):
+                    with self.subTest(mode=mode, cmd=cmd, pad=repr(pad)):
+                        v = self.p.guard({"kind": "shell", "command": pad + cmd})
+                        self.assertEqual((v["decision"], v["category"]), ("deny", "human-only"), json.dumps(v))
+                        v = self.p.guard({"kind": "shell", "command": "ls docs\n" + pad + cmd})
+                        self.assertEqual(v["decision"], "deny", json.dumps(v))
+
+    def test_indented_harmless_commands_stay_allowed(self):
+        for cmd in ("  vercel logs web", "\tls docs", "   git status"):
+            with self.subTest(cmd=repr(cmd)):
+                self.assertEqual(self.p.guard({"kind": "shell", "command": cmd})["decision"], "allow")
 
 
 if __name__ == "__main__":

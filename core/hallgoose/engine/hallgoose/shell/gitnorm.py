@@ -219,5 +219,7 @@ def normalize(command: str) -> GitNorm:
     # -C dirs count only where they are not just a de-quoted spelling of one already found.
     seen = set(cd1) | {dequote(d) for d in cd1}
     cdirs = cd1 + [d for d in cd2 if d not in seen]
-    lines = (_blank(out1) + "\n" + _blank(out2)).split("\n")
+    # Leading whitespace (spaces, tabs, any indentation) is dropped from every analysis line,
+    # so a rule anchored at the start of a command sees '  vercel' as 'vercel'.
+    lines = [l.lstrip() for l in (_blank(out1) + "\n" + _blank(out2)).split("\n")]
     return GitNorm(out1, lines, cdirs, deny[0], deny[1], deny[2])

@@ -445,3 +445,14 @@ mcp-gitlab-mr-create-not-a-merge	standard	docs	mcp	mcp__gitlab__create_merge_req
 audit-mcp-gitlab-accept-mr-still-blocked	audit	docs	mcp	mcp__gitlab__accept_merge_request	deny	mcp-human-only
 audit-mcp-gitlab-mr-merge-still-blocked	audit	docs	mcp	mcp__gitlab__merge_request_merge	deny	mcp-human-only
 audit-mcp-gitlab-mr-auto-merge-still-blocked	audit	docs	mcp	mcp__gitlab__set_merge_request_auto_merge	deny	mcp-human-only
+cli-vercel-indented-blocked	standard	docs	shell	   vercel	deny	vercel-default
+audit-cli-vercel-indented-still-blocked	audit	docs	shell	  vercel --yes	deny	vercel-default
+cli-vercel-env-prefix-blocked	standard	docs	shell	VERCEL_ORG_ID=team vercel	deny	vercel-default
+cli-vercel-bin-path-blocked	standard	docs	shell	./node_modules/.bin/vercel	deny	vercel-default
+cli-vercel-time-wrapper-blocked	standard	docs	shell	time vercel	deny	vercel-default
+cli-vercel-after-newline-indented-blocked	standard	docs	shell	cd apps/web &&   vercel	deny	vercel-default
+cli-netlify-indented-blocked	standard	docs	shell	   netlify deploy --prod	deny	cli-deploy
+audit-cli-fly-indented-still-blocked	audit	docs	shell	  fly deploy	deny	cli-deploy
+git-push-indented-blocked	standard	docs	shell	    git push origin work/docs	deny	git-push
+audit-terraform-indented-still-blocked	audit	docs	shell	  terraform apply	deny	terraform
+cli-vercel-indented-logs-allowed	standard	docs	shell	   vercel logs web	allow	-
