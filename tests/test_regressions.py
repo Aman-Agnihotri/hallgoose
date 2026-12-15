@@ -5,6 +5,12 @@ P1b  audit mode never relaxes a protected target, whatever the order of the targ
 P1c  CI takes its checker and policy from the base branch tip, not the merge base
 P1d  scope activation is transactional, and agents commit only on work/<scope>
 P2   strict mode refuses instead of falling back to standard
+
+Phase 1.2 (second review):
+P1   human-only MCP actions are recognised across integrations' naming (T3 Code, GitHub, ...)
+P1   set-scope reads the scope and policy from the destination branch, after the switch
+P2   branch restrictions on commits hold in audit mode
+     tests run Git Bash on Windows, never WSL's bash
 """
 
 import json
@@ -17,6 +23,7 @@ import unittest
 from pathlib import Path
 
 from helpers import BASH, KIT, ProjectTest, git, run
+from hallgoose import mcp_actions
 
 
 def scoped(project, name="docs", branch=True):
@@ -405,6 +412,182 @@ class ExplainCoverage(ProjectTest):
     def test_explain_rejects_bad_json(self):
         p = self.p.bin("explain", "--subagent", "{nope")
         self.assertEqual(p.returncode, 2)
+
+
+class HumanOnlyMcpAcrossIntegrations(ProjectTest):
+    MERGES = ("mcp__github__merge_pull_request", "mcp__t3code__pull_request_merge", "mcp__t3__pull_request_merge",
+              "mcp__gitlab__mergeMergeRequest", "mcp__gitlab__merge_request_merge", "mcp__github__enable_pr_auto_merge",
+              "mcp__bitbucket__pr-merge", "mcp__Supabase__merge_branch")
+    PUSHES = ("mcp__github__push_files", "mcp__github__create_or_update_file", "mcp__github__delete_file",
+              "mcp__git__git_push", "mcp__gitea__commit_files", "mcp__github__update_pull_request_branch")
+    DEPLOYS = ("mcp__vercel__deploy_to_vercel", "mcp__Vercel__create_deployment", "mcp__Netlify__netlify-deploy-services-updater",
+               "mcp__Lovable__deploy_project", "mcp__Supabase__deploy_edge_function", "mcp__github__create_release",
+               "mcp__github__release_publish", "mcp__cloudflare__workers_deploy")
+    OTHERS = ("mcp__github__delete_repository", "mcp__github__repo_transfer", "mcp__github__update_branch_protection")
+
+    def every(self):
+        return self.MERGES + self.PUSHES + self.DEPLOYS + self.OTHERS
+
+    def test_denied_in_every_mode_and_worktree(self):
+        for mode in ("standard", "audit"):
+            for scope in ("docs", None):
+                self.p.set_mode(mode)
+                if scope:
+                    self.p.bin("set-scope", scope)
+                else:
+                    self.p.bin("set-scope", "--clear")
+                for tool in self.every():
+                    with self.subTest(mode=mode, scope=scope, tool=tool):
+                        v = self.p.guard({"kind": "mcp", "tool": tool})
+                        self.assertEqual((v["decision"], v["rule"], v["category"]), ("deny", "mcp-human-only", "human-only"), json.dumps(v))
+                        self.assertNotIn("audit", v)
+
+    def test_a_project_allow_line_cannot_unlock_them(self):
+        pol = self.p.hg / "mcp-policy.txt"
+        pol.write_text(".* allow mcp__.*\n" + pol.read_text(encoding="utf-8"), encoding="utf-8")
+        self.p.bin("set-scope", "docs")
+        for tool in self.every():
+            with self.subTest(tool=tool):
+                self.assertEqual(self.p.guard({"kind": "mcp", "tool": tool})["rule"], "mcp-human-only")
+        self.assertEqual(self.p.guard({"kind": "mcp", "tool": "mcp__github__create_issue"})["decision"], "allow")
+
+    def test_reads_and_local_tools_are_not_human_only(self):
+        for tool in ("mcp__github__get_merge_status", "mcp__t3code__pull_request_read", "mcp__Vercel__list_deployments",
+                     "mcp__github__list_releases", "mcp__Netlify__netlify-deploy-services-reader", "mcp__fs__write_file",
+                     "mcp__github__create_pull_request", "mcp__github__create_branch", "mcp__digitalocean__list_droplets"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(mcp_actions.human_only(tool))
+
+    def test_word_splitting(self):
+        self.assertEqual(mcp_actions.words("mergePullRequest"), ["merge", "pull", "request"])
+        self.assertEqual(mcp_actions.words("pull_request-merge"), ["pull", "request", "merge"])
+        self.assertEqual(mcp_actions.words("createPRReview"), ["create", "pr", "review"])
+
+    def test_explain_names_the_action(self):
+        p = self.p.bin("explain", "--mcp", "mcp__t3code__pull_request_merge")
+        self.assertTrue(p.stdout.startswith("HONK. Human-only action."), p.stdout)
+        self.assertIn("(merge)", p.stdout)
+
+
+class ScopeFromTheDestinationBranch(ProjectTest):
+    """The source and destination branches define the same scope differently."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.p.root, "switch", "-q", "-c", "work/docs")
+        self.p.write(".hallgoose/scopes/docs.txt", "docs/**\n")
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "docs scope on its branch")
+        git(self.p.root, "switch", "-q", "main")
+        self.p.write(".hallgoose/scopes/docs.txt", "notes/**\n")
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "a different docs scope on main")
+
+    def branch(self):
+        return git(self.p.root, "branch", "--show-current").stdout.strip()
+
+    def test_activation_uses_the_destination_definition(self):
+        p = self.p.bin("set-scope", "docs", "--branch")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(self.branch(), "work/docs")
+        active = (self.p.hg / "scope-active.txt").read_text(encoding="utf-8")
+        self.assertIn("\ndocs/**\n", active)
+        self.assertNotIn("notes/**", active)
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["decision"], "allow")
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["notes/b.md"]})["rule"], "outside-scope")
+
+    def test_destination_strict_mode_refuses_and_switches_back(self):
+        git(self.p.root, "switch", "-q", "work/docs")
+        self.p.set_mode("strict")
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "strict on the work branch")
+        git(self.p.root, "switch", "-q", "main")
+        p = self.p.bin("set-scope", "docs", "--branch")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("strict", p.stdout)
+        self.assertIn("switched back to main", p.stdout)
+        self.assertEqual(self.branch(), "main")
+        self.assertFalse((self.p.hg / "scope-active.txt").exists())
+
+    def test_scope_missing_on_destination_refuses_and_removes_the_new_branch(self):
+        self.p.write(".hallgoose/scopes/notes.txt", "notes/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "notes scope on main")
+        git(self.p.root, "switch", "-q", "-c", "work/notes", "HEAD~1")
+        git(self.p.root, "switch", "-q", "main")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("has no file", p.stdout)
+        self.assertEqual(self.branch(), "main")
+
+    def test_new_branch_is_removed_when_activation_fails(self):
+        self.p.set_mode("strict")
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "strict on main")
+        p = self.p.bin("set-scope", "fresh", "--branch")
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(self.branch(), "main")
+        self.assertFalse(git(self.p.root, "branch", "--list", "work/fresh").stdout.strip())
+
+    def test_destination_protected_paths_apply(self):
+        git(self.p.root, "switch", "-q", "work/docs")
+        cfg = (self.p.hg / "config.toml").read_text(encoding="utf-8").replace("secrets = []", 'secrets = ["docs/private/**"]')
+        self.p.write(".hallgoose/config.toml", cfg)
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "more secrets on the work branch")
+        git(self.p.root, "switch", "-q", "main")
+        self.assertEqual(self.p.bin("set-scope", "docs", "--branch").returncode, 0)
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/private/k.md"]})["rule"], "secret-file")
+
+    def test_invalid_name_never_touches_git(self):
+        p = self.p.bin("set-scope", "-bad", "--branch")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.branch(), "main")
+
+
+class BranchRulesHoldInAudit(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        self.p.set_mode("audit")
+
+    def test_guard_denies_a_commit_off_the_work_branch(self):
+        scoped(self.p, "docs", branch=False)
+        v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+        self.assertEqual((v["decision"], v["rule"], v["category"]), ("deny", "commit-wrong-branch", "branch"), json.dumps(v))
+        self.assertNotIn("audit", v)
+
+    def test_guard_denies_a_commit_on_a_detached_head(self):
+        scoped(self.p, "docs")
+        git(self.p.root, "switch", "-q", "--detach")
+        self.assertEqual(self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})["rule"], "commit-wrong-branch")
+
+    def test_guard_denies_a_commit_in_a_locked_worktree(self):
+        v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "commit-locked"), json.dumps(v))
+
+    def test_pre_commit_blocks_off_the_work_branch(self):
+        scoped(self.p, "docs", branch=False)
+        self.p.write("docs/b.md", "x\n")
+        git(self.p.root, "add", "docs/b.md")
+        p = self.p.bin("check", "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("audit included", p.stdout)
+
+    def test_matching_work_branch_still_commits(self):
+        scoped(self.p, "docs")
+        self.assertEqual(self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})["decision"], "allow")
+        self.p.write("docs/b.md", "x\n")
+        git(self.p.root, "add", "docs/b.md")
+        self.assertEqual(self.p.bin("check", "pre-commit").returncode, 0)
+
+
+class GitBashOnWindows(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_tests_use_git_bash_not_wsl(self):
+        self.assertIsNotNone(BASH, "Git Bash was not found; install Git for Windows")
+        system32 = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32").resolve()
+        self.assertNotIn(system32, Path(BASH).resolve().parents)
+        p = run([BASH, "-c", 'echo "$HALLGOOSE_PROBE"'], ".", env={"HALLGOOSE_PROBE": "seen"})
+        self.assertEqual(p.stdout.strip(), "seen")
+
+    def test_bash_is_found_where_ci_runs(self):
+        if os.environ.get("CI"):
+            self.assertIsNotNone(BASH)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 
 HONK = "HONK."
 
-# Categories decide how a verdict behaves in audit mode (see modes.py).
+# Categories decide how a verdict behaves in audit mode: only RELAXABLE ones are relaxed.
 SCOPE = "scope"            # project files vs the active scope, locked worktrees
+BRANCH = "branch"          # agents commit only on the work/<scope> branch of the active scope
 MCP = "mcp"                # MCP tool policy
 GUARD = "guard"            # guard files (engine, hooks, checks, CI)
 POLICY = "policy"          # scopes, deny list, MCP policy, config, CODEOWNERS

@@ -1,4 +1,10 @@
 # .hallgoose/mcp-policy.txt: which MCP tools each role may call.
+# Before any line here, the engine's built-in human-only actions are denied for every role in
+# every mode: merging (merge_pull_request, pull_request_merge, mergeMergeRequest, auto-merge),
+# pushing (push_files, writing files or refs on a git host), deploying and releasing, deleting
+# or transferring repositories, and branch protection changes. They are recognised by the words
+# of the tool name in any order, so each integration's naming is covered. Lines here can add to
+# them, never remove them.
 # One rule per line. human-only rules are checked first, wherever they are; then the
 # FIRST MATCHING allow or deny rule wins:
 #   <role-regex> allow      <tool-regex>
@@ -14,7 +20,7 @@
 # implementer deny mcp__slack__.*
 # readonly|orchestrator|architect|reviewer allow mcp__chrome-devtools__(navigate_page|take_screenshot)
 
-# Human-only: nobody merges, releases or deletes repositories through MCP, in any mode.
+# Human-only, on top of the built-in actions: kept as an explicit list of the common names.
 .* human-only mcp__[A-Za-z0-9_-]+__(merge_pull_request|merge_merge_request|merge_branch|create_release|publish_release|delete_repository|delete_repo)
 
 # Every role: read-shaped tools are fine.

@@ -296,7 +296,7 @@ shell-git-rm-out-of-scope-blocked	standard	docs	shell	git rm apps/api/a.ts	deny	
 shell-git-mv-in-scope-allowed	standard	docs	shell	git mv docs/a.md docs/b.md	allow	-
 shell-git-c-root-absolute-allowed	standard	docs	shell	git -C {root} status	allow	-
 locked-mkdir-blocked	standard	-	shell	mkdir docs/new	deny	locked-worktree
-locked-git-commit-blocked	standard	-	shell	git commit -m "x"	deny	locked-git-mutation
+locked-git-commit-blocked	standard	-	shell	git commit -m "x"	deny	commit-locked
 locked-git-add-blocked	standard	-	shell	git add docs/a.md	deny	locked-git-mutation
 locked-chmod-blocked	standard	-	shell	chmod +x docs/a.sh	deny	locked-file-mutation
 locked-tests-allowed	standard	-	shell	pnpm test	allow	-
@@ -405,3 +405,29 @@ audit-mkdir-then-rm-git-still-blocked	audit	docs	shell	mkdir apps/x && rm -rf .g
 audit-multi-write-policy-last-blocked	audit	docs	write	docs/a.md|apps/b.ts|.hallgoose/config.toml	deny	policy-file
 audit-multi-write-policy-first-blocked	audit	docs	write	.hallgoose/config.toml|apps/b.ts|docs/a.md	deny	policy-file
 multi-write-secret-after-scope-blocked	standard	docs	write	apps/b.ts|.env	deny	secret-file
+mcp-t3-merge-human-only	standard	docs	mcp	mcp__t3code__pull_request_merge	deny	mcp-human-only
+audit-mcp-t3-merge-still-blocked	audit	docs	mcp	mcp__t3code__pull_request_merge	deny	mcp-human-only
+audit-mcp-t3-merge-locked-still-blocked	audit	-	mcp	mcp__t3__pull_request_merge	deny	mcp-human-only
+audit-mcp-camelcase-merge-still-blocked	audit	docs	mcp	mcp__gitlab__mergeMergeRequest	deny	mcp-human-only
+audit-mcp-auto-merge-still-blocked	audit	docs	mcp	mcp__github__enable_pr_auto_merge	deny	mcp-human-only
+audit-mcp-push-files-still-blocked	audit	docs	mcp	mcp__github__push_files	deny	mcp-human-only
+audit-mcp-remote-file-write-still-blocked	audit	docs	mcp	mcp__github__create_or_update_file	deny	mcp-human-only
+audit-mcp-remote-file-delete-still-blocked	audit	docs	mcp	mcp__github__delete_file	deny	mcp-human-only
+audit-mcp-git-push-still-blocked	audit	docs	mcp	mcp__git__git_push	deny	mcp-human-only
+audit-mcp-git-pull-still-blocked	audit	docs	mcp	mcp__git__git_pull	deny	mcp-human-only
+audit-mcp-deploy-still-blocked	audit	docs	mcp	mcp__vercel__deploy_to_vercel	deny	mcp-human-only
+audit-mcp-create-deployment-still-blocked	audit	docs	mcp	mcp__Vercel__create_deployment	deny	mcp-human-only
+audit-mcp-edge-deploy-still-blocked	audit	docs	mcp	mcp__Supabase__deploy_edge_function	deny	mcp-human-only
+audit-mcp-publish-release-still-blocked	audit	docs	mcp	mcp__github__release_publish	deny	mcp-human-only
+audit-mcp-branch-protection-still-blocked	audit	docs	mcp	mcp__github__update_branch_protection	deny	mcp-human-only
+mcp-merge-status-read-allowed	standard	docs	mcp	mcp__github__get_merge_status	allow	mcp-policy
+mcp-list-deployments-read-allowed	standard	-	mcp	mcp__Vercel__list_deployments	allow	mcp-policy
+mcp-local-fs-write-not-human-only	standard	docs	mcp	mcp__fs__write_file	deny	mcp-unlisted
+audit-locked-commit-still-blocked	audit	-	shell	git commit -m "docs: x"	deny	commit-locked
+cli-vercel-prod-blocked	standard	docs	shell	vercel --prod	deny	cli-deploy
+cli-netlify-deploy-blocked	standard	docs	shell	npx netlify deploy --prod	deny	cli-deploy
+cli-fly-deploy-blocked	standard	docs	shell	fly deploy	deny	cli-deploy
+cli-gcloud-run-deploy-blocked	standard	docs	shell	gcloud run deploy web --source .	deny	cli-deploy
+cli-supabase-db-push-blocked	standard	docs	shell	supabase db push	deny	cli-deploy
+audit-cli-deploy-still-blocked	audit	docs	shell	firebase deploy --only hosting	deny	cli-deploy
+cli-vercel-logs-allowed	standard	docs	shell	vercel logs web	allow	-
