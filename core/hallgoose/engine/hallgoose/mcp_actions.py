@@ -54,16 +54,37 @@ def is_git_host(server: str) -> bool:
     return any(h in flat for h in GIT_HOST_NAMES) or bool(set(words(server)) & GIT_HOST_WORDS)
 
 
+def action_words(op: str) -> list[str]:
+    """The words of an operation, with the noun 'merge request' (GitLab's pull request) folded to 'mr'.
+
+    save_merge_request_review -> save, mr, review (a review, not a merge); merge_merge_request
+    and merge_request_merge keep their verb 'merge'.
+    """
+    ws = words(op)
+    out = []
+    i = 0
+    while i < len(ws):
+        if ws[i] == "merge" and i + 1 < len(ws) and ws[i + 1] in ("request", "requests"):
+            out.append("mr")
+            i += 2
+            continue
+        out.append(ws[i])
+        i += 1
+    return out
+
+
 def human_only(tool: str) -> str | None:
     """The human-only class of an MCP tool ('merge', 'push', 'deploy', ...), or None."""
     server, op = split_tool(tool)
-    w = set(words(op))
+    w = set(action_words(op))
     if not w:
         return None
     if w & READ_WORDS and not w & MUTATING_WORDS:
         return None
     if w & {"merge", "merges", "automerge"}:
         return "merge"
+    if "mr" in w and "accept" in w:
+        return "merge"        # GitLab merges a merge request by accepting it
     if "push" in w:
         return "push"
     if w & DEPLOY_WORDS:

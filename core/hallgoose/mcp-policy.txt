@@ -3,7 +3,8 @@
 # every mode: merging (merge_pull_request, pull_request_merge, mergeMergeRequest, auto-merge),
 # pushing (push_files, writing files or refs on a git host), deploying and releasing, deleting
 # or transferring repositories, and branch protection changes. They are recognised by the words
-# of the tool name in any order, so each integration's naming is covered. Lines here can add to
+# of the tool name in any order, so each integration's naming is covered (GitLab's noun "merge
+# request" is not a merge: save_merge_request_review is a review). Lines here can add to
 # them, never remove them.
 # One rule per line. human-only rules are checked first, wherever they are; then the
 # FIRST MATCHING allow or deny rule wins:

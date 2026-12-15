@@ -11,6 +11,12 @@ P1   human-only MCP actions are recognised across integrations' naming (T3 Code,
 P1   set-scope reads the scope and policy from the destination branch, after the switch
 P2   branch restrictions on commits hold in audit mode
      tests run Git Bash on Windows, never WSL's bash
+
+Phase 1.2, second round (PR 4 review):
+P1   one rollback covers every failure after the branch switch
+P1   pre-commit in a locked worktree blocks in every mode
+P2   a bare 'vercel' deploys, so it is human-only
+P2   GitLab's noun 'merge request' is not a merge (save_merge_request_review)
 """
 
 import json
@@ -20,10 +26,13 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from helpers import BASH, KIT, ProjectTest, git, run
-from hallgoose import mcp_actions
+from hallgoose import mcp_actions, scope_cmd
 
 
 def scoped(project, name="docs", branch=True):
@@ -502,7 +511,7 @@ class ScopeFromTheDestinationBranch(ProjectTest):
         p = self.p.bin("set-scope", "docs", "--branch")
         self.assertEqual(p.returncode, 2, p.stdout)
         self.assertIn("strict", p.stdout)
-        self.assertIn("switched back to main", p.stdout)
+        self.assertIn("back to its previous state on main", p.stdout)
         self.assertEqual(self.branch(), "main")
         self.assertFalse((self.p.hg / "scope-active.txt").exists())
 
@@ -588,6 +597,178 @@ class GitBashOnWindows(unittest.TestCase):
     def test_bash_is_found_where_ci_runs(self):
         if os.environ.get("CI"):
             self.assertIsNotNone(BASH)
+
+
+class OneRollbackForEveryFailure(ProjectTest):
+    """work/docs grants docs/**; every failed activation of 'notes' must leave exactly that."""
+
+    def setUp(self):
+        super().setUp()
+        self.p.write(".hallgoose/scopes/notes.txt", "notes/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "notes scope")
+        scoped(self.p, "docs")
+        self.before = (self.p.hg / "scope-active.txt").read_bytes()
+
+    def branch(self):
+        return git(self.p.root, "branch", "--show-current").stdout.strip()
+
+    def assert_unchanged(self, out, created=None):
+        self.assertEqual(self.branch(), "work/docs", out)
+        self.assertEqual((self.p.hg / "scope-active.txt").read_bytes(), self.before, out)
+        self.assertEqual(sorted(f.name for f in self.p.hg.glob("scope-active*")), ["scope-active.txt"])
+        if created:
+            self.assertFalse(git(self.p.root, "branch", "--list", created).stdout.strip(), out)
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["decision"], "allow")
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["notes/b.md"]})["rule"], "outside-scope")
+        self.assertIn("back to its previous state", out)
+
+    def in_process(self, *patches):
+        buf = StringIO()
+        with redirect_stdout(buf):
+            for p in patches:
+                p.start()
+            try:
+                code = scope_cmd.set_scope("notes", root=self.p.root, branch=True)
+            finally:
+                for p in patches:
+                    p.stop()
+        return code, buf.getvalue()
+
+    def test_utf16_scope_on_an_existing_destination_branch(self):
+        git(self.p.root, "switch", "-q", "-c", "work/notes")
+        Path(self.p.root, ".hallgoose", "scopes", "notes.txt").write_bytes("notes/**\n".encode("utf-16"))
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "utf-16 scope")
+        git(self.p.root, "switch", "-q", "work/docs")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("UTF-8", p.stdout)
+        self.assert_unchanged(p.stdout)
+
+    def test_utf16_policy_file_on_the_destination(self):
+        git(self.p.root, "switch", "-q", "-c", "work/notes")
+        pol = Path(self.p.root, ".hallgoose", "mcp-policy.txt")
+        pol.write_bytes(pol.read_text(encoding="utf-8").encode("utf-16"))
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "utf-16 policy")
+        git(self.p.root, "switch", "-q", "work/docs")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assert_unchanged(p.stdout)
+
+    def test_self_test_failure_on_a_new_branch(self):
+        code, out = self.in_process(mock.patch.object(scope_cmd, "_self_test", return_value=["simulated"]))
+        self.assertEqual(code, 1, out)
+        self.assertIn("SELF-TEST FAILED: simulated", out)
+        self.assert_unchanged(out, created="work/notes")
+
+    def test_failed_atomic_write(self):
+        real_replace = os.replace
+        calls = []
+
+        def fail_first(src, dst):
+            calls.append(dst)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        code, out = self.in_process(mock.patch.object(scope_cmd.os, "replace", side_effect=fail_first))
+        self.assertEqual(code, 1, out)
+        self.assertIn("disk full", out)
+        self.assert_unchanged(out, created="work/notes")
+
+    def test_unexpected_exception_while_loading(self):
+        code, out = self.in_process(mock.patch.object(scope_cmd, "load_policy", side_effect=RuntimeError("boom")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("failed unexpectedly", out)
+        self.assert_unchanged(out, created="work/notes")
+
+    def test_interrupt_rolls_back_and_is_raised(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.in_process(mock.patch.object(scope_cmd, "_self_test", side_effect=KeyboardInterrupt))
+        self.assertEqual(self.branch(), "work/docs")
+        self.assertEqual((self.p.hg / "scope-active.txt").read_bytes(), self.before)
+
+    def test_without_a_switch_the_previous_scope_comes_back(self):
+        buf = StringIO()
+        with redirect_stdout(buf), mock.patch.object(scope_cmd, "_self_test", return_value=["simulated"]):
+            code = scope_cmd.set_scope("notes", root=self.p.root, branch=False)
+        self.assertEqual(code, 1)
+        self.assert_unchanged(buf.getvalue())
+
+    def test_failed_switch_back_locks_the_worktree(self):
+        real_git = scope_cmd.G.git
+
+        def git_fails_going_back(root, *args, **kw):
+            if args[:2] == ("switch", "work/docs"):
+                raise scope_cmd.G.GitError("simulated")
+            return real_git(root, *args, **kw)
+
+        code, out = self.in_process(mock.patch.object(scope_cmd, "_self_test", return_value=["simulated"]),
+                                    mock.patch.object(scope_cmd.G, "git", side_effect=git_fails_going_back))
+        self.assertEqual(code, 1, out)
+        self.assertIn("worktree is locked", out)
+        self.assertFalse((self.p.hg / "scope-active.txt").exists())
+
+
+class LockedPreCommitInEveryMode(ProjectTest):
+    def test_locked_worktree_blocks_in_every_mode(self):
+        self.p.write("docs/b.md", "x\n")
+        git(self.p.root, "add", "docs/b.md")
+        for mode in ("standard", "audit"):
+            with self.subTest(mode=mode):
+                self.p.set_mode(mode)
+                p = self.p.bin("check", "pre-commit")
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertIn("locked", p.stdout)
+                self.assertIn("audit included", p.stdout)
+                v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+                self.assertEqual(v["rule"], "commit-locked")
+
+
+class VercelDefaultDeploys(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        scoped(self.p)
+
+    def test_bare_and_path_invocations_are_human_only_in_every_mode(self):
+        for mode in ("standard", "audit"):
+            self.p.set_mode(mode)
+            for cmd in ("vercel", "vercel .", "vercel apps/web --yes", "npx vercel", "pnpm dlx vercel", "vc",
+                        "cd apps/web && vercel", "vercel --prod", "vercel deploy", "vercel promote x"):
+                with self.subTest(mode=mode, cmd=cmd):
+                    v = self.p.guard({"kind": "shell", "command": cmd})
+                    self.assertEqual((v["decision"], v["category"]), ("deny", "human-only"), json.dumps(v))
+
+    def test_read_and_local_subcommands_stay_allowed(self):
+        for cmd in ("vercel logs web", "vercel env ls", "vercel inspect x", "vercel ls", "vercel --version",
+                    "vercel build", "cat vercel.json", "ls vercel", "echo vercel"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.p.guard({"kind": "shell", "command": cmd})["decision"], "allow")
+
+
+class MergeRequestIsANoun(ProjectTest):
+    def test_an_allowed_gitlab_review_tool_is_not_a_merge(self):
+        scoped(self.p)
+        pol = self.p.hg / "mcp-policy.txt"
+        pol.write_text("implementer allow mcp__gitlab__save_merge_request_review\n" + pol.read_text(encoding="utf-8"), encoding="utf-8")
+        for mode in ("standard", "audit"):
+            self.p.set_mode(mode)
+            with self.subTest(mode=mode):
+                v = self.p.guard({"kind": "mcp", "tool": "mcp__gitlab__save_merge_request_review"})
+                self.assertEqual((v["decision"], v["rule"]), ("allow", "mcp-policy"), json.dumps(v))
+
+    def test_merging_a_merge_request_is_still_human_only(self):
+        for tool in ("mcp__gitlab__merge_merge_request", "mcp__gitlab__mergeMergeRequest", "mcp__gitlab__merge_request_merge",
+                     "mcp__gitlab__accept_merge_request", "mcp__gitlab__set_merge_request_auto_merge"):
+            with self.subTest(tool=tool):
+                self.assertEqual(mcp_actions.human_only(tool), "merge")
+
+    def test_other_merge_request_nouns(self):
+        for tool in ("mcp__gitlab__create_merge_request", "mcp__gitlab__update_merge_request",
+                     "mcp__gitlab__create_merge_request_note", "mcp__gitlab__get_merge_request_diffs"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(mcp_actions.human_only(tool))
+        self.assertEqual(mcp_actions.action_words("save_merge_request_review"), ["save", "mr", "review"])
 
 
 if __name__ == "__main__":

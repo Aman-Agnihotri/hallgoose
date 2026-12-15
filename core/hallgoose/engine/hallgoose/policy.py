@@ -91,6 +91,8 @@ class Policy:
             raise PolicyError(f"scope '{name}' has no file .hallgoose/scopes/{name}.txt")
         try:
             return globs.read_glob_file(f.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, OSError) as e:
+            raise PolicyError(f".hallgoose/scopes/{name}.txt cannot be read as UTF-8 text ({type(e).__name__}); save it as UTF-8") from e
         except globs.GlobError as e:
             raise PolicyError(f".hallgoose/scopes/{name}.txt: {e}") from e
 
@@ -236,18 +238,24 @@ def load_policy(policy_dir: str | Path) -> Policy:
     else:
         errors.append("config.toml is missing")
 
-    deny_file = pd / "deny-commands.txt"
-    if deny_file.is_file():
-        pol.deny_rules = _parse_deny_file(deny_file.read_text(encoding="utf-8"), errors)
-    else:
-        errors.append("deny-commands.txt is missing")
-
-    mcp_file = pd / "mcp-policy.txt"
-    if mcp_file.is_file():
-        pol.mcp_rules = _parse_mcp_file(mcp_file.read_text(encoding="utf-8"), errors)
-    else:
-        errors.append("mcp-policy.txt is missing")
+    deny_text = _read_policy_text(pd / "deny-commands.txt", errors)
+    if deny_text is not None:
+        pol.deny_rules = _parse_deny_file(deny_text, errors)
+    mcp_text = _read_policy_text(pd / "mcp-policy.txt", errors)
+    if mcp_text is not None:
+        pol.mcp_rules = _parse_mcp_file(mcp_text, errors)
     return pol
+
+
+def _read_policy_text(f: Path, errors: list[str]) -> str | None:
+    if not f.is_file():
+        errors.append(f"{f.name} is missing")
+        return None
+    try:
+        return f.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as e:
+        errors.append(f"{f.name} cannot be read as UTF-8 text ({type(e).__name__}); save it as UTF-8")
+        return None
 
 
 # ---- roles files ----

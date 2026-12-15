@@ -431,3 +431,17 @@ cli-gcloud-run-deploy-blocked	standard	docs	shell	gcloud run deploy web --source
 cli-supabase-db-push-blocked	standard	docs	shell	supabase db push	deny	cli-deploy
 audit-cli-deploy-still-blocked	audit	docs	shell	firebase deploy --only hosting	deny	cli-deploy
 cli-vercel-logs-allowed	standard	docs	shell	vercel logs web	allow	-
+cli-vercel-bare-blocked	standard	docs	shell	vercel	deny	vercel-default
+audit-cli-vercel-bare-still-blocked	audit	docs	shell	vercel	deny	vercel-default
+cli-vercel-path-blocked	standard	docs	shell	vercel apps/web --yes	deny	vercel-default
+cli-npx-vercel-blocked	standard	docs	shell	npx vercel	deny	vercel-default
+cli-vc-after-cd-blocked	standard	docs	shell	cd apps/web && vc	deny	vercel-default
+cli-vercel-remove-blocked	standard	docs	shell	vercel remove web-abc123	deny	vercel-default
+cli-vercel-env-ls-allowed	standard	docs	shell	vercel env ls	allow	-
+cli-vercel-version-allowed	standard	docs	shell	vercel --version	allow	-
+cli-vercel-word-in-path-allowed	standard	docs	shell	cat vercel.json	allow	-
+mcp-gitlab-review-not-a-merge	standard	docs	mcp	mcp__gitlab__save_merge_request_review	deny	mcp-unlisted
+mcp-gitlab-mr-create-not-a-merge	standard	docs	mcp	mcp__gitlab__create_merge_request	deny	mcp-unlisted
+audit-mcp-gitlab-accept-mr-still-blocked	audit	docs	mcp	mcp__gitlab__accept_merge_request	deny	mcp-human-only
+audit-mcp-gitlab-mr-merge-still-blocked	audit	docs	mcp	mcp__gitlab__merge_request_merge	deny	mcp-human-only
+audit-mcp-gitlab-mr-auto-merge-still-blocked	audit	docs	mcp	mcp__gitlab__set_merge_request_auto_merge	deny	mcp-human-only
