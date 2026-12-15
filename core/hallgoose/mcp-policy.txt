@@ -1,0 +1,27 @@
+# .hallgoose/mcp-policy.txt: which MCP tools each role may call.
+# One rule per line, FIRST MATCH WINS:
+#   <role-regex> allow <tool-regex>
+#   <role-regex> deny  <tool-regex>
+# Both regexes must match the WHOLE name. Tool names are mcp__<server>__<tool>.
+# Roles: orchestrator, architect, implementer, reviewer, plus "implementer" for
+# a scoped worktree without a role and "readonly" for a locked one.
+# A tool no rule matches is denied.
+#
+# PROJECT RULES GO HERE, AT THE TOP, so they take precedence. Examples:
+# .* deny mcp__github__merge_pull_request
+# implementer deny mcp__slack__.*
+# readonly|orchestrator|architect|reviewer allow mcp__chrome-devtools__(navigate_page|take_screenshot)
+
+# Nobody merges, releases or deletes repositories through MCP.
+.* deny mcp__[A-Za-z0-9_-]+__(merge_pull_request|merge_merge_request|merge_branch|create_release|publish_release|delete_repository|delete_repo)
+
+# Read-only roles: read-shaped tools are fine.
+readonly|orchestrator|architect|reviewer allow mcp__[A-Za-z0-9_-]+__(get|list|read|search|fetch|query|describe|show|view|check|status|lookup|browse|resolve|count|preview|whoami|help)([A-Z_-][A-Za-z0-9_-]*)?
+
+# Read-only roles: anything with a mutating or executing verb is denied.
+readonly|orchestrator|architect|reviewer deny mcp__[A-Za-z0-9_-]+__([A-Za-z0-9]+[_-])*(write|edit|create|delete|remove|update|insert|upload|download|move|rename|copy|push|merge|deploy|publish|send|post|submit|apply|execute|exec|eval|evaluate|run_code|run_command|run_script|run_terminal|shell|spawn|kill|install|uninstall|patch|commit|revert|reset|fork|import|set|add|cancel|close|archive|invite|assign|trigger|comment|reply|buy|purchase|pay|order|book|transfer)([A-Z_-][A-Za-z0-9_-]*)?
+
+# The implementer may use other tools; the packet governs what it does with them.
+implementer allow mcp__.*
+
+# Everything else (unknown tools for read-only roles) is denied by default.

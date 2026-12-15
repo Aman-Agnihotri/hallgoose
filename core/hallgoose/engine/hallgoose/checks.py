@@ -1,0 +1,222 @@
+"""Repository protection: the pre-commit and CI checks.
+
+  check pre-commit                 staged paths vs the active scope, secret scan, project rules
+  check commit-msg <file>          attribution trailers in the commit message
+  check ci --base B --head H --branch REF [--policy-dir DIR]
+                                   the pull request's changes, judged by the policy in DIR
+                                   (CI passes the base branch's copy, so a pull request can
+                                   neither widen its own scope nor weaken its own checks)
+  check config                     validates every policy file
+Exit codes: 0 pass, 1 blocked, 2 usage or internal error.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import gitutil as G
+from . import secrets
+from .engine import Context
+from .policy import (PolicyError, WorktreeState, load_policy, load_roles, load_state)
+from .shell.analyze import ATTRIBUTION
+
+WORK_BRANCH = re.compile(r"^work/([A-Za-z0-9][A-Za-z0-9._-]*)$")
+
+
+class Reporter:
+    def __init__(self):
+        self.gha = bool(os.environ.get("GITHUB_ACTIONS"))
+        self.blocked = 0
+        self.warned = 0
+
+    def block(self, msg: str, title: str = "hallgoose"):
+        self.blocked += 1
+        print(f"BLOCKED: {msg}")
+        if self.gha:
+            print(f"::error title={title}::{msg}")
+
+    def warn(self, msg: str, title: str = "hallgoose"):
+        self.warned += 1
+        print(f"WARNING: {msg}")
+        if self.gha:
+            print(f"::warning title={title}::{msg}")
+
+    def note(self, msg: str):
+        print(msg)
+
+
+def _toplevel(start: str | None) -> str:
+    return G.git(start or os.getcwd(), "rev-parse", "--show-toplevel").strip()
+
+
+def _scope_paths(rep: Reporter, root: str, policy, state: WorktreeState, paths: list[str], audit: bool, where: str):
+    ctx = Context({"project_root": root, "kind": "write"}, policy, state)
+    for p in paths:
+        v = ctx.check_target("change", p)
+        if v is None:
+            cat = policy.category(p)[0]
+            if cat == "policy":
+                rep.warn(f"'{p}' is project policy; the pull request needs a human reviewer (CODEOWNERS).", "policy change")
+            continue
+        msg = f"{where}: {v.reason.removeprefix('HONK. ').split(' Stop and report')[0]} [rule {v.rule}]"
+        if audit and v.category == "scope":
+            rep.warn("audit mode, not blocking: " + msg, "scope (audit)")
+        else:
+            rep.block(msg, "scope")
+
+
+def _secret_scan(rep: Reporter, policy, added: list[str], files: list[str], root: str):
+    text = "\n".join(added)
+    found = secrets.find_high_confidence(text)
+    if found:
+        rep.block("secret-looking material in the changes (a private key block or a real credential). Remove it; use REPLACE_ME_<PURPOSE> placeholders.", "secret scan")
+    hits = secrets.find_assignments(added)
+    for h in hits[:10]:
+        rep.block(f"possible plaintext credential assignment: {secrets.redact(h)}", "secret scan")
+    for f in files:
+        if policy.category(f)[0] == "secret":
+            rep.block(f"'{f}' is a secret file and must never be committed.", "secret scan")
+
+
+def _project_rules(rep: Reporter, checks_dir: Path, args: list[str], root: str):
+    script = checks_dir / "project-rules.sh"
+    if not script.is_file():
+        return
+    bash = shutil.which("bash")
+    if not bash:
+        rep.block("scripts/checks/project-rules.sh exists but bash was not found.", "project rules")
+        return
+    r = subprocess.run([bash, str(script), *args], cwd=root)
+    if r.returncode != 0:
+        rep.block("project rules failed (scripts/checks/project-rules.sh).", "project rules")
+
+
+def pre_commit(repo: str | None = None) -> int:
+    rep = Reporter()
+    root = _toplevel(repo)
+    policy = load_policy(Path(root) / ".hallgoose")
+    if policy.errors:
+        for e in policy.errors:
+            print(f"hallgoose policy error: {e}")
+        return 2
+    audit = policy.mode == "audit"
+    state = load_state(root)
+    if state.errors:
+        rep.block("; ".join(state.errors))
+    branch = G.current_branch(root)
+    m = WORK_BRANCH.match(branch)
+    if state.locked:
+        msg = "no active write scope (.hallgoose/scope-active.txt is missing). A person activates one with 'hallgoose set-scope <scope>'."
+        (rep.warn if audit else rep.block)(msg, "scope")
+    elif m and m.group(1) != state.scope:
+        msg = f"the active scope '{state.scope}' does not match branch {branch}; run 'hallgoose set-scope {m.group(1)}'."
+        (rep.warn if audit else rep.block)(msg, "scope")
+    paths = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames"))
+    if not state.locked:
+        _scope_paths(rep, root, policy, state, paths, audit, "staged")
+    present = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT"))
+    added = G.added_lines(G.git(root, "diff", "--cached", "--no-color", "-U0", "--no-renames"))
+    _secret_scan(rep, policy, added, present, root)
+    _project_rules(rep, Path(root) / "scripts" / "checks", ["--staged"], root)
+    if rep.blocked:
+        print("Commit blocked. Fix the findings above. People may bypass with 'git commit --no-verify'; agents never may.")
+        return 1
+    print(f"hallgoose pre-commit passed ({len(paths)} path(s), scope '{state.scope or 'none'}').")
+    return 0
+
+
+def commit_msg(path: str, repo: str | None = None) -> int:
+    root = _toplevel(repo)
+    policy = load_policy(Path(root) / ".hallgoose")
+    if policy.errors:
+        for e in policy.errors:
+            print(f"hallgoose policy error: {e}")
+        return 2
+    if not policy.forbid_attribution:
+        return 0
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    body = "\n".join(l for l in text.splitlines() if not l.startswith("#"))
+    m = ATTRIBUTION.search(body)
+    if m:
+        print(f"BLOCKED: the commit message contains attribution text ('{m.group(0)}'). This project keeps commit messages plain (commits.forbid_attribution).")
+        return 1
+    return 0
+
+
+def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: str | None = None) -> int:
+    rep = Reporter()
+    root = _toplevel(repo)
+    pd = Path(policy_dir) if policy_dir else Path(root) / ".hallgoose"
+    policy = load_policy(pd)
+    if policy.errors:
+        for e in policy.errors:
+            print(f"hallgoose policy error ({pd}): {e}")
+        return 2
+    audit = policy.mode == "audit"
+    try:
+        b = G.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}").strip()
+        h = G.git(root, "rev-parse", "--verify", "-q", f"{head}^{{commit}}").strip()
+    except G.GitError as e:
+        print(f"hallgoose ci: {e}")
+        return 2
+    paths = G.z_list(G.git(root, "diff", "--name-only", "-z", "--no-renames", b, h))
+    m = WORK_BRANCH.match(branch)
+    if m:
+        scope = m.group(1)
+        try:
+            pats = policy.load_scope(scope)
+        except PolicyError as e:
+            rep.block(f"{e} in the base branch's policy. Merge the scope file to the base branch first.", "scope")
+            pats = None
+        if pats is not None:
+            state = WorktreeState(scope, pats, None)
+            _scope_paths(rep, root, policy, state, paths, audit, "changed")
+    else:
+        rep.note(f"scope check skipped ('{branch}' is not a work/<scope> branch)")
+        for p in paths:
+            cat = policy.category(p)[0]
+            if cat in ("policy", "guard"):
+                rep.warn(f"'{p}' is {'project policy' if cat == 'policy' else 'a guard file'}; review it with care (CODEOWNERS requires a human reviewer for policy).", "protected path")
+    present = G.z_list(G.git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT", b, h))
+    added = G.added_lines(G.git(root, "diff", "--no-color", "-U0", "--no-renames", b, h))
+    _secret_scan(rep, policy, added, present, root)
+    if policy.forbid_attribution:
+        msgs = G.git(root, "log", "--format=%h %B", f"{b}..{h}")
+        am = ATTRIBUTION.search(msgs)
+        if am:
+            rep.block(f"a commit message in this pull request contains attribution text ('{am.group(0)}').", "attribution")
+    _project_rules(rep, pd.parent / "scripts" / "checks" if policy_dir else Path(root) / "scripts" / "checks",
+                   ["--range", b, h], root)
+    if rep.blocked:
+        print(f"hallgoose ci: blocked ({rep.blocked} finding(s)).")
+        return 1
+    print(f"hallgoose ci passed ({len(paths)} path(s){', audit mode' if audit else ''}).")
+    return 0
+
+
+def config(repo: str | None = None, policy_dir: str | None = None) -> int:
+    root = repo or os.getcwd()
+    pd = Path(policy_dir) if policy_dir else Path(root) / ".hallgoose"
+    policy = load_policy(pd)
+    errors = list(policy.errors)
+    _, _, role_errors = load_roles(pd, root)
+    errors += role_errors
+    scopes = sorted((pd / "scopes").glob("*.txt")) if (pd / "scopes").is_dir() else []
+    for f in scopes:
+        try:
+            policy.load_scope(f.stem)
+        except PolicyError as e:
+            errors.append(str(e))
+    state = load_state(root)
+    errors += state.errors
+    for e in errors:
+        print(f"ERROR: {e}")
+    if errors:
+        return 1
+    print(f"hallgoose policy OK: mode {policy.mode}, {len(policy.deny_rules)} human-only rule(s), "
+          f"{len(policy.mcp_rules)} MCP rule(s), {len(scopes)} scope(s), active scope '{state.scope or 'none (locked)'}'.")
+    return 0

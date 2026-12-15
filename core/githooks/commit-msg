@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# hallgoose commit-msg: keeps commit messages free of attribution trailers when the project asks for it.
+exec bash "$(git rev-parse --show-toplevel)/scripts/checks/run.sh" commit-msg "$1"

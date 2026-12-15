@@ -1,0 +1,31 @@
+# .hallgoose/deny-commands.txt: actions no agent may run (human-only or destructive).
+# One rule per line:   <rule-id>  <python-regex>  => <reason shown to the agent>
+# The regex is searched in each analysis line of a command: the command with git
+# normalised (git.exe, /usr/bin/git, -C <root>, --no-pager ... become plain
+# "git <subcommand>"), and a de-quoted copy, both with ( ) { } as spaces.
+# Every rule has cases in tests/policy-cases.tsv. Add project rules at the end.
+
+git-push         (?:^|[;&|\s])git\s+(?:(?:(?:subtree|lfs)\s+)?push|send-pack|http-push)  => 'git push' is human-only; agents prepare commits, people publish them.
+git-history      (?:^|[;&|\s])git\s+(?:commit[^;&|]*\s--am[a-z]*(?:[\s=]|$)|rebase|filter-branch)  => rewriting history (amend, rebase, filter-branch) is human-only.
+git-reset        (?:^|[;&|\s])git\s+reset(?:\s[^;&|]*)?\s--(?:so|mi|me|ke|ha)[a-z]*(?:[\s=]|$)  => 'git reset' to another commit rewrites history; that is human-only. To unstage, use 'git reset -- <path>'.
+git-reset        (?:^|[;&|\s])git\s+reset(?:\s[^;&|]*)?\s(?:[^-;&|\s][^;&|\s]*(?:~|\^|@\{)|(?:ORIG_HEAD|FETCH_HEAD|MERGE_HEAD)(?:\s|$)|(?:origin|upstream)/|[0-9a-fA-F]{7,40}(?:\s|$))  => 'git reset' to another commit rewrites history; that is human-only. To unstage, use 'git reset -- <path>' or 'git reset HEAD -- <path>'.
+git-discard      (?:^|[;&|\s])git\s+(?:clean|restore|stash)(?:\s|$)  => 'git clean/restore/stash' can discard or rewrite files outside the scope; ask a person.
+git-checkout     (?:^|[;&|\s])git\s+(?:checkout|switch)(?:\s|$)  => 'git checkout/switch' rewrite the working tree outside the scope checks; agents stay on their work/<scope> branch. Ask a person.
+git-worktree     (?:^|[;&|\s])git\s+worktree\s+(?:add|move|remove|prune|repair|lock|unlock)(?:\s|$)  => creating or changing git worktrees is human-only (hallgoose worktree).
+git-remote       (?:^|[;&|\s])git\s+remote\s+(?:add|remove|rm|rename|set-url|set-head|set-branches|prune)(?:\s|$)  => changing git remotes is human-only.
+git-env-override (?:^|[;&|\s])(?:export\s+|set\s+|\$env:)?GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|COMMON_DIR|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|EXEC_PATH|NAMESPACE)\s*=  => setting git's environment overrides (GIT_DIR, GIT_CONFIG_*, ...) can change config, hooks or which repository git acts on; that is human-only.
+git-no-verify    (?:^|[;&|\s])git\s+commit\s(?:[^;&|]*\s)?(?:--no-v[a-z-]*|-[A-Za-z]*n[A-Za-z]*)(?:[\s=]|$)  => 'git commit --no-verify' / '-n' skips the pre-commit checks; that is human-only.
+gh-human-only    (?:^|[;&|\s])gh\s+(?:pr\s+merge|release|secret|repo\s+(?:delete|edit|rename|archive))  => merges, releases, secrets and repository settings are human-only.
+package-publish  (?:^|[;&|\s])(?:(?:npm|pnpm|yarn|bun)\s+publish|cargo\s+publish|twine\s+upload|gem\s+push|poetry\s+publish|uv\s+publish)(?:\s|$)  => publishing packages is a release step; it is human-only.
+terraform        (?:^|[;&|\s])terraform\s+(?:apply|destroy|import)  => terraform apply/destroy/import against real infrastructure is human-only. Prepare the plan and hand a person a checklist.
+kubectl          ^(?!.*--dry-run=client).*(?:^|[;&|\s])kubectl\s+(?:apply|create|delete|patch|scale|edit|replace|drain|cordon|label|annotate|rollout)  => mutating kubectl against a live cluster is human-only; only 'kubectl ... --dry-run=client' is allowed.
+cluster-tools    (?:^|[;&|\s])(?:kubeseal|argocd)(?:\s|$)  => kubeseal and argocd act on live infrastructure; they are human-only.
+helm             (?:^|[;&|\s])helm\s+(?:install|upgrade|uninstall|rollback)  => cluster-changing helm commands are human-only.
+docker-publish   (?:^|[;&|\s])docker\s+(?:push|login)  => docker push/login is a release step for CI or a person, not an agent.
+sudo             (?:^|[;&|\s])sudo(?:\s|$)  => sudo is not allowed in agent sessions.
+pipe-to-shell    (?:curl|wget)[^|]*\|\s*(?:ba|z|da)?sh  => piping a download into a shell is not allowed.
+hallgoose-admin  (?:^|[;&|\s])(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:set-scope|set-roles|worktree|orchestration|install|add|remove|upgrade|uninstall)(?:\s|$)  => changing scopes, roles, worktrees or the hallgoose install is human-only.
+
+# ---- Project rules (examples) ----
+# db-migrate-prod  (?:^|[;&|\s])npx\s+prisma\s+migrate\s+deploy  => production migrations are human-only.
+# s3-delete        (?:^|[;&|\s])aws\s+s3\s+rm  => deleting from S3 is human-only.

@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""hallgoose: run with 'python -I .hallgoose/bin/hallgoose <command>'."""
+import json
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    msg = f"hallgoose needs Python 3.11 or newer (this is {sys.version.split()[0]})."
+    if len(sys.argv) > 1 and sys.argv[1] == "guard":
+        print(json.dumps({"decision": "deny", "rule": "python-version", "reason": "HONK. " + msg + " Blocking (fail closed)."}))
+        sys.exit(0)
+    print(msg, file=sys.stderr)
+    sys.exit(2)
+
+# Never write __pycache__ into the project: it would change git status.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "engine"))
+from hallgoose.cli import main  # noqa: E402
+
+sys.exit(main())
