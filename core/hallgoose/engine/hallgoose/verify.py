@@ -1,0 +1,106 @@
+"""The stop step: deterministic checks before an agent hands work back.
+
+Fails closed when git is unusable. Checks attribution in unpushed commits,
+secret material and credential assignments in the branch's changes (committed,
+staged, unstaged and untracked), and that changed JSON (and YAML, when PyYAML
+is installed) parses and changed shell scripts pass 'bash -n'.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import gitutil as G
+from . import secrets
+from . import verdict as V
+
+MAX_ATTEMPTS = 6
+MAX_UNTRACKED_BYTES = 1_000_000
+
+
+def _deny(msg: str) -> V.Verdict:
+    return V.deny("stop-checks", "pre-handoff verification failed. Fix the following before finishing:\n" + msg, V.INTERNAL)
+
+
+def run(request: dict, policy) -> V.Verdict:
+    attempt = request.get("attempt") or 0
+    try:
+        attempt = int(attempt)
+    except (TypeError, ValueError):
+        attempt = 0
+    if attempt >= MAX_ATTEMPTS:
+        return V.allow(rule="stop-attempt-cap")
+    root = request["project_root"]
+    if not G.ok(root, "rev-parse", "--is-inside-work-tree"):
+        return V.deny("stop-no-git", f"pre-handoff verification failed: git is not usable in '{root}'. Do not treat this as a pass; ask a person to run the checks from their shell.", V.INTERNAL)
+    problems: list[str] = []
+
+    if policy.forbid_attribution:
+        try:
+            unpushed = G.git(root, "log", "--branches", "--not", "--remotes", "--format=%h %B")
+        except G.GitError:
+            unpushed = ""
+        from .shell.analyze import ATTRIBUTION
+        m = ATTRIBUTION.search(unpushed)
+        if m:
+            problems.append(f"- An unpushed commit contains an attribution trailer ('{m.group(0)}'). Agents may not rewrite history, so stop and report the commit to a person.")
+
+    base = G.resolve_base(root)
+    try:
+        changed = set(G.z_list(G.git(root, "diff", "--name-only", "-z", base)))
+        untracked = G.z_list(G.git(root, "ls-files", "--others", "--exclude-standard", "-z"))
+        diff = G.git(root, "diff", "--no-color", "-U0", base)
+    except G.GitError as e:
+        return V.deny("stop-no-git", f"pre-handoff verification failed: {e}", V.INTERNAL)
+    changed.update(untracked)
+
+    lines = G.added_lines(diff)
+    for rel in untracked:
+        p = Path(root) / rel
+        try:
+            if p.is_file() and p.stat().st_size <= MAX_UNTRACKED_BYTES:
+                lines.extend(p.read_text(encoding="utf-8", errors="ignore").splitlines())
+        except OSError:
+            continue
+    text = "\n".join(lines)
+    if secrets.HIGH_CONFIDENCE.search(text):
+        problems.append("- Secret-looking material in the changes (a private key block or a real credential). Remove it; use REPLACE_ME_<PURPOSE> placeholders.")
+    hits = secrets.find_assignments(lines)
+    if hits:
+        problems.append("- Possible plaintext credential assignments:\n" + "\n".join("    " + secrets.redact(h) for h in hits[:10])
+                        + "\n  Replace the values with REPLACE_ME_<PURPOSE>, or explain in your report if they are false positives.")
+    for rel in sorted(changed):
+        if policy.category(rel)[0] == "secret" and (Path(root) / rel).exists():
+            problems.append(f"- '{rel}' is a secret file and must not be added or changed by an agent.")
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+    bash = shutil.which("bash")
+    for rel in sorted(changed):
+        p = Path(root) / rel
+        if not p.is_file():
+            continue
+        if rel.endswith(".json"):
+            try:
+                json.loads(p.read_text(encoding="utf-8"))
+            except (ValueError, UnicodeDecodeError) as e:
+                problems.append(f"- JSON parse failed: {rel} ({e})")
+        elif rel.endswith((".yml", ".yaml")) and yaml is not None:
+            try:
+                list(yaml.safe_load_all(p.read_text(encoding="utf-8")))
+            except Exception as e:  # noqa: BLE001 - any parser error counts
+                problems.append(f"- YAML parse failed: {rel} ({str(e).splitlines()[0]})")
+        elif rel.endswith(".sh") and bash:
+            r = subprocess.run([bash, "-n", str(p)], capture_output=True, timeout=30)
+            if r.returncode != 0:
+                first = r.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
+                problems.append(f"- bash -n failed for {rel}: {first[0] if first else 'syntax error'}")
+
+    if problems:
+        return _deny("\n".join(problems))
+    return V.allow(rule="stop-checks")

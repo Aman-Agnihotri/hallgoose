@@ -1,0 +1,18 @@
+# .hallgoose/config.toml: project policy (committed; changing it needs a human reviewer).
+
+[commits]
+mode = "agent"              # agent: implementers commit on work/<scope>, people push | human: agents never commit
+forbid_attribution = true   # commit messages and pull request text carry no Co-Authored-By / "Generated with" lines
+
+[enforcement]
+mode = "standard"   # standard | strict | audit
+
+[paths]
+handoff_dir = "docs/work"
+# Extra protection on top of the built-in categories. Config can add protection, never remove it.
+protected = []      # extra guard-file globs (writable only in the tooling scope)
+secrets = []        # extra secret globs (never writable)
+policy = []         # extra policy globs (tooling scope plus a human reviewer)
+
+[subagents]
+allowed = ["architect", "implementer"]

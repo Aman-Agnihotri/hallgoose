@@ -1,0 +1,7 @@
+# .hallgoose/roles.toml: committed role defaults. Your own choices go in
+# .hallgoose/roles.local.toml (git-ignored; it may only set [models]).
+[models]
+orchestrator = "claude:sonnet-5.5"
+architect    = "claude:opus-5.5"
+implementer  = "claude:sonnet-5.5"
+reviewer     = ""    # empty = reviewer off

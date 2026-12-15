@@ -1,0 +1,137 @@
+"""hallgoose command line (phase 1: guard, explain, set-scope, check, selftest)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import __version__
+from . import verdict as V
+
+ENGINE_DIR = Path(__file__).resolve().parent.parent      # .hallgoose/engine
+POLICY_HOME = ENGINE_DIR.parent                          # .hallgoose (this install's policy)
+DEFAULT_TIMEOUT = 8.0
+
+
+def _emit(v: V.Verdict) -> None:
+    sys.stdout.write(json.dumps(v.to_json()) + "\n")
+    sys.stdout.flush()
+
+
+def guard(policy_dir: str | None, timeout: float) -> int:
+    """Reads one normalised request on stdin and prints one verdict. Always exits 0."""
+    lock = threading.Lock()
+    state = {"done": False}
+
+    def on_timeout():
+        with lock:
+            if state["done"]:
+                return
+            state["done"] = True
+            _emit(V.deny("timeout", f"the guard engine did not decide within {timeout:g}s; blocking (fail closed).", V.INTERNAL))
+            os._exit(0)
+
+    timer = threading.Timer(timeout, on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        raw = sys.stdin.read()
+        if os.environ.get("HALLGOOSE_DEBUG_HANG"):   # test hook for the watchdog
+            time.sleep(float(os.environ["HALLGOOSE_DEBUG_HANG"]))
+        try:
+            req = json.loads(raw)
+        except ValueError:
+            v = V.deny("bad-request", "the hook input is not valid JSON; blocking (fail closed).", V.INTERNAL)
+        else:
+            from .engine import decide
+            v = decide(req, policy_dir)
+    except Exception as e:  # noqa: BLE001 - every crash becomes a deny
+        v = V.deny("internal-error", f"the guard engine failed ({type(e).__name__}: {e}); blocking (fail closed).", V.INTERNAL)
+    with lock:
+        if state["done"]:
+            return 0
+        state["done"] = True
+        timer.cancel()
+        _emit(v)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.")
+    ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    g = sub.add_parser("guard", help="decide one hook request (normalised JSON on stdin)")
+    g.add_argument("--policy-dir", help="read policy from this directory instead of <project>/.hallgoose")
+    g.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT", DEFAULT_TIMEOUT)))
+
+    e = sub.add_parser("explain", help="show why a write, command or MCP call would be allowed or denied")
+    grp = e.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--write", metavar="PATH")
+    grp.add_argument("--command", metavar="CMD")
+    grp.add_argument("--mcp", metavar="TOOL")
+    e.add_argument("--root", help="project root (default: current directory)")
+    e.add_argument("--cwd", help="working directory the call would run in (default: the root)")
+    e.add_argument("--json", action="store_true")
+
+    s = sub.add_parser("set-scope", help="activate a scope in this worktree (people only)")
+    s.add_argument("scope", nargs="?")
+    s.add_argument("--branch", action="store_true", help="also switch to work/<scope>, creating it if needed")
+    s.add_argument("--clear", action="store_true", help="remove the active scope (locks the worktree)")
+    s.add_argument("--root")
+
+    c = sub.add_parser("check", help="repository protection checks")
+    csub = c.add_subparsers(dest="check", required=True)
+    csub.add_parser("pre-commit")
+    cm = csub.add_parser("commit-msg")
+    cm.add_argument("file")
+    cc = csub.add_parser("ci")
+    cc.add_argument("--base", required=True)
+    cc.add_argument("--head", required=True)
+    cc.add_argument("--branch", required=True)
+    cc.add_argument("--policy-dir")
+    cc.add_argument("--repo")
+    cf = csub.add_parser("config")
+    cf.add_argument("--root")
+
+    st = sub.add_parser("selftest", help="run the shared policy cases against this engine")
+    st.add_argument("--cases", default=str(POLICY_HOME / "tests" / "policy-cases.tsv"))
+    st.add_argument("--policy-dir", default=str(POLICY_HOME))
+    st.add_argument("--quiet", action="store_true")
+
+    a = ap.parse_args(argv)
+    if a.cmd == "guard":
+        return guard(a.policy_dir, a.timeout)
+    if a.cmd == "explain":
+        from . import explain
+        return explain.run(a.root, a.cwd, a.write, a.command, a.mcp, a.json)
+    if a.cmd == "set-scope":
+        from .scope_cmd import set_scope
+        if not a.clear and not a.scope:
+            ap.error("set-scope needs a scope name, or --clear")
+        return set_scope(a.scope, a.root, a.branch, a.clear)
+    if a.cmd == "check":
+        from . import checks
+        if a.check == "pre-commit":
+            return checks.pre_commit()
+        if a.check == "commit-msg":
+            return checks.commit_msg(a.file)
+        if a.check == "ci":
+            return checks.ci(a.base, a.head, a.branch, a.policy_dir, a.repo)
+        return checks.config(a.root)
+    if a.cmd == "selftest":
+        from .selftest import run_cases
+        n, failures = run_cases(Path(a.cases), Path(a.policy_dir), a.quiet)
+        for f in failures:
+            print(f"  FAIL {f}")
+        if failures:
+            print(f"HALLGOOSE SELFTEST FAILED: {len(failures)} of {n} cases.")
+            return 1
+        print(f"Hallgoose selftest passed: {n} cases.")
+        return 0
+    return 2

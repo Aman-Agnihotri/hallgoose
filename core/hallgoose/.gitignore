@@ -1,0 +1,6 @@
+# Per-worktree and personal state: never committed.
+scope-active.txt
+role-active.txt
+roles.local.toml
+.canary
+__pycache__/

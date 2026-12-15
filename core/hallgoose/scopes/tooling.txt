@@ -1,0 +1,15 @@
+# The tooling scope: the only scope that may change guard files and policy.
+# Policy changes also need a human reviewer (CODEOWNERS) on the pull request.
+.hallgoose/**
+.claude/**
+.codex/**
+.agents/**
+.agent/**
+scripts/checks/**
+.githooks/**
+.github/workflows/**
+AGENTS.md
+CLAUDE.md
+CODEOWNERS
+.github/CODEOWNERS
+.gitattributes

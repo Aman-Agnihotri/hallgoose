@@ -1,0 +1,11 @@
+# hallgoose: policy needs a human reviewer. Replace @your-handle with the people who own it.
+# Pair this with branch protection that requires code-owner review (hallgoose doctor --remote checks it).
+/.hallgoose/config.toml                @your-handle
+/.hallgoose/roles.toml                 @your-handle
+/.hallgoose/deny-commands.txt          @your-handle
+/.hallgoose/mcp-policy.txt             @your-handle
+/.hallgoose/scopes/                    @your-handle
+/.hallgoose/manifest.json              @your-handle
+/.github/workflows/guardrails.yml      @your-handle
+/.github/CODEOWNERS                    @your-handle
+/CODEOWNERS                            @your-handle

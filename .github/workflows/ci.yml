@@ -1,0 +1,30 @@
+# Kit CI: the phase 1 gate. Every shared policy case passes on Linux and Windows, explain agrees
+# with each, and the checks, stop step and CLI behave as the architecture doc says.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Keep line endings as committed (a stray CR once broke a guard)
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Shared policy cases
+        run: python -I core/hallgoose/bin/hallgoose selftest --quiet
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v

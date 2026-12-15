@@ -1,0 +1,576 @@
+"""PowerShell, .NET, archive, link and launcher analysis, ported from rev 6.1.
+
+check(cmd) returns directives in order:
+  ("DENY", rule, message)
+  ("CHECK_TMP", label, target)     the target may only be a scratch location
+  ("CHECK_SCOPE", label, target)   the target is checked like a file write
+A DENY is always the last directive.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+
+WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
+            "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
+
+CONTENT_WRITERS = {"set-content", "sc", "add-content", "ac", "clear-content", "clc", "truncate",
+                   "out-file", "tee-object", "export-csv", "export-clixml"}
+SCOPE_MUTATORS = {"new-item", "ni", "set-item", "si", "set-itemproperty", "sp",
+                  "copy-item", "copy", "cpi", "move-item", "move", "mi",
+                  "remove-item", "del", "ri", "erase", "rd", "rmdir",
+                  "rename-item", "ren", "rni", "touch", "mkdir", "md"}
+PS_ALIAS_MUTATORS = {"cp", "mv", "rm"}
+WEB_FETCHERS = {"invoke-webrequest", "iwr", "invoke-restmethod", "irm",
+                "curl", "curl.exe", "wget", "wget.exe"}
+PATH_FLAGS = {"-path", "-literalpath", "-filepath", "-destination", "-destinationpath", "-newname", "-name"}
+VALUE_FLAGS = {"-value", "-encoding", "-itemtype", "-type", "-filter", "-include", "-exclude",
+               "-width", "-inputobject", "-credential", "-stream", "-delimiter", "-depth",
+               "-variable", "-whatif",
+               "-s", "--size", "-m", "--mode", "-t", "-d", "-r", "--date", "--reference"}
+LINK_TYPES = {"hardlink", "junction", "symboliclink"}
+READ_ONLY = {"grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls", "file",
+             "stat", "echo", "sha256sum", "sha1sum", "md5sum", "du", "basename", "dirname", "printf"}
+LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscript",
+             "mshta", "rundll32", "regsvr32", "wmic", "runas", "explorer", "msbuild",
+             "installutil", "regasm", "regsvcs", "sc", "pcalua", "syncappvpublishingserver",
+             "invoke-cimmethod", "invoke-wmimethod", "register-scheduledtask",
+             "new-scheduledtask", "new-scheduledtaskaction", "new-service",
+             "register-objectevent", "register-engineevent", "register-wmievent"}
+INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|pwsh|powershell)(\.exe)?$")
+_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&[0-9]+)?")
+
+USE_TOOLS = "use the file tools (they are path-checked)"
+
+
+class _Stop(Exception):
+    pass
+
+
+def tokenize_stmts(s: str):
+    stmts = []
+    cur = []
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c in "\r\n;{}":
+            if cur:
+                stmts.append(cur)
+                cur = []
+            i += 1
+            continue
+        if s[i:i + 2] in ("&&", "||", "$(", "@("):
+            if cur:
+                stmts.append(cur)
+                cur = []
+            i += 2
+            continue
+        if c == "|":
+            if cur:
+                stmts.append(cur)
+                cur = []
+            i += 1
+            continue
+        if c.isspace():
+            i += 1
+            continue
+        if c in ("(", ")"):
+            cur.append(("OP", c))
+            i += 1
+            continue
+        m = _REDIR.match(s[i:])
+        if m:
+            cur.append(("REDIR", m.group(0)))
+            i += len(m.group(0))
+            continue
+        if c == "<":
+            j = i
+            while j < n and s[j] == "<":
+                j += 1
+            if j < n and s[j] == "-":
+                j += 1
+            cur.append(("RIN", s[i:j]))
+            i = j
+            continue
+        start = i
+        buf = []
+        was_quoted = False
+        has_unquoted = False
+        while i < n and not s[i].isspace() and s[i] not in ";|\r\n(){}<>":
+            if s[i:i + 2] in ("$(", "@("):
+                break
+            if s[i] in ("'", '"'):
+                was_quoted = True
+                q = s[i]
+                i += 1
+                while i < n:
+                    ch = s[i]
+                    if q == '"' and ch == "\\" and i + 1 < n and s[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                        continue
+                    if ch == q:
+                        i += 1
+                        break
+                    buf.append(ch)
+                    i += 1
+                else:
+                    return None
+                continue
+            has_unquoted = True
+            buf.append(s[i])
+            i += 1
+        if buf or was_quoted:
+            cur.append(("QWORD" if (was_quoted and not has_unquoted) else "WORD", "".join(buf)))
+        elif i == start:
+            cur.append(("WORD", s[i]))
+            i += 1
+    if cur:
+        stmts.append(cur)
+    return stmts
+
+
+def is_unresolved(val: str) -> bool:
+    if not val:
+        return True
+    low = val.lower()
+    if low in ("$null", "${null}"):
+        return False
+    return "$" in val or "`" in val or "*?" in val
+
+
+def _base(word: str) -> str:
+    return re.split(r"[\\/]", word.lower())[-1]
+
+
+def _expand_paths(plist):
+    out = []
+    for p in plist:
+        for part in p.split(","):
+            part = part.strip()
+            if part:
+                out.append(part)
+    return out
+
+
+def check(cmd: str) -> list[tuple[str, str, str]]:
+    out: list[tuple[str, str, str]] = []
+
+    def deny(rule, msg):
+        out.append(("DENY", rule, msg))
+        raise _Stop
+
+    def scope(label, target):
+        out.append(("CHECK_SCOPE", label, target))
+
+    def tmp_only(label, target):
+        out.append(("CHECK_TMP", label, target))
+
+    stmts = tokenize_stmts(cmd)
+    if stmts is None:
+        return [("DENY", "parse-error", "the command could not be safely parsed (unbalanced quoting); rephrase it plainly.")]
+    try:
+        for stmt in stmts:
+            _check_stmt(stmt, deny, scope, tmp_only)
+    except _Stop:
+        pass
+    return out
+
+
+def _check_stmt(stmt, deny, scope, tmp_only):
+    raw_seq = []
+    skip_next = False
+    has_rin = any(k == "RIN" for k, _ in stmt)
+    for kind, val in stmt:
+        if skip_next:
+            skip_next = False
+            continue
+        if kind == "RIN":
+            skip_next = True
+            continue
+        if kind == "REDIR":
+            if not re.search(r"&\d+$", val):
+                skip_next = True
+            continue
+        raw_seq.append((kind, val))
+    if not raw_seq:
+        return
+
+    for idx, (kind, val) in enumerate(raw_seq):
+        if kind != "WORD":
+            continue
+        if re.search(r"\[(?:system\.management\.automation\.)?scriptblock\]::create\b", val, re.I):
+            deny("ps-dynamic-invoke", "PowerShell [scriptblock]::Create dynamic invocation is not allowed for any agent.")
+        if re.search(r"\[(?:wmiclass|wmi|ciminstance|system\.management\.managementclass)\]", val, re.I):
+            deny("wmi", "WMI/CIM objects can start processes outside inspection; not allowed for any agent.")
+        if re.search(r"\[(?:system\.)?reflection\.assembly\]::load", val, re.I):
+            deny("assembly-load", "loading .NET assemblies is not allowed for any agent.")
+        if re.search(r"\$executioncontext\.invokecommand\b", val, re.I):
+            deny("ps-dynamic-invoke", "PowerShell $ExecutionContext.InvokeCommand dynamic invocation is not allowed for any agent.")
+        nxt_is_lparen = idx + 1 < len(raw_seq) and raw_seq[idx + 1] == ("OP", "(")
+        if nxt_is_lparen and re.search(r"\.invoke$", val, re.I):
+            deny("ps-dynamic-invoke", "PowerShell .Invoke(...) dynamic invocation is not allowed for any agent.")
+        if nxt_is_lparen and re.search(r"\.(?:delete|moveto|copyto|replace)$", val, re.I):
+            deny("dotnet-file-mutation", f".NET object file mutation method '{val}(...)' is not allowed; {USE_TOOLS}.")
+        if re.search(r"\[(?:system\.)?io\.file\]::(?:write|append|create|copy|move|delete|replace)", val, re.I):
+            deny("dotnet-file-mutation", f".NET [IO.File] write/mutation call is not allowed; {USE_TOOLS}.")
+        if re.search(r"\[(?:system\.)?io\.directory\]::", val, re.I):
+            deny("dotnet-file-mutation", f".NET [IO.Directory]::* call is not allowed; {USE_TOOLS}.")
+        if re.search(r"\[(?:system\.)?io\.(?:fileinfo|directoryinfo|streamwriter|filestream)\]", val, re.I):
+            deny("dotnet-file-mutation", f".NET [IO.FileInfo/DirectoryInfo/StreamWriter/FileStream] mutation is not allowed; {USE_TOOLS}.")
+
+    if raw_seq[0][0] == "WORD" and raw_seq[0][1] in ("&", "."):
+        if len(raw_seq) < 2:
+            return
+        nk, nv = raw_seq[1]
+        if (nk == "OP" and nv == "(") or (nk == "WORD" and nv.startswith("$")):
+            deny("ps-dynamic-invoke", f"dynamic invocation '{raw_seq[0][1]} {nv}...' is not allowed for any agent; invoke commands by literal name.")
+
+    cleaned = [(k, v) for (k, v) in raw_seq if k != "OP"]
+    if not cleaned:
+        return
+    idx0 = 0
+    while idx0 < len(cleaned) and cleaned[idx0][0] == "WORD" and cleaned[idx0][1] in ("&", "."):
+        idx0 += 1
+    if idx0 >= len(cleaned):
+        return
+    while idx0 < len(cleaned):
+        hk, hv = cleaned[idx0]
+        hb = _base(hv)
+        if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
+            idx0 += 1
+            continue
+        if hb in WRAPPERS:
+            idx0 += 1
+            while idx0 < len(cleaned):
+                wv = cleaned[idx0][1]
+                if wv.startswith("-") or "=" in wv or re.match(r"^[0-9]+(\.[0-9]+)?[smhd]?$", wv):
+                    idx0 += 1
+                    continue
+                break
+            continue
+        break
+    if idx0 >= len(cleaned):
+        return
+
+    head_kind, head_raw = cleaned[idx0]
+    if head_kind == "WORD" and len(head_raw) > 1 and head_raw[0] in "&." and head_raw[1] not in "\\/.":
+        if head_raw[1] == "$":
+            deny("ps-dynamic-invoke", f"dynamic invocation '{head_raw}...' is not allowed for any agent; invoke commands by literal name.")
+        head_raw = head_raw[1:]
+    head = head_raw.lower()
+    head_base = _base(head)
+    args = cleaned[idx0 + 1:]
+
+    if head_base in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        deny("nested-shell", "nested powershell/pwsh (any form, including -File) is not allowed for any agent; run commands directly in this shell.")
+    if head_base in ("bash", "bash.exe", "sh", "sh.exe", "zsh", "dash", "ksh", "fish", "ash"):
+        for _, a in args:
+            if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a):
+                deny("nested-shell", f"nested shell '{head_base} -c' evades inspection for any agent; run the command directly.")
+            if not a.startswith("-"):
+                break
+    if head_base in ("wsl", "wsl.exe", "wslg", "wslg.exe"):
+        deny("wsl", "wsl runs commands in another environment that these hooks cannot inspect; not allowed for any agent.")
+    if re.match(r"^(python[0-9.]*|py)(\.exe)?$", head_base):
+        for _, a in args:
+            if a in ("-c", "-"):
+                deny("inline-interpreter", f"inline python (-c or a script on stdin) is not allowed for any agent; {USE_TOOLS}.")
+    if has_rin and INTERPRETERS.match(head_base):
+        deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent.")
+    if head == "eval":
+        deny("eval", "eval evades inspection; not allowed for any agent.")
+    if head_base in ("find", "find.exe"):
+        for ai, (_, a) in enumerate(args):
+            al = a.lower()
+            if al == "-delete":
+                deny("find-mutation", "'find -delete' is not allowed for any agent; delete files with the file tools inside the scope.")
+            if al in ("-exec", "-execdir", "-ok", "-okdir"):
+                nxt = args[ai + 1][1].lower() if ai + 1 < len(args) else ""
+                if _base(nxt) not in READ_ONLY:
+                    deny("find-mutation", f"'find {a} {nxt}' can mutate files outside inspection; only read-only commands may follow -exec.")
+    if head_base in ("xargs", "xargs.exe"):
+        xi = 0
+        while xi < len(args):
+            a = args[xi][1]
+            if a in ("-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--delimiter", "--max-args", "--max-procs"):
+                xi += 2
+                continue
+            if a.startswith("-"):
+                xi += 1
+                continue
+            break
+        nxt = args[xi][1].lower() if xi < len(args) else "echo"
+        if _base(nxt) not in READ_ONLY:
+            deny("xargs-mutation", f"'xargs {nxt}' runs commands on unchecked arguments; only read-only commands are allowed after xargs.")
+    if head in ("set-alias", "sal", "new-alias", "nal", "import-alias", "ipal"):
+        deny("ps-alias", "defining PowerShell aliases is not allowed for any agent (an alias hides the real command from this guard).")
+    if head in ("invoke-item", "ii"):
+        deny("launcher", "Invoke-Item/ii opens or runs files with their default program outside inspection; not allowed for any agent.")
+    if head == "add-type":
+        deny("add-type", "Add-Type compiles and loads code that this guard cannot inspect; not allowed for any agent.")
+    hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
+    if (hb_noexe in LAUNCHERS and hb_noexe != "sc") or head_base == "sc.exe":
+        deny("launcher", f"'{head_raw}' launches other programs outside this guard's inspection; not allowed for any agent.")
+    if head == "start-threadjob":
+        deny("background-job", "PowerShell Start-ThreadJob background execution is not allowed for any agent.")
+    if head_base in ("cmd", "cmd.exe"):
+        for _, a in args:
+            if a.lower() in ("/c", "/k", "-c", "-k"):
+                deny("nested-shell", f"nested 'cmd /c' evades path and scope inspection; run commands directly or {USE_TOOLS}.")
+    if head in ("invoke-expression", "iex"):
+        deny("eval", f"PowerShell Invoke-Expression/iex (eval) is not allowed for any agent; run commands directly or {USE_TOOLS}.")
+    if head in ("invoke-command", "icm"):
+        deny("ps-dynamic-invoke", "PowerShell Invoke-Command/icm dynamic invocation is not allowed for any agent.")
+    if head in ("start-job", "sajb"):
+        deny("background-job", "PowerShell Start-Job/sajb background scriptblock execution is not allowed for any agent.")
+    if head in ("start-process", "saps"):
+        deny("launcher", "PowerShell Start-Process/saps spawns detached processes that evade inspection; run commands directly.")
+    if head in ("ln", "mklink"):
+        deny("link-create", f"link creation ('{head_raw}') is not allowed for any agent.")
+
+    if head in ("expand-archive", "compress-archive"):
+        dests, pos = [], []
+        ai = 0
+        while ai < len(args):
+            _, tok = args[ai]
+            tl = tok.lower()
+            if tl == "-destinationpath":
+                if ai + 1 < len(args):
+                    dests.append(args[ai + 1][1])
+                    ai += 2
+                else:
+                    deny("missing-target", f"'{head_raw}' -DestinationPath has no value.")
+                continue
+            if tl.startswith("-destinationpath:") or tl.startswith("-destinationpath="):
+                dests.append(tok.split(":" if ":" in tok else "=", 1)[1])
+                ai += 1
+                continue
+            if tl in ("-path", "-literalpath", "-compressionlevel"):
+                ai += 2
+                continue
+            if tl.startswith("-"):
+                ai += 1
+                continue
+            pos.append(tok)
+            ai += 1
+        if not dests:
+            if len(pos) >= 2:
+                dests = [pos[1]]
+            elif head == "expand-archive":
+                dests = ["."]
+            else:
+                deny("unresolved-target", f"'{head_raw}' destination could not be resolved with confidence.")
+        for d in dests:
+            if is_unresolved(d):
+                deny("unresolved-target", f"'{head_raw}' destination '{d}' cannot be resolved with confidence.")
+            scope(head_raw, d)
+        return
+
+    if head in ("tar", "tar.exe"):
+        is_extract = False
+        dest_dir = None
+        ti = 0
+        while ti < len(args):
+            _, tok = args[ti]
+            if tok in ("--extract", "--get"):
+                is_extract = True
+            elif tok.startswith("-") and not tok.startswith("--"):
+                if "x" in tok[1:]:
+                    is_extract = True
+            elif ti == 0 and not tok.startswith("-") and "x" in tok and all(ch in "xctrvfzpjkJmoO" for ch in tok):
+                is_extract = True
+            if tok in ("-C", "--directory"):
+                if ti + 1 < len(args):
+                    dest_dir = args[ti + 1][1]
+                    ti += 2
+                    continue
+                deny("missing-target", "'tar -C' has no destination directory.")
+            elif tok.startswith("--directory="):
+                dest_dir = tok.split("=", 1)[1]
+            elif tok.startswith("-C") and len(tok) > 2:
+                dest_dir = tok[2:]
+            ti += 1
+        if is_extract:
+            target_dir = dest_dir if dest_dir is not None else "."
+            if is_unresolved(target_dir):
+                deny("unresolved-target", f"'tar -x' destination '{target_dir}' cannot be resolved with confidence.")
+            scope("tar -x", target_dir)
+        return
+
+    if head in ("unzip", "unzip.exe"):
+        read_only = False
+        dest_dir = None
+        ui = 0
+        while ui < len(args):
+            _, tok = args[ui]
+            if tok in ("-l", "-t", "-Z", "-p", "-c", "-v", "-h", "--help"):
+                read_only = True
+            elif tok == "-d":
+                if ui + 1 < len(args):
+                    dest_dir = args[ui + 1][1]
+                    ui += 2
+                    continue
+                deny("missing-target", "'unzip -d' has no destination directory.")
+            elif tok.startswith("-d") and len(tok) > 2:
+                dest_dir = tok[2:]
+            ui += 1
+        if not read_only:
+            target_dir = dest_dir if dest_dir is not None else "."
+            if is_unresolved(target_dir):
+                deny("unresolved-target", f"'unzip' destination '{target_dir}' cannot be resolved with confidence.")
+            scope("unzip", target_dir)
+        return
+
+    if head in WEB_FETCHERS:
+        out_targets = []
+        wi = 0
+        is_curl = head in ("curl", "curl.exe")
+        while wi < len(args):
+            _, tok = args[wi]
+            tl = tok.lower()
+            if tl in ("-outfile", "--output", "--output-document") or tok == "-o" or (not is_curl and tok == "-O"):
+                if wi + 1 < len(args):
+                    out_targets.append(args[wi + 1][1])
+                    wi += 2
+                else:
+                    deny("missing-target", f"'{head_raw}' flag '{tok}' has no target path.")
+                continue
+            if is_curl and (tok == "-O" or tl in ("--remote-name", "--remote-name-all")):
+                deny("remote-name-download", f"'{head_raw} {tok}' writes a remote-named file to the working directory; pass an explicit -o target inside the scope or /tmp.")
+            if tl.startswith("-outfile:") or tl.startswith("-outfile="):
+                out_targets.append(tok.split(":" if ":" in tok else "=", 1)[1])
+            elif tl.startswith("--output=") or tl.startswith("--output-document="):
+                out_targets.append(tok.split("=", 1)[1])
+            elif len(tok) > 2 and (tok.startswith("-o") or (not is_curl and tok.startswith("-O"))):
+                out_targets.append(tok[2:])
+            wi += 1
+        for t in out_targets:
+            if is_unresolved(t):
+                deny("unresolved-target", f"'{head_raw}' output target '{t}' cannot be resolved with confidence.")
+            scope(head_raw, t)
+        return
+
+    if head not in CONTENT_WRITERS and head not in SCOPE_MUTATORS and head not in PS_ALIAS_MUTATORS:
+        return
+
+    named: dict[str, list[str]] = {}
+    positional = []
+    item_type = ""
+    i = 0
+    while i < len(args):
+        _, tok = args[i]
+        tlow = tok.lower()
+        if tlow.startswith("-"):
+            if ":" in tlow or "=" in tlow:
+                sep = ":" if ":" in tlow else "="
+                k, v = tok.split(sep, 1)
+                kl = k.lower()
+                if kl in ("-itemtype", "-type"):
+                    item_type = v.lower()
+                elif kl in PATH_FLAGS:
+                    named.setdefault(kl, []).append(v)
+                i += 1
+                continue
+            if tlow in ("-itemtype", "-type"):
+                if i + 1 < len(args):
+                    item_type = args[i + 1][1].lower()
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if tlow in PATH_FLAGS:
+                if i + 1 < len(args):
+                    named.setdefault(tlow, []).append(args[i + 1][1])
+                    i += 2
+                else:
+                    deny("missing-target", f"PowerShell '{head_raw}' flag '{tok}' has no target path.")
+                continue
+            if tlow in VALUE_FLAGS:
+                i += 2
+                continue
+            i += 1
+            continue
+        positional.append(tok)
+        i += 1
+
+    if head in ("new-item", "ni") and item_type in LINK_TYPES:
+        deny("link-create", f"link creation ('{head_raw} -ItemType {item_type}') is not allowed for any agent.")
+
+    def unresolved(t, what="target"):
+        deny("unresolved-target", f"'{head_raw}' {what} '{t}' cannot be resolved with confidence; {USE_TOOLS}.")
+
+    if head in CONTENT_WRITERS:
+        raw_t = named.get("-path", []) + named.get("-literalpath", []) + named.get("-filepath", [])
+        if not raw_t and positional:
+            raw_t = [positional[0]]
+        targets = _expand_paths(raw_t)
+        if not targets:
+            deny("unresolved-target", f"'{head_raw}' write target could not be resolved with confidence; {USE_TOOLS}.")
+        for t in targets:
+            if is_unresolved(t):
+                unresolved(t)
+            tmp_only(head_raw, t)
+    elif head in ("new-item", "ni", "set-item", "si", "set-itemproperty", "sp"):
+        paths = _expand_paths(named.get("-path", []) + named.get("-literalpath", []))
+        names = _expand_paths(named.get("-name", []))
+        if not paths and positional:
+            paths = _expand_paths([positional[0]])
+        targets = []
+        if paths and names and head in ("new-item", "ni"):
+            for p in paths:
+                for nm in names:
+                    if is_unresolved(p) or is_unresolved(nm):
+                        deny("unresolved-target", f"PowerShell '{head_raw}' target cannot be resolved with confidence.")
+                    targets.append(p.rstrip("/\\") + "/" + nm.lstrip("/\\"))
+        else:
+            targets = paths or names
+        if not targets:
+            deny("unresolved-target", f"PowerShell '{head_raw}' target could not be resolved with confidence.")
+        for t in targets:
+            if is_unresolved(t):
+                unresolved(t)
+            scope(head_raw, t)
+    elif head in ("copy-item", "copy", "cpi", "cp"):
+        dests = _expand_paths(named.get("-destination", []))
+        if not dests:
+            if len(positional) >= 2:
+                dests = _expand_paths([positional[-1]])
+            elif (named.get("-path") or named.get("-literalpath")) and positional:
+                dests = _expand_paths([positional[-1]])
+        if not dests:
+            deny("unresolved-target", f"PowerShell '{head_raw}' destination could not be resolved with confidence.")
+        for t in dests:
+            if is_unresolved(t):
+                unresolved(t, "destination")
+            scope(head_raw, t)
+    elif head in ("rename-item", "ren", "rni"):
+        srcs = _expand_paths(named.get("-path", []) + named.get("-literalpath", []))
+        new_names = _expand_paths(named.get("-newname", []))
+        if not srcs and positional:
+            srcs = _expand_paths([positional[0]])
+        if not new_names and len(positional) >= 2:
+            new_names = _expand_paths([positional[1]])
+        if not srcs or not new_names:
+            deny("unresolved-target", f"PowerShell '{head_raw}' source/new name could not be resolved with confidence.")
+        for s_item in srcs:
+            if is_unresolved(s_item):
+                unresolved(s_item)
+            scope(head_raw, s_item)
+            parent = os.path.dirname(s_item.replace("\\", "/"))
+            for nm in new_names:
+                if is_unresolved(nm):
+                    unresolved(nm, "new name")
+                dest = (parent + "/" + nm) if parent and "/" not in nm and "\\" not in nm else nm
+                scope(head_raw, dest)
+    else:
+        raw_t = (named.get("-path", []) + named.get("-literalpath", [])
+                 + named.get("-destination", []) + positional)
+        targets = _expand_paths(raw_t)
+        if not targets:
+            deny("unresolved-target", f"'{head_raw}' target could not be resolved with confidence.")
+        for t in targets:
+            if is_unresolved(t):
+                unresolved(t)
+            scope(head_raw, t)
