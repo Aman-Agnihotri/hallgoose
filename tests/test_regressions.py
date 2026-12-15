@@ -821,8 +821,9 @@ class SwitchThatFailsAfterMoving(ProjectTest):
         self.assert_back_on_docs(p)
 
     def test_hook_that_fails_and_strands_the_worktree_locks_it(self):
-        # The hook moves HEAD away again whenever it runs, so going back can never be confirmed.
-        _post_checkout_hook(self.p.root, "git switch -q --detach HEAD >/dev/null 2>&1\nexit 1\n")
+        # The hook detaches HEAD whenever it runs, so going back can never be confirmed. It uses
+        # update-ref, not git switch, so it does not run itself again.
+        _post_checkout_hook(self.p.root, 'git update-ref --no-deref HEAD "$(git rev-parse HEAD)"\nexit 1\n')
         p = self.p.bin("set-scope", "notes", "--branch")
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("worktree is locked", p.stdout)
