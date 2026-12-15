@@ -215,6 +215,9 @@ def normalize(command: str) -> GitNorm:
     out1, cd1, dn1 = _normalize(joined)
     out2, cd2, dn2 = _normalize(dequote(joined))
     deny = dn1 if dn1[0] else dn2
-    cdirs = cd1 + [d for d in cd2 if d not in cd1]
+    # The de-quoted copy drops backslashes inside words, which mangles Windows paths, so its
+    # -C dirs count only where they are not just a de-quoted spelling of one already found.
+    seen = set(cd1) | {dequote(d) for d in cd1}
+    cdirs = cd1 + [d for d in cd2 if d not in seen]
     lines = (_blank(out1) + "\n" + _blank(out2)).split("\n")
     return GitNorm(out1, lines, cdirs, deny[0], deny[1], deny[2])

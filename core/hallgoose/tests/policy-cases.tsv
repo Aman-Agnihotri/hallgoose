@@ -383,3 +383,5 @@ ps-git-env-blocked	standard	docs	shell	$env:GIT_WORK_TREE = "apps"; git status	d
 git-identity-global-write-blocked	standard	docs	shell	git config --global user.email a@b.c	deny	git-config-write
 git-config-read-hookspath-allowed	standard	-	shell	git config --get core.hooksPath	allow	-
 git-config-read-identity-allowed	standard	-	shell	git config user.email	allow	-
+git-c-backslash-root-allowed	standard	docs	shell	git -C {root}\. status	allow	-
+git-c-obfuscated-other-dir-blocked	standard	docs	shell	g''it -C apps status	deny	git-dash-c
