@@ -56,7 +56,11 @@ Every harness wrapper sends one normalised request on stdin and gets one verdict
 
 - **Scope globs are segment-aware.** `*` stays inside one folder and `**` crosses folders (`src/**`, or `src/` for short). The old kits let `*` cross `/`, so their scopes need `**` when they move over.
 - **Locked worktrees replace read-only roles.** With no active scope, a worktree is read-only: tests, `git status` and reads work, writes and mutating commands do not. Roles and their exchange areas arrive with orchestration in phase 4.
-- **Audit mode** logs and allows scope and MCP denials only. Guard files, policy, secrets, human-only actions, writes outside the repository and commands that hide what they do (nested shells, eval, dynamic invocation) are still denied, because audit cannot see what they would have done.
-- **Strict mode** is accepted in config but behaves like standard until the adapters verify each harness's sandbox in phase 2.
+- **Audit mode** logs and allows scope and MCP denials only. Guard files, policy, secrets, human-only actions, writes outside the repository and commands that hide what they do (nested shells, eval, dynamic invocation) are still denied, because audit cannot see what they would have done. A call with several targets (a multi-file write, a command with several redirects, `tee` or `sed -i` files) is judged on every target, and the strongest deny wins, so audit relaxes a call only when nothing in it touches a protected path.
+- **Human-only actions win everywhere.** `git merge`, `git pull`, push, release and the like are denied in every worktree and every mode. In `mcp-policy.txt`, `human-only` rules (merging, releasing, deleting repositories) are checked before every other rule, so no allow line can unlock them.
+- **MCP is an explicit allowlist.** Read-shaped tools (`get_`, `list_`, `search_`, ...) are allowed for every role; anything else needs its own `allow` line in `mcp-policy.txt`. There is no blanket allow for implementers.
+- **Agents commit only on `work/<scope>`.** `set-scope` switches the branch first (with `--branch`) and writes the scope file atomically afterwards; if the switch or the self-test fails, the worktree keeps its previous state. A commit off the matching work branch is denied by the guard and by pre-commit.
+- **Strict mode refuses.** No harness has a verified sandbox until the adapters land in phase 2, so in strict mode every guard call is denied (`strict-unavailable`) and `set-scope` refuses. It never falls back to standard.
+- **CI** takes its checker and policy from the pull request's base branch as it is now (the base SHA), and uses the merge base only to work out which changes the pull request makes.
 
 MIT licensed.

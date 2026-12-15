@@ -72,9 +72,11 @@ def main(argv: list[str] | None = None) -> int:
 
     e = sub.add_parser("explain", help="show why a write, command or MCP call would be allowed or denied")
     grp = e.add_mutually_exclusive_group(required=True)
-    grp.add_argument("--write", metavar="PATH")
+    grp.add_argument("--write", metavar="PATH", nargs="+", help="one or more paths written in one call")
     grp.add_argument("--command", metavar="CMD")
     grp.add_argument("--mcp", metavar="TOOL")
+    grp.add_argument("--subagent", metavar="JSON", help='e.g. {"action": "invoke", "types": ["implementer"]}')
+    e.add_argument("--arguments", metavar="JSON", help="MCP tool arguments, with --mcp")
     e.add_argument("--root", help="project root (default: current directory)")
     e.add_argument("--cwd", help="working directory the call would run in (default: the root)")
     e.add_argument("--json", action="store_true")
@@ -109,7 +111,14 @@ def main(argv: list[str] | None = None) -> int:
         return guard(a.policy_dir, a.timeout)
     if a.cmd == "explain":
         from . import explain
-        return explain.run(a.root, a.cwd, a.write, a.command, a.mcp, a.json)
+        try:
+            args = json.loads(a.arguments) if a.arguments else None
+            sub = json.loads(a.subagent) if a.subagent else None
+        except ValueError as exc:
+            ap.error(f"invalid JSON: {exc}")
+        if sub is not None and not isinstance(sub, dict):
+            ap.error("--subagent must be a JSON object")
+        return explain.run(a.root, a.cwd, a.write, a.command, a.mcp, a.json, arguments=args, subagent=sub)
     if a.cmd == "set-scope":
         from .scope_cmd import set_scope
         if not a.clear and not a.scope:

@@ -55,7 +55,7 @@ def make_request(case: Case, root: str) -> dict:
     if case.kind == "shell":
         req["command"] = text
     elif case.kind == "write":
-        req["paths"] = [text]
+        req["paths"] = text.split("|")
     elif case.kind == "mcp":
         tool, _, args = text.partition(" ")
         req["tool"] = tool
@@ -81,6 +81,11 @@ class Fixture:
         for name, body in FIXTURE_SCOPES.items():
             (self.hg / "scopes" / f"{name}.txt").write_text(body, encoding="utf-8")
         (Path(self.root) / "docs").mkdir()
+        # A minimal git dir: HEAD follows the active scope (work/<scope>), so
+        # commit cases see the branch an activated scope would have.
+        self.git = Path(self.root) / ".git"
+        self.git.mkdir()
+        (self.git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         self.home = os.path.join(self.tmp, "home")
         self.mode = None
         self.scope = None
@@ -98,6 +103,8 @@ class Fixture:
             else:
                 body = (self.hg / "scopes" / f"{scope}.txt").read_text(encoding="utf-8")
                 active.write_text(f"{SCOPE_HEADER} {scope}\n{body}", encoding="utf-8")
+            branch = "main" if scope == "-" else f"work/{scope}"
+            (self.git / "HEAD").write_text(f"ref: refs/heads/{branch}\n", encoding="utf-8")
             self.scope = scope
 
     def close(self):
@@ -121,7 +128,7 @@ def run_cases(cases_file: Path, policy_dir: Path, quiet: bool = False) -> tuple[
                 problems.append(f"decision {v.decision}, want {c.expect}")
             if want_rule and v.rule != want_rule:
                 problems.append(f"rule '{v.rule}', want '{want_rule}'")
-            if c.kind in ("shell", "write", "mcp"):
+            if c.kind != "stop":
                 ev = explain_verdict(c, req)
                 if (ev.get("decision"), ev.get("rule", "")) != (v.decision, v.rule):
                     problems.append(f"explain says {ev.get('decision')}/{ev.get('rule')}")
@@ -142,15 +149,16 @@ def explain_verdict(c: Case, req: dict) -> dict:
     import contextlib
     import io
     buf = io.StringIO()
-    kw = {"write": None, "command": None, "mcp": None}
+    kw = {}
     if c.kind == "write":
-        kw["write"] = req["paths"][0]
+        kw["write"] = req["paths"]
     elif c.kind == "shell":
         kw["command"] = req["command"]
+    elif c.kind == "subagent":
+        kw["subagent"] = {k: req[k] for k in ("action", "types") if k in req}
     else:
         kw["mcp"] = req["tool"]
-        if req.get("arguments"):
-            return {"decision": decide(req).decision, "rule": decide(req).rule}
+        kw["arguments"] = req.get("arguments") or None
     with contextlib.redirect_stdout(buf):
         explain.run(req["project_root"], req["cwd"], as_json=True, **kw)
     return json.loads(buf.getvalue())

@@ -17,14 +17,14 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, globs
+from . import audit, globs, repo
 from . import verdict as V
 from .paths import Resolver
 from .policy import TOOLING_SCOPE, Policy, WorktreeState, load_policy, load_state
 from .shell import analyze as shell_analyze
 
 KINDS = ("shell", "write", "mcp", "subagent", "stop")
-RELAXED_IN_AUDIT = {V.SCOPE, V.MCP}
+RELAXED_IN_AUDIT = V.RELAXABLE
 STOP_AND_REPORT = " Stop and report this; do not retry it another way."
 MCP_ATTRIBUTION_TOOLS = re.compile(r"pull_request|pullrequest|merge_request|commit|push_files", re.I)
 
@@ -78,17 +78,26 @@ class Context:
                       V.SCOPE, f".hallgoose/scopes/{st.scope}.txt", [rel])
 
 
+    def check_commit_branch(self) -> V.Verdict | None:
+        """Agents commit only on the work branch that matches the active scope."""
+        want = f"work/{self.state.scope}"
+        have = repo.current_branch(self.request["project_root"])
+        if have == want:
+            return None
+        where = "a detached HEAD" if have == "" else (f"branch '{have}'" if have else "an unknown branch")
+        return V.deny("commit-wrong-branch", f"agents commit only on {want} for scope '{self.state.scope}', and this worktree is on {where}. "
+                      f"Ask a person to run 'hallgoose set-scope {self.state.scope} --branch'.", V.SCOPE, ".hallgoose/scope-active.txt")
+
+
 def _check_write(ctx: Context) -> V.Verdict:
     paths = ctx.request.get("paths")
     if isinstance(paths, str):
         paths = [paths]
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
         return V.deny("missing-path", "the write request names no path.", V.INTERNAL)
-    for p in paths:
-        v = ctx.check_target("write", p)
-        if v is not None:
-            return v
-    return V.allow()
+    # Every path is checked; the strongest deny wins, whatever the order of the paths.
+    v = V.strongest(ctx.check_target("write", p) for p in paths)
+    return v or V.allow()
 
 
 def _check_mcp(ctx: Context) -> V.Verdict:
@@ -102,8 +111,14 @@ def _check_mcp(ctx: Context) -> V.Verdict:
             return V.deny("attribution", f"MCP tool '{tool}' arguments contain attribution text (Co-Authored-By, Generated with ...). Commit messages and pull request text must be plain.",
                           V.HUMAN_ONLY, ".hallgoose/config.toml")
     subject = ctx.state.subject
+    # Human-only rules are checked before every other rule, wherever they sit in the file,
+    # so no allow line (a project's own, at the top) can let an agent merge or release.
     for rule in pol.mcp_rules:
-        if rule.subject.fullmatch(subject) and rule.tool.fullmatch(tool):
+        if rule.verdict == "human-only" and rule.subject.fullmatch(subject) and rule.tool.fullmatch(tool):
+            return V.deny("mcp-human-only", f"MCP tool '{tool}' is a human-only action (.hallgoose/mcp-policy.txt line {rule.line}); no agent may call it, in any mode.",
+                          V.HUMAN_ONLY, ".hallgoose/mcp-policy.txt")
+    for rule in pol.mcp_rules:
+        if rule.verdict != "human-only" and rule.subject.fullmatch(subject) and rule.tool.fullmatch(tool):
             if rule.verdict == "allow":
                 return V.allow(rule="mcp-policy", policy=".hallgoose/mcp-policy.txt")
             return V.deny("mcp-policy", f"MCP tool '{tool}' is denied for '{subject}' by .hallgoose/mcp-policy.txt line {rule.line} ({rule.text}).",
@@ -155,6 +170,13 @@ def decide(request: dict, policy_dir: str | None = None) -> V.Verdict:
     if pol.errors:
         return _finalize(request, None, V.deny("policy-error", "hallgoose policy has errors, so every call is blocked until a person fixes them: "
                                                + "; ".join(pol.errors[:3]), V.INTERNAL))
+    if pol.mode == "strict":
+        # Strict mode needs a sandbox verified for this harness on this OS. No adapter can
+        # verify one yet, so the harness is refused, never silently run as standard.
+        return V.deny("strict-unavailable", f"enforcement mode is strict, but no sandbox has been verified for harness "
+                      f"'{request.get('harness') or 'unknown'}' on this machine, so hallgoose refuses every call instead of "
+                      "falling back to standard. A person can set enforcement.mode = \"standard\" in .hallgoose/config.toml.",
+                      V.INTERNAL, ".hallgoose/config.toml")
     state = load_state(root)
     if state.errors:
         return _finalize(request, pol, V.deny("state-error", "this worktree's hallgoose state is invalid: " + "; ".join(state.errors)

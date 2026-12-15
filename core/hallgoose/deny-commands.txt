@@ -9,6 +9,7 @@ git-push         (?:^|[;&|\s])git\s+(?:(?:(?:subtree|lfs)\s+)?push|send-pack|htt
 git-history      (?:^|[;&|\s])git\s+(?:commit[^;&|]*\s--am[a-z]*(?:[\s=]|$)|rebase|filter-branch)  => rewriting history (amend, rebase, filter-branch) is human-only.
 git-reset        (?:^|[;&|\s])git\s+reset(?:\s[^;&|]*)?\s--(?:so|mi|me|ke|ha)[a-z]*(?:[\s=]|$)  => 'git reset' to another commit rewrites history; that is human-only. To unstage, use 'git reset -- <path>'.
 git-reset        (?:^|[;&|\s])git\s+reset(?:\s[^;&|]*)?\s(?:[^-;&|\s][^;&|\s]*(?:~|\^|@\{)|(?:ORIG_HEAD|FETCH_HEAD|MERGE_HEAD)(?:\s|$)|(?:origin|upstream)/|[0-9a-fA-F]{7,40}(?:\s|$))  => 'git reset' to another commit rewrites history; that is human-only. To unstage, use 'git reset -- <path>' or 'git reset HEAD -- <path>'.
+git-merge        (?:^|[;&|\s])git\s+(?:merge(?!\s+--(?:abort|quit)\b)|pull)(?:\s|$)  => merging (git merge, git pull) is human-only; agents commit on their work/<scope> branch and people merge.
 git-discard      (?:^|[;&|\s])git\s+(?:clean|restore|stash)(?:\s|$)  => 'git clean/restore/stash' can discard or rewrite files outside the scope; ask a person.
 git-checkout     (?:^|[;&|\s])git\s+(?:checkout|switch)(?:\s|$)  => 'git checkout/switch' rewrite the working tree outside the scope checks; agents stay on their work/<scope> branch. Ask a person.
 git-worktree     (?:^|[;&|\s])git\s+worktree\s+(?:add|move|remove|prune|repair|lock|unlock)(?:\s|$)  => creating or changing git worktrees is human-only (hallgoose worktree).

@@ -71,6 +71,7 @@ class FailClosed(ProjectTest):
     def test_attribution_rule_can_be_turned_off(self):
         cfg = self.p.hg / "config.toml"
         cfg.write_text(cfg.read_text(encoding="utf-8").replace("forbid_attribution = true", "forbid_attribution = false"), encoding="utf-8")
+        self.p.write(".git/HEAD", "ref: refs/heads/work/docs\n")
         (self.p.hg / "scope-active.txt").write_text("# hallgoose scope: docs\ndocs/**\n", encoding="utf-8")
         v = self.p.guard({"kind": "shell", "command": 'git commit -m "x" -m "Co-Authored-By: a <b@c>"'})
         self.assertEqual(v["decision"], "allow")
