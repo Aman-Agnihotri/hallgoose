@@ -775,15 +775,19 @@ class MergeRequestIsANoun(ProjectTest):
         self.assertEqual(mcp_actions.action_words("save_merge_request_review"), ["save", "mr", "review"])
 
 
-def _post_checkout_hook(root, body):
-    hooks = Path(git(root, "rev-parse", "--git-path", "hooks").stdout.strip())
-    if not hooks.is_absolute():
-        hooks = Path(root) / hooks
-    hooks.mkdir(parents=True, exist_ok=True)
+def _post_checkout_hook(project, body):
+    """Installs a post-checkout hook in a hooks folder of the test's own, set in the repository's local config.
+
+    Never resolve the hooks folder through git: a developer's global core.hooksPath would win,
+    and the test would overwrite their real hook.
+    """
+    hooks = Path(project.tmp) / "test-hooks"
+    hooks.mkdir(exist_ok=True)
     hook = hooks / "post-checkout"
     hook.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
     hook.chmod(0o755)
-    git(root, "config", "--unset", "core.hooksPath", check=False)
+    git(project.root, "config", "--local", "core.hooksPath", hooks.as_posix())
+    return hook
 
 
 class SwitchThatFailsAfterMoving(ProjectTest):
@@ -808,14 +812,14 @@ class SwitchThatFailsAfterMoving(ProjectTest):
         self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["decision"], "allow")
 
     def test_hook_fails_on_the_way_in_only(self):
-        _post_checkout_hook(self.p.root, 'test "$(git branch --show-current)" = work/notes && exit 1\nexit 0\n')
+        _post_checkout_hook(self.p, 'test "$(git branch --show-current)" = work/notes && exit 1\nexit 0\n')
         p = self.p.bin("set-scope", "notes", "--branch")
         self.assertIn("could not switch to work/notes", p.stdout)
         self.assert_back_on_docs(p)
         self.assertFalse(git(self.p.root, "branch", "--list", "work/notes").stdout.strip())
 
     def test_hook_fails_both_ways(self):
-        _post_checkout_hook(self.p.root, "exit 1\n")
+        _post_checkout_hook(self.p, "exit 1\n")
         git(self.p.root, "branch", "work/notes")
         p = self.p.bin("set-scope", "notes", "--branch")
         self.assert_back_on_docs(p)
@@ -823,12 +827,25 @@ class SwitchThatFailsAfterMoving(ProjectTest):
     def test_hook_that_fails_and_strands_the_worktree_locks_it(self):
         # The hook detaches HEAD whenever it runs, so going back can never be confirmed. It uses
         # update-ref, not git switch, so it does not run itself again.
-        _post_checkout_hook(self.p.root, 'git update-ref --no-deref HEAD "$(git rev-parse HEAD)"\nexit 1\n')
+        _post_checkout_hook(self.p, 'git update-ref --no-deref HEAD "$(git rev-parse HEAD)"\nexit 1\n')
         p = self.p.bin("set-scope", "notes", "--branch")
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("worktree is locked", p.stdout)
         self.assertFalse((self.p.hg / "scope-active.txt").exists())
         self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["rule"], "locked-worktree")
+
+    def test_hook_helper_never_touches_hooks_outside_the_test(self):
+        outside = Path(tempfile.mkdtemp(prefix="hallgoose-global-hooks-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "post-checkout").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cfg = Path(self.p.tmp) / "global.gitconfig"
+        cfg.write_text(f"[core]\n\thooksPath = {outside.as_posix()}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)}):
+            hook = _post_checkout_hook(self.p, "exit 1\n")
+        self.assertEqual((outside / "post-checkout").read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")
+        self.assertTrue(Path(self.p.tmp) in hook.parents)
+        local = git(self.p.root, "config", "--local", "core.hooksPath").stdout.strip()
+        self.assertEqual(local, hook.parent.as_posix())
 
     def test_success_is_checked_against_the_real_head(self):
         real_git = scope_cmd.G.git
