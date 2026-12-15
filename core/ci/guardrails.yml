@@ -1,5 +1,5 @@
 # hallgoose guardrails for every pull request: scope, secret scan, attribution, project rules.
-# The checker AND the policy come from the base branch, so a pull request can neither widen its
+# The checker AND the policy come from the base branch's current commit, so a pull request can neither widen its
 # own scope nor weaken its own gate. A pull request that changes the checker is still judged by
 # the old one; its own checker runs in a separate, non-blocking job so it is tested before it is
 # trusted. Require the "guardrails" job in branch protection (hallgoose doctor --remote checks).
@@ -28,15 +28,21 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          if git cat-file -e "$base:.hallgoose/bin/hallgoose" 2>/dev/null; then
+          # Trust comes from the base branch as it is now (BASE_SHA), never from the merge base,
+          # which can be older and carry looser policy. The merge base only decides which
+          # changes the pull request makes.
+          set -euo pipefail
+          git cat-file -e "$BASE_SHA^{commit}"
+          diff_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          echo "diff_base=$diff_base" >> "$GITHUB_OUTPUT"
+          if git cat-file -e "$BASE_SHA:.hallgoose/bin/hallgoose" 2>/dev/null; then
             dir="$RUNNER_TEMP/trusted"
+            rm -rf "$dir"
             mkdir -p "$dir"
             parts=".hallgoose"
-            git cat-file -e "$base:scripts/checks" 2>/dev/null && parts="$parts scripts/checks"
+            if git cat-file -e "$BASE_SHA:scripts/checks" 2>/dev/null; then parts="$parts scripts/checks"; fi
             # shellcheck disable=SC2086
-            git archive "$base" $parts | tar -x -C "$dir"
+            git archive "$BASE_SHA" $parts | tar -x -C "$dir"
             echo "hg=$dir/.hallgoose" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Bootstrap pull request::The base branch has no .hallgoose yet; this pull request's own checker runs once."
@@ -45,10 +51,10 @@ jobs:
       - name: hallgoose check ci
         env:
           HG: ${{ steps.trusted.outputs.hg }}
-          BASE: ${{ steps.trusted.outputs.base }}
+          DIFF_BASE: ${{ steps.trusted.outputs.diff_base }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
-        run: python -I "$HG/bin/hallgoose" check ci --base "$BASE" --head "$HEAD_SHA" --branch "$HEAD_REF" --policy-dir "$HG"
+        run: python -I "$HG/bin/hallgoose" check ci --base "$DIFF_BASE" --head "$HEAD_SHA" --branch "$HEAD_REF" --policy-dir "$HG"
 
   pr-checker:
     # The pull request's own checker and policy, so a changed checker is tested before it is trusted.

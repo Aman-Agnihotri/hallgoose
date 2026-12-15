@@ -104,7 +104,7 @@ The core is what every install gets, whatever harnesses it has. Every adapter re
 **Scopes**
 
 - A scope is a named list of globs in `.hallgoose/scopes/<scope>.txt`, committed on main. New scope files land on main first, because CI reads scopes from main.
-- `hallgoose set-scope <scope>` copies the list into `.hallgoose/scope-active.txt` (untracked, per worktree), runs the path self-test and, with `--branch`, creates `work/<scope>`. Without `--branch` it works in a detached worktree.
+- `hallgoose set-scope <scope>` copies the list into `.hallgoose/scope-active.txt` (untracked, per worktree), runs the path self-test and, with `--branch`, first switches to (or creates) `work/<scope>`. Activation is transactional: if the switch or the self-test fails, the worktree keeps its previous state. Agents commit only on the `work/<scope>` branch that matches the active scope; the guard and pre-commit deny a commit anywhere else.
 - No active scope file means every write is denied. That is the lock used for read-only roles.
 - Adapters that need another format compile from the globs at `set-scope` time. Codex turns them into the closest folders its permission profile can express; the guard and pre-commit then enforce the exact globs. That approximation is allowed only in standard mode, and doctor shows the difference. In strict mode, a scope the sandbox cannot represent exactly (for example apps/api/src/payments/\*.ts, when only the whole folder could be granted) is rejected at set-scope time, never widened.
 - Protected paths come in four categories with different access, in the table below.
@@ -119,6 +119,7 @@ The core is what every install gets, whatever harnesses it has. Every adapter re
 **CI trusts the base branch**
 
 - CI judges a pull request with the base branch's checker and policy, not the ones in the pull request. Scopes already come from main; the engine and checks do too.
+- Trust comes from the base branch as it is now (the pull request's base SHA), never from the merge base, which can be older and carry looser policy. The merge base only decides which changes the pull request makes.
 - A pull request that changes the checker is still judged by the old one. The new checker runs as a separate, non-blocking job, so it gets tested before it is trusted.
 - A pull request can edit the workflow file itself, which is why `guardrails.yml` is in the policy category and needs a human reviewer.
 - The check only protects main if branch protection or a ruleset requires it. `hallgoose doctor --remote` (optional) checks that through the GitHub API, including that code-owner approval is required. CODEOWNERS is itself in the policy category, so it protects itself.
@@ -131,6 +132,7 @@ The core is what every install gets, whatever harnesses it has. Every adapter re
 **MCP policy**
 
 - `.hallgoose/mcp-policy.txt` allowlists MCP servers and tools per role. Unknown tools are denied.
+- `human-only` rules (merge, release, delete repository) are checked before every allow or deny rule and hold in every mode, audit included.
 
 **Config**
 

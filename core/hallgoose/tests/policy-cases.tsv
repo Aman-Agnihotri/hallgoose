@@ -1,7 +1,7 @@
 # Shared guard cases. Every harness wrapper must agree with every case it claims a capability for.
 # Columns (tab-separated): id, mode, scope, kind, input, expect, rule.
 #   scope: "-" means a locked worktree; "docs" is the fixture scope (docs/** and README.md); "tooling" is the real tooling scope.
-#   input: shell = the command; write = the path; mcp = the tool, then optional JSON arguments; subagent = JSON.
+#   input: shell = the command; write = the path (several paths of one call joined by |); mcp = the tool, then optional JSON arguments; subagent = JSON.
 #   {root} stands for the fixture project root. rule "-" means no rule is expected.
 # Rows 1 to 231 are the rev 6.1 shell probes from Kos Minar, with roles mapped to worktrees
 # (implementer and unresolved callers: scope "docs"; orchestrator, architect and main: locked).
@@ -345,12 +345,12 @@ mcp-readonly-mutating-tool-blocked	standard	-	mcp	mcp__fs__write_file	deny	mcp-p
 mcp-readonly-read-tool-allowed	standard	-	mcp	mcp__github__get_issue	allow	mcp-policy
 mcp-readonly-search-tool-allowed	standard	-	mcp	mcp__exa__search_web	allow	mcp-policy
 mcp-readonly-unknown-tool-blocked	standard	-	mcp	mcp__chrome__navigate_page	deny	mcp-unlisted
-mcp-implementer-tool-allowed	standard	docs	mcp	mcp__chrome__navigate_page	allow	mcp-policy
-mcp-implementer-create-issue-allowed	standard	docs	mcp	mcp__github__create_issue	allow	mcp-policy
-mcp-merge-blocked-for-everyone	standard	docs	mcp	mcp__github__merge_pull_request	deny	mcp-policy
-mcp-release-blocked-for-everyone	standard	docs	mcp	mcp__github__create_release	deny	mcp-policy
+mcp-implementer-unlisted-tool-blocked	standard	docs	mcp	mcp__chrome__navigate_page	deny	mcp-unlisted
+mcp-implementer-create-issue-unlisted-blocked	standard	docs	mcp	mcp__github__create_issue	deny	mcp-unlisted
+mcp-merge-blocked-for-everyone	standard	docs	mcp	mcp__github__merge_pull_request	deny	mcp-human-only
+mcp-release-blocked-for-everyone	standard	docs	mcp	mcp__github__create_release	deny	mcp-human-only
 mcp-attribution-blocked	standard	docs	mcp	mcp__github__create_pull_request {"body": "Generated with Antigravity"}	deny	attribution
-mcp-plain-pr-allowed	standard	docs	mcp	mcp__github__create_pull_request {"body": "Adds the login page."}	allow	mcp-policy
+mcp-plain-pr-unlisted-blocked	standard	docs	mcp	mcp__github__create_pull_request {"body": "Adds the login page."}	deny	mcp-unlisted
 mcp-empty-tool-blocked	standard	docs	mcp	 	deny	mcp-unknown-tool
 subagent-define-blocked	standard	-	subagent	{"action": "define", "types": ["rogue"]}	deny	subagent-define
 subagent-implementer-allowed	standard	-	subagent	{"action": "invoke", "types": ["implementer"]}	allow	-
@@ -374,7 +374,8 @@ audit-evasion-still-blocked	audit	docs	shell	bash -c "touch apps/x"	deny	nested-
 audit-outside-repo-still-blocked	audit	docs	write	/etc/hosts	deny	outside-repo
 audit-attribution-still-blocked	audit	docs	mcp	mcp__github__create_pull_request {"body": "Co-Authored-By: x"}	deny	attribution
 audit-in-scope-plain-allow	audit	docs	write	docs/a.md	allow	-
-strict-behaves-like-standard-in-phase-1	strict	docs	write	apps/a.ts	deny	outside-scope
+strict-refuses-without-sandbox	strict	docs	write	docs/a.md	deny	strict-unavailable
+strict-refuses-shell-too	strict	docs	shell	ls docs	deny	strict-unavailable
 argocd-sync-blocked	standard	docs	shell	argocd app sync web	deny	cluster-tools
 git-dir-env-blocked	standard	docs	shell	GIT_DIR=../other/.git git status	deny	git-env-override
 git-config-env-vars-blocked	standard	docs	shell	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x	deny	git-env-override
@@ -385,3 +386,22 @@ git-config-read-hookspath-allowed	standard	-	shell	git config --get core.hooksPa
 git-config-read-identity-allowed	standard	-	shell	git config user.email	allow	-
 git-c-backslash-root-allowed	standard	docs	shell	git -C {root}\. status	allow	-
 git-c-obfuscated-other-dir-blocked	standard	docs	shell	g''it -C apps status	deny	git-dash-c
+git-merge-blocked-in-scope	standard	docs	shell	git merge work/other	deny	git-merge
+git-merge-ff-only-blocked	standard	docs	shell	git merge --ff-only main	deny	git-merge
+git-pull-blocked	standard	docs	shell	git pull origin main	deny	git-merge
+git-merge-abort-allowed	standard	docs	shell	git merge --abort	allow	-
+git-merge-blocked-locked	standard	-	shell	git merge main	deny	git-merge
+audit-git-merge-still-blocked	audit	docs	shell	git merge main	deny	git-merge
+audit-mcp-merge-still-blocked	audit	docs	mcp	mcp__github__merge_pull_request	deny	mcp-human-only
+audit-mcp-merge-locked-still-blocked	audit	-	mcp	mcp__gitlab__merge_merge_request	deny	mcp-human-only
+audit-mcp-delete-repo-still-blocked	audit	docs	mcp	mcp__github__delete_repository	deny	mcp-human-only
+mcp-implementer-read-tool-allowed	standard	docs	mcp	mcp__github__get_pull_request	allow	mcp-policy
+audit-redirect-to-policy-still-blocked	audit	docs	shell	echo x > .hallgoose/config.toml	deny	policy-file
+redirect-to-policy-blocked	standard	docs	shell	echo x > .hallgoose/config.toml	deny	policy-file
+audit-redirect-after-scratch-still-blocked	audit	docs	shell	echo a > apps/x.txt; echo b >> .hallgoose/mcp-policy.txt	deny	policy-file
+audit-tee-to-secret-still-blocked	audit	docs	shell	echo x | tee apps/a.txt .env	deny	secret-file
+audit-sed-on-guard-still-blocked	audit	docs	shell	sed -i s/a/b/ apps/a.txt .claude/settings.json	deny	guard-file
+audit-mkdir-then-rm-git-still-blocked	audit	docs	shell	mkdir apps/x && rm -rf .git	deny	-
+audit-multi-write-policy-last-blocked	audit	docs	write	docs/a.md|apps/b.ts|.hallgoose/config.toml	deny	policy-file
+audit-multi-write-policy-first-blocked	audit	docs	write	.hallgoose/config.toml|apps/b.ts|docs/a.md	deny	policy-file
+multi-write-secret-after-scope-blocked	standard	docs	write	apps/b.ts|.env	deny	secret-file

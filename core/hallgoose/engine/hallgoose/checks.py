@@ -112,8 +112,10 @@ def pre_commit(repo: str | None = None) -> int:
     if state.locked:
         msg = "no active write scope (.hallgoose/scope-active.txt is missing). A person activates one with 'hallgoose set-scope <scope>'."
         (rep.warn if audit else rep.block)(msg, "scope")
-    elif m and m.group(1) != state.scope:
-        msg = f"the active scope '{state.scope}' does not match branch {branch}; run 'hallgoose set-scope {m.group(1)}'."
+    elif branch != f"work/{state.scope}":
+        fix = f"'hallgoose set-scope {m.group(1)}'" if m else f"'hallgoose set-scope {state.scope} --branch'"
+        msg = (f"the active scope '{state.scope}' commits only on work/{state.scope}, and this worktree is on "
+               f"{branch or 'a detached HEAD'}; run {fix}.")
         (rep.warn if audit else rep.block)(msg, "scope")
     paths = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames"))
     if not state.locked:

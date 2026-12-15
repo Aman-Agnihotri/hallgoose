@@ -1,0 +1,411 @@
+"""Phase 1.1 regressions: one class per review finding, each run through the real guard CLI.
+
+P1a  human-only actions win across every request type and mode
+P1b  audit mode never relaxes a protected target, whatever the order of the targets
+P1c  CI takes its checker and policy from the base branch tip, not the merge base
+P1d  scope activation is transactional, and agents commit only on work/<scope>
+P2   strict mode refuses instead of falling back to standard
+"""
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import BASH, KIT, ProjectTest, git, run
+
+
+def scoped(project, name="docs", branch=True):
+    p = project.bin("set-scope", name, *(["--branch"] if branch else []))
+    if p.returncode != 0:
+        raise AssertionError(p.stdout + p.stderr)
+
+
+class HumanOnlyAlwaysWins(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        scoped(self.p)
+
+    def shell(self, command):
+        return self.p.guard({"kind": "shell", "command": command})
+
+    def mcp(self, tool, arguments=None):
+        return self.p.guard({"kind": "mcp", "tool": tool, "arguments": arguments or {}})
+
+    def test_git_merge_and_pull_are_denied_in_a_scoped_worktree(self):
+        for cmd in ("git merge main", "git merge --no-ff work/other", "git pull", "git pull --rebase origin main",
+                    "ls && git merge main", "git -c x=y merge main"):
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertEqual(v["decision"], "deny", json.dumps(v))
+                self.assertIn(v["rule"], ("git-merge", "git-global-option"))
+                self.assertEqual(v["category"], "human-only" if v["rule"] == "git-merge" else v["category"])
+
+    def test_git_merge_abort_stays_allowed(self):
+        self.assertEqual(self.shell("git merge --abort")["decision"], "allow")
+
+    def test_human_only_shell_wins_in_audit_mode(self):
+        self.p.set_mode("audit")
+        for cmd in ("git merge main", "git pull", "git push origin work/docs"):
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertEqual(v["decision"], "deny", json.dumps(v))
+                self.assertEqual(v["category"], "human-only")
+
+    def test_human_only_shell_wins_even_after_a_relaxable_write(self):
+        self.p.set_mode("audit")
+        v = self.shell("echo x > apps/a.txt; git merge main")
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "git-merge"), json.dumps(v))
+
+    def test_mcp_merge_is_denied_in_audit_mode(self):
+        self.p.set_mode("audit")
+        for tool in ("mcp__github__merge_pull_request", "mcp__gitlab__merge_merge_request", "mcp__github__create_release"):
+            with self.subTest(tool=tool):
+                v = self.mcp(tool)
+                self.assertEqual((v["decision"], v["rule"], v["category"]), ("deny", "mcp-human-only", "human-only"), json.dumps(v))
+                self.assertNotIn("audit", v)
+
+    def test_mcp_merge_is_denied_for_a_locked_worktree_in_audit_mode(self):
+        self.p.bin("set-scope", "--clear")
+        self.p.set_mode("audit")
+        v = self.mcp("mcp__github__merge_pull_request")
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "mcp-human-only"))
+
+    def test_unlisted_mcp_tool_is_denied_for_the_implementer(self):
+        for tool in ("mcp__chrome__navigate_page", "mcp__github__create_pull_request", "mcp__shell__run_command"):
+            with self.subTest(tool=tool):
+                v = self.mcp(tool)
+                self.assertEqual((v["decision"], v["rule"]), ("deny", "mcp-unlisted"), json.dumps(v))
+
+    def test_read_shaped_mcp_tool_is_allowed_for_the_implementer(self):
+        self.assertEqual(self.mcp("mcp__github__get_pull_request")["decision"], "allow")
+
+    def test_project_allow_rule_grants_a_tool_explicitly(self):
+        pol = self.p.hg / "mcp-policy.txt"
+        pol.write_text("implementer allow mcp__chrome__navigate_page\n" + pol.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.mcp("mcp__chrome__navigate_page")["decision"], "allow")
+        self.assertEqual(self.mcp("mcp__chrome__click")["rule"], "mcp-unlisted")
+
+    def test_a_broad_allow_above_the_human_only_line_cannot_unlock_a_merge(self):
+        pol = self.p.hg / "mcp-policy.txt"
+        pol.write_text(".* allow mcp__github__.*\n" + pol.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.mcp("mcp__github__create_issue")["decision"], "allow")
+        v = self.mcp("mcp__github__merge_pull_request")
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "mcp-human-only"), json.dumps(v))
+
+    def test_shipped_policy_has_no_blanket_allow(self):
+        text = (KIT / "core" / "hallgoose" / "mcp-policy.txt").read_text(encoding="utf-8")
+        live = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        for l in live:
+            self.assertNotRegex(l, r"\sallow\s+mcp__\.\*\s*$", l)
+            self.assertNotRegex(l, r"\sallow\s+mcp__\[[^\]]*\]\+__\.\*\s*$", l)
+
+
+class AuditNeverRelaxesProtection(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        scoped(self.p)
+        self.p.set_mode("audit")
+
+    def write(self, *paths):
+        return self.p.guard({"kind": "write", "paths": list(paths)})
+
+    def test_multi_path_write_is_order_independent(self):
+        for paths in (["docs/a.md", "apps/b.ts", ".hallgoose/config.toml"],
+                      [".hallgoose/config.toml", "apps/b.ts", "docs/a.md"],
+                      ["apps/b.ts", ".hallgoose/config.toml"]):
+            with self.subTest(paths=paths):
+                v = self.write(*paths)
+                self.assertEqual((v["decision"], v["rule"]), ("deny", "policy-file"), json.dumps(v))
+
+    def test_every_protected_category_survives_a_relaxable_neighbour(self):
+        for target, rule in ((".env", "secret-file"), (".claude/settings.json", "guard-file"),
+                             (".hallgoose/scope-active.txt", "hallgoose-state"), (".git/config", "git-internals")):
+            with self.subTest(target=target):
+                self.assertEqual(self.write("apps/x.ts", target)["rule"], rule)
+
+    def test_scope_only_write_is_relaxed_and_logged(self):
+        v = self.write("apps/b.ts", "apps/c.ts")
+        self.assertEqual((v["decision"], v.get("audit")), ("allow", "would-deny"), json.dumps(v))
+
+    def test_shell_redirect_to_policy_keeps_the_policy_rule(self):
+        for cmd in ("echo x > .hallgoose/config.toml", "echo x >> .hallgoose/mcp-policy.txt",
+                    "echo a > apps/x.txt; echo b > .hallgoose/config.toml", "printf x 2>/dev/null > .hallgoose/roles.toml"):
+            with self.subTest(cmd=cmd):
+                v = self.p.guard({"kind": "shell", "command": cmd})
+                self.assertEqual((v["decision"], v["rule"], v["category"]), ("deny", "policy-file", "policy"), json.dumps(v))
+
+    def test_shell_redirect_to_policy_keeps_the_policy_rule_in_standard_mode(self):
+        self.p.set_mode("standard")
+        v = self.p.guard({"kind": "shell", "command": "echo x > .hallgoose/config.toml"})
+        self.assertEqual(v["rule"], "policy-file")
+
+    def test_tee_and_sed_check_every_file(self):
+        for cmd, rule in (("echo x | tee apps/a.txt .env", "secret-file"),
+                          ("echo x | tee -a apps/a.txt .hallgoose/config.toml", "policy-file"),
+                          ("sed -i s/a/b/ apps/a.txt .claude/settings.json", "guard-file")):
+            with self.subTest(cmd=cmd):
+                v = self.p.guard({"kind": "shell", "command": cmd})
+                self.assertEqual((v["decision"], v["rule"]), ("deny", rule), json.dumps(v))
+
+    def test_scope_relaxation_does_not_hide_a_later_mandatory_deny(self):
+        for cmd in ("mkdir apps/x && rm -rf .git", "touch apps/x; rm -rf .git", "echo > apps/y; bash -c 'id'"):
+            with self.subTest(cmd=cmd):
+                v = self.p.guard({"kind": "shell", "command": cmd})
+                self.assertEqual(v["decision"], "deny", json.dumps(v))
+                self.assertNotIn(v["category"], ("scope", "mcp"))
+
+
+def _workflow_steps(path: Path) -> dict:
+    """The 'run' of each step of the guardrails job, by step name (enough YAML for this one file)."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    steps, name, i = {}, None, 0
+    in_job = False
+    while i < len(lines):
+        l = lines[i]
+        if re.match(r"^  guardrails:\s*$", l):
+            in_job = True
+        elif re.match(r"^  \S", l):
+            in_job = False
+        if in_job:
+            m = re.match(r"^\s+- name: (.+)$", l)
+            if m:
+                name = m.group(1).strip()
+            m = re.match(r"^(\s+)run: \|\s*$", l)
+            if m and name:
+                indent = len(m.group(1)) + 2
+                body = []
+                i += 1
+                while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) >= indent):
+                    body.append(lines[i][indent:])
+                    i += 1
+                steps[name] = "\n".join(body) + "\n"
+                continue
+            m = re.match(r"^\s+run: (.+)$", l)
+            if m and name:
+                steps[name] = m.group(1) + "\n"
+        i += 1
+    return steps
+
+
+@unittest.skipUnless(BASH, "bash is required to run the workflow steps")
+class CITrustsTheBaseTip(ProjectTest):
+    """Runs the real guardrails.yml steps in bash, with GitHub's variables set by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.steps = _workflow_steps(KIT / "core" / "ci" / "guardrails.yml")
+        self.assertIn("Checker and policy from the base branch", self.steps)
+        self.assertIn("hallgoose check ci", self.steps)
+        # The merge base: a loose docs scope that also covers apps/.
+        self.p.write(".hallgoose/scopes/docs.txt", "docs/**\napps/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "loose scope")
+        git(self.p.root, "switch", "-q", "-c", "work/docs")
+        self.bin_dir = tempfile.mkdtemp(prefix="hallgoose-bin-")
+        self.addCleanup(shutil.rmtree, self.bin_dir, True)
+        shim = Path(self.bin_dir, "python")
+        shim.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+
+    def pr(self, rel):
+        self.p.write(rel, "x\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "pr change")
+        return git(self.p.root, "rev-parse", "HEAD").stdout.strip()
+
+    def narrow_main(self):
+        git(self.p.root, "switch", "-q", "main")
+        self.p.write(".hallgoose/scopes/docs.txt", "docs/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "narrow scope")
+        base = git(self.p.root, "rev-parse", "HEAD").stdout.strip()
+        git(self.p.root, "switch", "-q", "work/docs")
+        return base
+
+    def workflow(self, base, head):
+        tmp = tempfile.mkdtemp(prefix="hallgoose-runner-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        out = Path(tmp, "output")
+        out.write_text("", encoding="utf-8")
+        env = {"BASE_SHA": base, "HEAD_SHA": head, "HEAD_REF": "work/docs",
+               "GITHUB_OUTPUT": out.as_posix(), "RUNNER_TEMP": Path(tmp).as_posix(),
+               "GITHUB_WORKSPACE": Path(self.p.root).as_posix(),
+               "PATH": self.bin_dir + os.pathsep + os.environ.get("PATH", "")}
+        p = run([BASH, "-c", self.steps["Checker and policy from the base branch"]], self.p.root, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        outputs = dict(l.split("=", 1) for l in out.read_text(encoding="utf-8").splitlines() if "=" in l)
+        env.update(HG=outputs["hg"], DIFF_BASE=outputs["diff_base"])
+        return outputs, run([BASH, "-c", self.steps["hallgoose check ci"]], self.p.root, env=env)
+
+    def test_policy_comes_from_the_base_tip_not_the_merge_base(self):
+        head = self.pr("apps/x.ts")
+        merge_base = git(self.p.root, "rev-parse", "main").stdout.strip()
+        base = self.narrow_main()
+        outputs, p = self.workflow(base, head)
+        self.assertEqual(outputs["diff_base"], merge_base)
+        self.assertEqual(Path(outputs["hg"], "scopes", "docs.txt").read_text(encoding="utf-8"), "docs/**\n")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("apps/x.ts", p.stdout)
+
+    def test_only_the_pull_requests_own_changes_are_judged(self):
+        head = self.pr("docs/b.md")
+        base = self.narrow_main()
+        _, p = self.workflow(base, head)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("scopes/docs.txt", p.stdout)
+
+    def test_the_old_merge_base_trust_would_have_passed(self):
+        """Documents the bug: the merge base's loose policy lets apps/ through."""
+        head = self.pr("apps/x.ts")
+        merge_base = git(self.p.root, "rev-parse", "main").stdout.strip()
+        self.narrow_main()
+        _, p = self.workflow(merge_base, head)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class TransactionalScope(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        self.p.write(".hallgoose/scopes/notes.txt", "notes/**\n")
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "notes scope")
+
+    def branch(self):
+        return git(self.p.root, "branch", "--show-current").stdout.strip()
+
+    def active(self):
+        f = self.p.hg / "scope-active.txt"
+        return f.read_text(encoding="utf-8") if f.is_file() else None
+
+    def block_switch_to(self, branch):
+        """Makes 'git switch <branch>' fail: a local change it would overwrite."""
+        here = self.branch()
+        git(self.p.root, "switch", "-q", "-c", branch)
+        self.p.write("README.md", "on the target branch\n")
+        git(self.p.root, "commit", "-q", "--no-verify", "-am", "target")
+        git(self.p.root, "switch", "-q", here)
+        self.p.write("README.md", "a local change\n")
+
+    def test_failed_branch_switch_keeps_the_previous_scope(self):
+        scoped(self.p, "docs")
+        before = self.active()
+        self.block_switch_to("work/notes")
+        p = self.p.bin("set-scope", "notes", "--branch")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("Scope not changed", p.stdout)
+        self.assertEqual(self.active(), before)
+        self.assertEqual(self.branch(), "work/docs")
+        self.assertIn("could not switch to work/notes", p.stdout)
+        v = self.p.guard({"kind": "write", "paths": ["notes/a.md"]})
+        self.assertEqual(v["rule"], "outside-scope")
+
+    def test_failed_branch_switch_leaves_a_locked_worktree_locked(self):
+        self.block_switch_to("work/docs")
+        p = self.p.bin("set-scope", "docs", "--branch")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIsNone(self.active())
+        self.assertEqual(self.branch(), "main")
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/a.md"]})["rule"], "locked-worktree")
+
+    def test_no_temp_file_is_left_behind(self):
+        scoped(self.p, "docs")
+        self.assertEqual(sorted(p.name for p in self.p.hg.glob("scope-active*")), ["scope-active.txt"])
+
+    def test_scope_without_branch_warns_and_commits_are_denied_off_the_work_branch(self):
+        p = self.p.bin("set-scope", "docs")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("can only commit on work/docs", p.stdout)
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["docs/b.md"]})["decision"], "allow")
+        v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "commit-wrong-branch"), json.dumps(v))
+        self.p.write("docs/b.md", "x\n")
+        git(self.p.root, "add", "docs/b.md")
+        pc = self.p.bin("check", "pre-commit")
+        self.assertEqual(pc.returncode, 1, pc.stdout)
+        self.assertIn("this worktree is on main", pc.stdout)
+
+    def test_commit_is_denied_on_a_detached_head(self):
+        scoped(self.p, "docs")
+        git(self.p.root, "switch", "-q", "--detach")
+        v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+        self.assertEqual(v["rule"], "commit-wrong-branch")
+        self.assertIn("detached HEAD", v["reason"])
+        self.p.write("docs/b.md", "x\n")
+        git(self.p.root, "add", "docs/b.md")
+        self.assertEqual(self.p.bin("check", "pre-commit").returncode, 1)
+
+    def test_commit_is_denied_on_another_scopes_branch(self):
+        scoped(self.p, "docs")
+        git(self.p.root, "switch", "-q", "-c", "work/notes")
+        v = self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})
+        self.assertEqual(v["rule"], "commit-wrong-branch")
+
+    def test_commit_is_allowed_on_the_matching_work_branch(self):
+        scoped(self.p, "docs")
+        self.assertEqual(self.p.guard({"kind": "shell", "command": 'git commit -m "docs: b"'})["decision"], "allow")
+
+
+class StrictRefuses(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        scoped(self.p)
+        self.p.set_mode("strict")
+
+    def test_guard_refuses_every_kind(self):
+        for req in ({"kind": "write", "paths": ["docs/a.md"]}, {"kind": "shell", "command": "ls"},
+                    {"kind": "mcp", "tool": "mcp__github__get_issue"},
+                    {"kind": "subagent", "action": "invoke", "types": ["implementer"]}):
+            with self.subTest(kind=req["kind"]):
+                v = self.p.guard(req)
+                self.assertEqual((v["decision"], v["rule"]), ("deny", "strict-unavailable"), json.dumps(v))
+
+    def test_set_scope_refuses_and_changes_nothing(self):
+        before = (self.p.hg / "scope-active.txt").read_text(encoding="utf-8")
+        p = self.p.bin("set-scope", "tooling", "--branch")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("strict", p.stdout)
+        self.assertEqual((self.p.hg / "scope-active.txt").read_text(encoding="utf-8"), before)
+        self.assertEqual(git(self.p.root, "branch", "--show-current").stdout.strip(), "work/docs")
+
+    def test_explain_reports_the_refusal(self):
+        p = self.p.bin("explain", "--write", "docs/a.md")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("strict-unavailable", p.stdout)
+
+
+class ExplainCoverage(ProjectTest):
+    def test_explain_subagent(self):
+        p = self.p.bin("explain", "--subagent", '{"action": "invoke", "types": ["self"]}')
+        self.assertEqual(p.returncode, 1)
+        self.assertTrue(p.stdout.startswith("HONK. Subagent denied."), p.stdout)
+        self.assertIn("Rule            subagent-type", p.stdout)
+
+    def test_explain_mcp_with_arguments(self):
+        scoped(self.p)
+        pol = self.p.hg / "mcp-policy.txt"
+        pol.write_text("implementer allow mcp__github__create_pull_request\n" + pol.read_text(encoding="utf-8"), encoding="utf-8")
+        ok = self.p.bin("explain", "--json", "--mcp", "mcp__github__create_pull_request", "--arguments", '{"body": "Adds login."}')
+        self.assertEqual(json.loads(ok.stdout)["decision"], "allow")
+        bad = self.p.bin("explain", "--mcp", "mcp__github__create_pull_request", "--arguments", '{"body": "Co-Authored-By: x"}')
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("Rule            attribution", bad.stdout)
+        self.assertIn("Arguments", bad.stdout)
+
+    def test_explain_several_paths(self):
+        scoped(self.p)
+        self.p.set_mode("audit")
+        p = self.p.bin("explain", "--json", "--write", "apps/a.ts", ".hallgoose/config.toml")
+        self.assertEqual(json.loads(p.stdout)["rule"], "policy-file")
+
+    def test_explain_rejects_bad_json(self):
+        p = self.p.bin("explain", "--subagent", "{nope")
+        self.assertEqual(p.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

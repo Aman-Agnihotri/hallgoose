@@ -32,6 +32,36 @@ def git_common_dir(root: str) -> str | None:
     return None
 
 
+def git_dir(root: str) -> str | None:
+    """The worktree's own git dir (where HEAD lives)."""
+    dotgit = Path(root) / ".git"
+    if dotgit.is_dir():
+        return str(dotgit)
+    if dotgit.is_file():
+        try:
+            text = dotgit.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        if text.startswith("gitdir:"):
+            gd = to_slashes(text[len("gitdir:"):].strip())
+            return gd if os.path.isabs(gd) else str(Path(root) / gd)
+    return None
+
+
+def current_branch(root: str) -> str | None:
+    """The checked-out branch name, '' for a detached HEAD, None when unknown."""
+    gd = git_dir(root)
+    if not gd:
+        return None
+    try:
+        head = (Path(gd) / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if head.startswith("ref: refs/heads/"):
+        return head[len("ref: refs/heads/"):]
+    return ""
+
+
 def repo_id(root: str) -> str:
     """A stable id for a clone: every worktree of it shares one id."""
     base = git_common_dir(root) or canonical(root)

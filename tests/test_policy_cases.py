@@ -27,13 +27,14 @@ class PolicyCases(unittest.TestCase):
         self.assertEqual(sorted(rules - covered), [])
 
     def test_cases_through_the_cli(self):
-        """A sample of cases end to end: JSON in on stdin, verdict JSON out."""
+        """Every case end to end: JSON in on stdin, verdict JSON out, through the installed bin/hallgoose."""
         cases = selftest.load_cases(CASES)
         p = Project(git_init=False)
         self.addCleanup(p.close)
         fx_scopes = {"docs": "docs/**\nREADME.md\n"}
-        for c in cases[::7]:
-            with self.subTest(case=c.id):
+        seen = 0
+        for c in cases:
+            with self.subTest(case=c.id, line=c.line):
                 p.set_mode(c.mode)
                 active = p.hg / "scope-active.txt"
                 if c.scope == "-":
@@ -41,12 +42,15 @@ class PolicyCases(unittest.TestCase):
                 else:
                     body = fx_scopes.get(c.scope) or (p.hg / "scopes" / f"{c.scope}.txt").read_text(encoding="utf-8")
                     active.write_text(f"# hallgoose scope: {c.scope}\n{body}", encoding="utf-8")
+                # Like the selftest fixture: HEAD is on the work branch of the active scope.
+                p.write(".git/HEAD", f"ref: refs/heads/{'main' if c.scope == '-' else 'work/' + c.scope}\n")
                 req = selftest.make_request(c, p.root)
                 v = p.guard(req)
                 self.assertEqual(v["decision"], c.expect, json.dumps(v))
                 if c.rule != "-":
                     self.assertEqual(v["rule"], c.rule)
-
+                seen += 1
+        self.assertEqual(seen, len(cases))
 
 if __name__ == "__main__":
     unittest.main()

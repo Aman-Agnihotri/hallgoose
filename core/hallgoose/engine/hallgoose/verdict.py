@@ -58,6 +58,20 @@ def deny(rule: str, message: str, category: str, policy: str = "engine", paths=N
                    paths=list(paths or []))
 
 
+# Denials audit mode may log and let through. Everything else is mandatory in every mode.
+RELAXABLE = {SCOPE, MCP}
+
+
+def strongest(verdicts) -> "Verdict | None":
+    """The deny to report when several apply: any mandatory deny beats a relaxable one,
+    so audit mode can only relax a call after every mandatory protection was checked."""
+    denies = [v for v in verdicts if v is not None and v.denied]
+    for v in denies:
+        if v.category not in RELAXABLE:
+            return v
+    return denies[0] if denies else None
+
+
 class Denied(Exception):
     """Raised inside analysis to stop at the first deny."""
 

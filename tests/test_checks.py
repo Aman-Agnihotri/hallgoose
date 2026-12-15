@@ -77,7 +77,8 @@ class PreCommit(ProjectTest):
         git(self.p.root, "add", "docs/b.md")
         p = self.precommit()
         self.assertEqual(p.returncode, 1)
-        self.assertIn("does not match branch work/other", p.stdout)
+        self.assertIn("commits only on work/docs", p.stdout)
+        self.assertIn("this worktree is on work/other", p.stdout)
 
     @unittest.skipUnless(BASH, "bash is needed for the git hooks")
     def test_real_git_commit_runs_the_hooks(self):
@@ -273,7 +274,7 @@ class SetScopeAndExplain(ProjectTest):
         self.assertEqual(p.returncode, 0)
         self.assertTrue(p.stdout.startswith("Allowed."))
         v = json.loads(self.p.bin("explain", "--json", "--mcp", "mcp__github__merge_pull_request").stdout)
-        self.assertEqual((v["decision"], v["rule"]), ("deny", "mcp-policy"))
+        self.assertEqual((v["decision"], v["rule"]), ("deny", "mcp-human-only"))
 
     def test_selftest_command(self):
         p = self.p.bin("selftest", "--quiet")

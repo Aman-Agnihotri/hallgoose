@@ -153,8 +153,8 @@ def _parse_mcp_file(text: str, errors: list[str]) -> list[McpRule]:
         if not line:
             continue
         parts = line.split()
-        if len(parts) != 3 or parts[1] not in ("allow", "deny"):
-            errors.append(f"mcp-policy.txt line {n}: expected '<role-regex> allow|deny <tool-regex>'")
+        if len(parts) != 3 or parts[1] not in ("allow", "deny", "human-only"):
+            errors.append(f"mcp-policy.txt line {n}: expected '<role-regex> allow|deny|human-only <tool-regex>'")
             continue
         try:
             rules.append(McpRule(re.compile(parts[0]), parts[1], re.compile(parts[2]), line, n))

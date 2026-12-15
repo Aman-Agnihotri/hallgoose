@@ -42,8 +42,6 @@ GH_PR = re.compile(SEP + r"gh\s+pr\s+(?:create|edit|comment|merge)", re.I)
 GH_BODY_FILE = re.compile(r"(?:^|\s)(?:--body-file|-F)(?:\s|=)")
 
 SED_I = re.compile(SEP + r"sed\s[^|;&]*-i")
-TEE = re.compile(SEP + r"tee(?:\s|$)")
-TEE_SCRATCH = re.compile(r"tee\s+(?:-a\s+)?(?:/tmp/|/dev/)")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
 
 LOCKED = [
@@ -106,46 +104,140 @@ def analyze(command: str, ctx) -> V.Verdict:
         if _first(rx, lines):
             return V.deny(rid, msg, V.EVASION)
 
-    # ---- Layer 2: PowerShell, .NET, archives, links, launchers ----
+    # ---- Layers 2 and 3 ----
+    # Every write target is checked. A mandatory deny (protected file, secret, outside the
+    # repository, evasion) returns at once; scope denies are collected, so audit mode can only
+    # relax a command after every mandatory protection was checked.
+    found: list[V.Verdict] = []
+
+    def take(v):
+        """Returns v when it must be reported now; collects relaxable denies."""
+        if v is None or not v.denied:
+            return None
+        if v.category not in V.RELAXABLE:
+            return v
+        found.append(v)
+        return None
+
+    def scratch_only(label, raw, rule, message):
+        """A shell write that may only go to scratch. Protected targets keep their own rule."""
+        r = ctx.resolve(raw)
+        if r.kind == "tmp":
+            return None
+        prot = ctx.check_target(label, raw)
+        if prot is not None and prot.category not in V.RELAXABLE:
+            return prot
+        return V.deny(rule, message.format(target=raw, where=r.describe(ctx.root)), V.SCOPE,
+                      paths=[r.rel or r.abs or raw])
+
     for kind, a, b in pswrite.check(cmd):
         if kind == "DENY":
             return V.deny(a, b, V.EVASION)
         if kind == "CHECK_TMP":
-            r = ctx.resolve(b)
-            if r.kind != "tmp":
-                return V.deny("shell-content-write", f"'{a}' writing to '{b}' is not allowed ({r.describe(ctx.root)}); use the file tools, or write only to /tmp or $null.",
-                              V.SCOPE, paths=[r.rel or r.abs or b])
+            m = take(scratch_only(f"'{a}'", b, "shell-content-write",
+                                  f"'{a}' writing to '{{target}}' is not allowed ({{where}}); use the file tools, or write only to /tmp or $null."))
         else:
-            v = ctx.check_target(f"'{a}'", b)
-            if v is not None:
-                return v
+            m = take(ctx.check_target(f"'{a}'", b))
+        if m:
+            return m
 
-    # ---- Layer 3: scoped or locked worktree ----
     targets = tokens.redirect_targets(cmd)
     if targets is None:
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+    words = tokens.shell_words(cmd)
+    if words is None:
+        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+
+    for t in targets:
+        m = take(scratch_only("shell redirection", t, "shell-redirect",
+                              "shell redirection into '{target}' is not allowed ({where}); use the file tools, or redirect to /tmp or $null. "
+                              "Quoted '>' characters and command substitutions are not treated as redirects."))
+        if m:
+            return m
+
+    if _first(SED_I, cmd_lines):
+        sed_files = _sed_files(words)
+        for f in sed_files:
+            m = take(scratch_only("sed -i", f, "sed-in-place", "in-place sed on '{target}' is not allowed; edit the file with the file tools (they are path-checked)."))
+            if m:
+                return m
+        if not sed_files:
+            found.append(V.deny("sed-in-place", "in-place sed is not allowed; edit the file with the file tools (they are path-checked).", V.SCOPE))
+
+    for f in _args_after(words, "tee"):
+        m = take(scratch_only("tee", f, "tee-into-repo", "tee into '{target}' is not allowed; use the file tools, or tee to /tmp."))
+        if m:
+            return m
 
     if ctx.state.locked:
         for rid, rx, msg in LOCKED:
             if _first(rx, cmd_lines):
-                return V.deny(rid, msg + " Stop and hand this step to the implementer.", V.SCOPE, policy=".hallgoose/scope-active.txt (missing)")
-    if _first(SED_I, cmd_lines):
-        return V.deny("sed-in-place", "in-place sed is not allowed; edit the file with the file tools (they are path-checked).", V.SCOPE)
-    if _first(TEE, cmd_lines) and not _first(TEE_SCRATCH, cmd_lines):
-        return V.deny("tee-into-repo", "tee into the repository is not allowed; use the file tools, or tee to /tmp.", V.SCOPE)
-    for t in targets:
-        r = ctx.resolve(t)
-        if r.kind != "tmp":
-            return V.deny("shell-redirect", f"shell redirection into '{t}' is not allowed ({r.describe(ctx.root)}); use the file tools, or redirect to /tmp or $null. Quoted '>' characters and command substitutions are not treated as redirects.",
-                          V.SCOPE, paths=[r.rel or r.abs or t])
-    if not ctx.state.locked and _first(GIT_RM_MV, cmd_lines):
-        words = tokens.shell_words(cmd)
-        if words is None:
-            return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+                found.append(V.deny(rid, msg + " Stop and hand this step to the implementer.", V.SCOPE,
+                                    policy=".hallgoose/scope-active.txt (missing)"))
+    elif _first(GIT_RM_MV, cmd_lines):
         for w in words:
-            if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find", "&&", "||", ";", "|", "(", ")", "{", "}"):
+            if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find") or w in OPERATORS or REDIR_WORD.match(w):
                 continue
-            v = ctx.check_target("git rm/mv", w)
-            if v is not None:
-                return v
-    return V.allow()
+            m = take(ctx.check_target("git rm/mv", w))
+            if m:
+                return m
+
+    if ctx.state.scope and _first(GIT_COMMIT, lines):
+        v = ctx.check_commit_branch()
+        if v is not None:
+            found.append(v)
+
+    return found[0] if found else V.allow()
+
+
+OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@("}
+REDIR_WORD = re.compile(r"^[0-9*&]?>")
+
+
+def _args_after(words: list[str], command: str) -> list[str]:
+    """File arguments of every 'command' in the word list (flags and redirections skipped)."""
+    out = []
+    i = 0
+    while i < len(words):
+        if re.split(r"[\\/]", words[i].lower())[-1] in (command, command + ".exe"):
+            j = i + 1
+            while j < len(words) and words[j] not in OPERATORS:
+                w = words[j]
+                if REDIR_WORD.match(w):
+                    j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+                    continue
+                if not w.startswith("-"):
+                    out.append(w)
+                j += 1
+            i = j
+        i += 1
+    return out
+
+
+def _sed_files(words: list[str]) -> list[str]:
+    """The files of every in-place sed: its arguments minus the script."""
+    out = []
+    i = 0
+    while i < len(words):
+        if re.split(r"[\\/]", words[i].lower())[-1] in ("sed", "sed.exe"):
+            j = i + 1
+            script_given = False
+            args = []
+            while j < len(words) and words[j] not in OPERATORS:
+                w = words[j]
+                if REDIR_WORD.match(w):
+                    j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+                    continue
+                if w in ("-e", "-f", "--expression", "--file"):
+                    script_given = True
+                    j += 2
+                    continue
+                if w.startswith("--expression=") or w.startswith("--file="):
+                    script_given = True
+                elif not w.startswith("-"):
+                    args.append(w)
+                j += 1
+            out.extend(args if script_given else args[1:])
+            i = j
+        i += 1
+    return out
