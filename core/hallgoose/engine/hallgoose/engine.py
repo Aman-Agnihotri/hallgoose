@@ -1,0 +1,177 @@
+"""The guard engine: one normalised request in, one verdict out.
+
+Request (JSON on stdin, from a harness wrapper):
+  {"harness": "claude", "event": "pre_tool", "kind": "shell|write|mcp|subagent|stop",
+   "command": "...",                       # shell
+   "paths": ["..."],                       # write
+   "tool": "mcp__server__tool", "arguments": {...},   # mcp
+   "action": "invoke|define", "types": ["implementer"],  # subagent
+   "attempt": 1,                           # stop: how many times the stop step ran
+   "project_root": "...", "cwd": "..."}
+Verdict: {"decision": "allow|deny", "rule": "...", "reason": "HONK. ..."}
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from . import audit, globs
+from . import verdict as V
+from .paths import Resolver
+from .policy import TOOLING_SCOPE, Policy, WorktreeState, load_policy, load_state
+from .shell import analyze as shell_analyze
+
+KINDS = ("shell", "write", "mcp", "subagent", "stop")
+RELAXED_IN_AUDIT = {V.SCOPE, V.MCP}
+STOP_AND_REPORT = " Stop and report this; do not retry it another way."
+MCP_ATTRIBUTION_TOOLS = re.compile(r"pull_request|pullrequest|merge_request|commit|push_files", re.I)
+
+
+class Context:
+    def __init__(self, request: dict, policy: Policy, state: WorktreeState):
+        self.request = request
+        self.policy = policy
+        self.state = state
+        self.resolver = Resolver(request["project_root"], request.get("cwd") or None)
+        self.root = self.resolver.root
+
+    def resolve(self, raw: str):
+        return self.resolver.resolve(raw)
+
+    def check_target(self, label: str, raw: str) -> V.Verdict | None:
+        """None when the write may go ahead, else the deny."""
+        r = self.resolve(raw)
+        if r.kind == "tmp":
+            return None
+        if r.kind == "outside":
+            return V.deny("outside-repo", f"{label} target '{raw}' is outside the repository ({r.describe(self.root)}).",
+                          V.OUTSIDE, paths=[r.abs or raw])
+        rel = r.rel
+        if rel == ".":
+            return V.deny("repo-root", f"{label} may not target the repository root.", V.SCOPE, paths=["."])
+        pol, st = self.policy, self.state
+        cat, pat = pol.category(rel)
+        src = pol.category_source(cat, pat)
+        if cat == "never":
+            if rel == ".git" or rel.startswith(".git/"):
+                return V.deny("git-internals", f"'{rel}' is inside .git; no agent may change it.", V.GUARD, src, [rel])
+            return V.deny("hallgoose-state", f"'{rel}' is this worktree's hallgoose state; only people change it (hallgoose set-scope).",
+                          V.GUARD, src, [rel])
+        if cat == "secret":
+            return V.deny("secret-file", f"'{rel}' is a secret file; agents may never write it, in any scope or mode.", V.SECRET, src, [rel])
+        if cat in ("policy", "guard"):
+            if st.scope == TOOLING_SCOPE and globs.match_any(st.globs, rel):
+                return None
+            what = "project policy" if cat == "policy" else "a guard file"
+            rule = "policy-file" if cat == "policy" else "guard-file"
+            extra = " Policy changes also need a human reviewer on the pull request." if cat == "policy" else ""
+            return V.deny(rule, f"'{rel}' is {what}; only the tooling scope may change it.{extra}",
+                          V.POLICY if cat == "policy" else V.GUARD, src, [rel])
+        if st.locked:
+            return V.deny("locked-worktree", f"this worktree is locked (no active scope), so '{rel}' cannot be written here.",
+                          V.SCOPE, ".hallgoose/scope-active.txt (missing)", [rel])
+        if globs.match_any(st.globs, rel):
+            return None
+        return V.deny("outside-scope", f"{label} target '{rel}' is outside the write scope '{st.scope}'.",
+                      V.SCOPE, f".hallgoose/scopes/{st.scope}.txt", [rel])
+
+
+def _check_write(ctx: Context) -> V.Verdict:
+    paths = ctx.request.get("paths")
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+        return V.deny("missing-path", "the write request names no path.", V.INTERNAL)
+    for p in paths:
+        v = ctx.check_target("write", p)
+        if v is not None:
+            return v
+    return V.allow()
+
+
+def _check_mcp(ctx: Context) -> V.Verdict:
+    tool = str(ctx.request.get("tool") or "").strip()
+    if not tool:
+        return V.deny("mcp-unknown-tool", "the MCP request names no tool.", V.MCP, ".hallgoose/mcp-policy.txt")
+    pol = ctx.policy
+    if pol.forbid_attribution and MCP_ATTRIBUTION_TOOLS.search(tool):
+        blob = json.dumps(ctx.request.get("arguments") or {})
+        if shell_analyze.ATTRIBUTION.search(blob):
+            return V.deny("attribution", f"MCP tool '{tool}' arguments contain attribution text (Co-Authored-By, Generated with ...). Commit messages and pull request text must be plain.",
+                          V.HUMAN_ONLY, ".hallgoose/config.toml")
+    subject = ctx.state.subject
+    for rule in pol.mcp_rules:
+        if rule.subject.fullmatch(subject) and rule.tool.fullmatch(tool):
+            if rule.verdict == "allow":
+                return V.allow(rule="mcp-policy", policy=".hallgoose/mcp-policy.txt")
+            return V.deny("mcp-policy", f"MCP tool '{tool}' is denied for '{subject}' by .hallgoose/mcp-policy.txt line {rule.line} ({rule.text}).",
+                          V.MCP, ".hallgoose/mcp-policy.txt")
+    return V.deny("mcp-unlisted", f"MCP tool '{tool}' is not allowed for '{subject}' by any rule in .hallgoose/mcp-policy.txt (unknown tools are denied).",
+                  V.MCP, ".hallgoose/mcp-policy.txt")
+
+
+def _check_subagent(ctx: Context) -> V.Verdict:
+    action = ctx.request.get("action")
+    if action == "define":
+        return V.deny("subagent-define", "defining new subagents is disabled; use the kit's roles.", V.SUBAGENT)
+    types = ctx.request.get("types")
+    if action != "invoke" or not isinstance(types, list) or not types:
+        return V.deny("subagent-shape", "the subagent request has an unknown shape; it is denied until the adapter knows it.", V.SUBAGENT)
+    allowed = ctx.policy.allowed_subagents
+    for t in types:
+        if not isinstance(t, str) or t.strip() not in allowed:
+            return V.deny("subagent-type", f"subagent type '{t or '<missing>'}' is not permitted (allowed: {', '.join(allowed)}).",
+                          V.SUBAGENT, ".hallgoose/config.toml")
+    return V.allow()
+
+
+def _finalize(request: dict, policy: Policy | None, v: V.Verdict) -> V.Verdict:
+    if not v.denied:
+        return v
+    if "Stop and report" not in v.reason and request.get("kind") != "stop":
+        v.reason += STOP_AND_REPORT
+    if policy is not None and policy.mode == "audit" and request.get("kind") != "stop":
+        if v.category in RELAXED_IN_AUDIT:
+            audit.log(request["project_root"], request, v, "allow")
+            return V.Verdict("allow", rule=v.rule, reason="audit mode: standard mode would deny this. " + v.reason,
+                             category=v.category, policy=v.policy, paths=v.paths, audit="would-deny")
+        audit.log(request["project_root"], request, v, "deny")
+    return v
+
+
+def decide(request: dict, policy_dir: str | None = None) -> V.Verdict:
+    """The whole decision. Never raises for bad input; callers still guard against crashes."""
+    if not isinstance(request, dict):
+        return V.deny("bad-request", "the hook request is not a JSON object; blocking (fail closed).", V.INTERNAL)
+    kind = request.get("kind")
+    root = request.get("project_root")
+    if kind not in KINDS:
+        return V.deny("bad-request", f"unknown request kind '{kind}'; blocking (fail closed).", V.INTERNAL)
+    if not isinstance(root, str) or not root or not Path(root).is_dir():
+        return V.deny("bad-request", f"project root '{root}' is not a directory; blocking (fail closed).", V.INTERNAL)
+    pol = load_policy(policy_dir or Path(root) / ".hallgoose")
+    if pol.errors:
+        return _finalize(request, None, V.deny("policy-error", "hallgoose policy has errors, so every call is blocked until a person fixes them: "
+                                               + "; ".join(pol.errors[:3]), V.INTERNAL))
+    state = load_state(root)
+    if state.errors:
+        return _finalize(request, pol, V.deny("state-error", "this worktree's hallgoose state is invalid: " + "; ".join(state.errors)
+                                              + ". Ask a person to run hallgoose set-scope again.", V.INTERNAL))
+    if kind == "stop":
+        from . import verify
+        return verify.run(request, pol)
+    ctx = Context(request, pol, state)
+    if kind == "shell":
+        cmd = request.get("command")
+        if not isinstance(cmd, str):
+            return _finalize(request, pol, V.deny("bad-request", "the shell request has no command text.", V.INTERNAL))
+        v = shell_analyze.analyze(cmd, ctx)
+    elif kind == "write":
+        v = _check_write(ctx)
+    elif kind == "mcp":
+        v = _check_mcp(ctx)
+    else:
+        v = _check_subagent(ctx)
+    return _finalize(request, pol, v)

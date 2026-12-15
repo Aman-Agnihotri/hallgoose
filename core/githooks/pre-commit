@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# hallgoose pre-commit: staged paths vs the active scope, secret scan, project rules.
+# People may bypass with 'git commit --no-verify'; agents never may.
+exec bash "$(git rev-parse --show-toplevel)/scripts/checks/run.sh" pre-commit

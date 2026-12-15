@@ -1,0 +1,8 @@
+# Example scope. Copy it to a meaningful name (payments.txt), edit the globs,
+# land it on main, then run 'hallgoose set-scope payments --branch'.
+#   *    any characters except '/'
+#   **   any number of folders (docs/** covers docs/ and everything under it)
+#   dir/ the same as dir/**
+# src/payments/**
+# tests/payments/**
+# docs/payments.md
