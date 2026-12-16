@@ -1484,7 +1484,7 @@ class RoundSeven(unittest.TestCase):
         self.assertEqual((Path(b) / ".hallgoose" / "manifest.json").read_bytes(), manifest)
         self.assertEqual(git(b, "status", "--porcelain").stdout, "")
         # whatever B commits comes back to A: uninstall in A restores A's own file exactly
-        git(b, "commit", "-q", "--allow-empty", "--no-verify", "-m", "from clone b")
+        git(b, "-c", "user.name=b", "-c", "user.email=b@example.invalid", "commit", "-q", "--allow-empty", "--no-verify", "-m", "from clone b")
         git(p.root, "pull", "-q", "--no-rebase", "--no-edit", b, "main")
         self.assertEqual((p.hg / "manifest.json").read_bytes(), manifest)
         self.hg(p, p.root, "uninstall")
