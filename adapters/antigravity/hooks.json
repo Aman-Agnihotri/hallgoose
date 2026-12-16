@@ -1,0 +1,25 @@
+{
+  "hallgoose-tools": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|invoke_subagent|define_subagent|call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash hooks/hallgoose-hook.sh antigravity pre-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "hallgoose-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash hooks/hallgoose-hook.sh antigravity stop",
+        "timeout": 30
+      }
+    ]
+  }
+}

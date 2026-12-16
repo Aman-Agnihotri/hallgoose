@@ -1,0 +1,58 @@
+{
+  "description": "hallgoose guardrails: every Bash, apply_patch and MCP call goes through the hallgoose engine.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$|^apply_patch$|^mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex pre-tool",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex pre-tool\"",
+            "timeout": 30,
+            "statusMessage": "hallgoose: checking the guardrails"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex stop",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex stop\"",
+            "timeout": 60,
+            "statusMessage": "hallgoose: checking the guardrails"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex subagent-stop",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex subagent-stop\"",
+            "timeout": 60,
+            "statusMessage": "hallgoose: checking the guardrails"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex session-start",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex session-start\"",
+            "timeout": 30,
+            "statusMessage": "hallgoose: checking the guardrails"
+          }
+        ]
+      }
+    ]
+  }
+}

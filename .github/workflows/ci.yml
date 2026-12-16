@@ -1,5 +1,5 @@
-# Kit CI: the phase 1 gate. Every shared policy case passes on Linux and Windows, explain agrees
-# with each, and the checks, stop step and CLI behave as the architecture doc says.
+# Kit CI: the phase 1 and 2 gates. Every shared policy case passes on Linux and Windows, explain agrees
+# with each, every adapter wrapper agrees with the engine, and the checks, stop step and CLI behave as documented.
 name: ci
 on:
   pull_request:

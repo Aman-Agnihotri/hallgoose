@@ -8,21 +8,22 @@ Hallgoose is defence in depth against agent mistakes, not a security boundary. H
 
 ## Status
 
-Phase 1 of 6: **core and engine**. Adapters (phase 2), the installer and `doctor` (phase 3), orchestration (phase 4) and the Kos Minar migration (phase 5) come next.
-
-What phase 1 contains:
+Phase 2 of 6: **adapters**. Phase 1 (core and engine) is done. The installer and `doctor` (phase 3), orchestration (phase 4) and the Kos Minar migration (phase 5) come next.
 
 | Part | Where |
 | --- | --- |
 | Guard engine (Python 3.11+, standard library only) | `core/hallgoose/engine/hallgoose/` |
-| Command line: `guard`, `explain`, `set-scope`, `check`, `selftest` | `core/hallgoose/bin/hallgoose` |
+| Command line: `guard`, `explain`, `set-scope`, `check`, `selftest`, `hook` | `core/hallgoose/bin/hallgoose` |
 | Policy defaults: `config.toml`, `roles.toml`, `deny-commands.txt`, `mcp-policy.txt`, `scopes/` | `core/hallgoose/` |
 | Shared guard cases (seeded from the rev 6.1 probes) | `core/hallgoose/tests/policy-cases.tsv` |
 | Pre-commit and commit-msg hooks, check runner | `core/githooks/`, `core/checks/` |
 | CI workflow that judges pull requests with the base branch's checker | `core/ci/guardrails.yml` |
 | CODEOWNERS template for policy files | `core/templates/CODEOWNERS` |
+| Claude Code adapter: hooks in `settings.json`, wrapper, `capabilities.toml` | `adapters/claude/` |
+| Codex adapter: `hooks.json` (bash and PowerShell), `config.toml`, wrapper, `capabilities.toml` | `adapters/codex/` |
+| Antigravity adapter: `hooks.json` in the rev 6.1 shape, wrapper, `capabilities.toml` | `adapters/antigravity/` |
 
-`core/hallgoose/` installs as `.hallgoose/`, `core/checks/` as `scripts/checks/`, `core/githooks/` as `.githooks/` and `core/ci/guardrails.yml` as `.github/workflows/guardrails.yml`. Until the installer lands, copy them by hand.
+`core/hallgoose/` installs as `.hallgoose/`, `core/checks/` as `scripts/checks/`, `core/githooks/` as `.githooks/` and `core/ci/guardrails.yml` as `.github/workflows/guardrails.yml`. The adapters install as `adapters/claude/` to `.claude/`, `adapters/codex/` to `.codex/` and `adapters/antigravity/` to `.agents/`, without their `capabilities.toml`. Until the installer lands, copy them by hand, and merge `settings.json` and `config.toml` into any you already have instead of replacing them.
 
 ## Try it
 
@@ -52,7 +53,30 @@ Every harness wrapper sends one normalised request on stdin and gets one verdict
 
 `kind` is `shell` (`command`), `write` (`paths`), `mcp` (`tool`, `arguments`), `subagent` (`action`, `types`) or `stop` (`attempt`). The engine always exits 0 with a verdict; invalid input, policy errors, crashes and its own time limit (8 seconds by default, `HALLGOOSE_TIMEOUT`) all become denies.
 
-## Notes for this phase
+## Adapters
+
+Each harness runs one wrapper, `hooks/hallgoose-hook.sh <harness> <event>`, which is the same file in all three adapters. It finds Python 3.11 or newer (`HALLGOOSE_PYTHON` first, then `python3`, `python`, `py -3`), finds the project root two folders above itself, and pipes the harness's own payload to `hallgoose hook <harness> <event>`. That command translates the payload into the engine's request, asks the engine, and prints the harness's own answer:
+
+| Harness | Hooked | Deny | Stop step sends the agent back with |
+| --- | --- | --- | --- |
+| Claude Code | Bash, Write, Edit, MultiEdit, NotebookEdit, Task/Agent, `mcp__*`; Stop, SubagentStop, SessionStart | `hookSpecificOutput.permissionDecision: "deny"` | `{"decision": "block"}` |
+| Codex | Bash, `apply_patch` (also matched as Edit and Write, every file in the patch), `mcp__*`; Stop, SubagentStop, SessionStart | `hookSpecificOutput.permissionDecision: "deny"` | `{"decision": "block"}` |
+| Antigravity | `run_command`, `write_file`, `edit_file`, `invoke_subagent`, `define_subagent`, `call_mcp_tool`, `mcp_*`; Stop | `{"decision": "deny"}` | `{"decision": "continue"}` |
+
+An allowed call gets no opinion from hallgoose (`{}`, or `{"decision": "allow"}` for Antigravity), so the harness's own permission prompt still applies. Reasons end with the rule id, such as `[git-push]`.
+
+Notes for this phase:
+
+- **Every failure denies.** No Python, Python older than 3.11, a missing engine, a crash, a timeout, output that is not JSON, an unknown tool or an unreadable payload all become the harness's deny, with exit 2 for Claude Code and Codex and exit 0 for Antigravity (which lets a non-zero exit through). The one gap no wrapper can close is a hook the harness never starts; `doctor` will check that in phase 3.
+- **Stop steps never trap an agent.** If the checker itself breaks during a stop or session start, the hook shows a message and lets the agent stop. A failing check sends the agent back at most 5 times, then lets it stop. A locked worktree has nothing to hand back, so its stop step always passes.
+- **Session start** warns when the policy or the worktree state is broken, or when strict mode is set, because every tool call would then be denied. Antigravity has no session-start hook.
+- **Codex on Windows** runs `hallgoose-hook.ps1` through `commandWindows`. Codex trusts each hook by its hash, so re-trust the hooks after copying or changing them.
+- **Antigravity** hooks run from `.agents/`, so the commands are `bash hooks/hallgoose-hook.sh`. `define_subagent` is denied, `invoke_subagent` allows only the names in `[subagents] allowed` in `config.toml`, and an `invoke_subagent` that sets its own `Workspace` is denied. Never use the Antigravity CLI's `/hooks` toggle: it rewrites `hooks.json` and drops entries.
+- **WSL is refused** for a repo on a Windows drive (`/mnt/c/...`), because Linux Python there resolves paths differently from the harness. Use Git Bash, or set `HALLGOOSE_ALLOW_WSL=1` if the repo lives inside WSL's own file system.
+- **`capabilities.toml`** lists what each adapter intercepts and how it fails. Kit CI feeds every shared policy case through each adapter's real wrapper in that harness's payload shape, and the verdict must match the engine's. The live checks on a real harness come with `doctor` in phase 3.
+- **Not in this phase:** rendering roles into `agents/` files (phase 4), the Codex permission profile compiled from the scope (it belongs with strict mode), and a verified sandbox for any harness, so strict mode still refuses.
+
+## Notes for phase 1
 
 - **Scope globs are segment-aware.** `*` stays inside one folder and `**` crosses folders (`src/**`, or `src/` for short). The old kits let `*` cross `/`, so their scopes need `**` when they move over.
 - **Locked worktrees replace read-only roles.** With no active scope, a worktree is read-only: tests, `git status` and reads work, writes and mutating commands do not. Roles and their exchange areas arrive with orchestration in phase 4.
@@ -60,7 +84,7 @@ Every harness wrapper sends one normalised request on stdin and gets one verdict
 - **Human-only actions win everywhere.** `git merge`, `git pull`, push, release and the like are denied in every worktree and every mode. For MCP, the engine has built-in human-only actions (merging, pushing or writing files on a git host, deploying, releasing, deleting or transferring repositories, branch protection). They are recognised by the words of the tool name in any order, so `merge_pull_request` (GitHub), `pull_request_merge` (T3 Code) and `mergeMergeRequest` are all covered, while GitLab's noun "merge request" (`save_merge_request_review`, `create_merge_request`) is not taken for a merge, and they are checked before every `mcp-policy.txt` rule, so no allow line can unlock them. `human-only` lines in `mcp-policy.txt` add to them. Hosting CLIs (`vercel` on its own, `vercel --prod`, `netlify deploy`, `fly deploy`, `gcloud ... deploy`, ...) are human-only in the shell too.
 - **MCP is an explicit allowlist.** Read-shaped tools (`get_`, `list_`, `search_`, ...) are allowed for every role; anything else needs its own `allow` line in `mcp-policy.txt`. There is no blanket allow for implementers.
 - **Agents commit only on `work/<scope>`, in every mode.** `set-scope --branch` switches the branch first and only then reads the scope, the mode and the protected paths, from the destination branch; the scope file is written atomically afterwards. If anything fails, the worktree goes back to its previous branch and scope. A commit off the matching work branch, or in a locked worktree, is denied by the guard and by pre-commit, audit mode included.
-- **Strict mode refuses.** No harness has a verified sandbox until the adapters land in phase 2, so in strict mode every guard call is denied (`strict-unavailable`) and `set-scope` refuses. It never falls back to standard.
+- **Strict mode refuses.** No harness has a verified sandbox yet, so in strict mode every guard call is denied (`strict-unavailable`) and `set-scope` refuses. It never falls back to standard.
 - **CI** takes its checker and policy from the pull request's base branch as it is now (the base SHA), and uses the merge base only to work out which changes the pull request makes.
 
 MIT licensed.

@@ -1,0 +1,27 @@
+# What the Claude Code adapter claims, and how it is checked. Kit CI feeds every shared
+# policy case of a claimed kind through this adapter's real wrapper with Claude Code's
+# payload shape, and the verdict must match the engine's. `hallgoose doctor` (phase 3)
+# checks the live claims on each machine.
+harness = "claude"
+install_dir = ".claude"
+hook_config = ".claude/settings.json"
+
+[intercept]
+shell = true            # Bash: tool_input.command
+write = true            # Write, Edit, MultiEdit (file_path), NotebookEdit (notebook_path)
+write_multi_path = false  # one path per tool call
+mcp = true              # mcp__<server>__<tool>, tool_input as the arguments
+subagent = true         # Task / Agent: tool_input.subagent_type (general-purpose when missing)
+stop = true             # Stop and SubagentStop run the stop step; "block" sends the agent back
+session_start = true    # warns when the policy or the worktree state is broken
+
+[enforcement]
+deny_format = "hookSpecificOutput.permissionDecision = deny, exit 0; the wrapper also exits 2 on its own failures"
+agent_identity = "available"   # agent_id / agent_type in hook payloads inside subagents (used from phase 4)
+sandbox = "unverified"         # strict mode stays refused until a sandbox is verified live
+
+[failure]
+engine_crash = "deny"          # every engine error becomes a deny
+engine_timeout = "deny"        # the engine's own 8 s watchdog, below the 30 s hook timeout
+python_missing = "deny"        # the wrapper denies with the fix
+hook_not_started = "fails-open"  # a hook Claude Code never starts cannot deny; doctor's canary catches it

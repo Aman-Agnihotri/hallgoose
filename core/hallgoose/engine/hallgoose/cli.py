@@ -1,4 +1,4 @@
-"""hallgoose command line (phase 1: guard, explain, set-scope, check, selftest)."""
+"""hallgoose command line: guard, hook, explain, set-scope, check, selftest."""
 
 from __future__ import annotations
 
@@ -61,6 +61,46 @@ def guard(policy_dir: str | None, timeout: float) -> int:
     return 0
 
 
+def hook(harness: str, event: str, timeout: float) -> int:
+    """Reads one native hook payload on stdin and prints the harness's own output. Always exits 0."""
+    from . import harness as H
+    lock = threading.Lock()
+    state = {"done": False}
+
+    def out(obj: dict) -> None:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    def timed_out() -> dict:
+        v = V.deny("timeout", f"the hallgoose hook did not decide within {timeout:g}s; blocking (fail closed).", V.INTERNAL)
+        if event in H.STOP_EVENTS or event == "session-start":
+            return {"systemMessage": v.reason}
+        return H.render(harness, "pre-tool", v)
+
+    def on_timeout():
+        with lock:
+            if state["done"]:
+                return
+            state["done"] = True
+            out(timed_out())
+            os._exit(0)
+
+    timer = threading.Timer(timeout, on_timeout)
+    timer.daemon = True
+    timer.start()
+    raw = sys.stdin.read()
+    if os.environ.get("HALLGOOSE_DEBUG_HANG"):   # test hook for the watchdog
+        time.sleep(float(os.environ["HALLGOOSE_DEBUG_HANG"]))
+    result = H.handle(harness, event, raw)
+    with lock:
+        if state["done"]:
+            return 0
+        state["done"] = True
+        timer.cancel()
+        out(result)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.")
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
@@ -68,7 +108,12 @@ def main(argv: list[str] | None = None) -> int:
 
     g = sub.add_parser("guard", help="decide one hook request (normalised JSON on stdin)")
     g.add_argument("--policy-dir", help="read policy from this directory instead of <project>/.hallgoose")
-    g.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT", DEFAULT_TIMEOUT)))
+    g.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT") or DEFAULT_TIMEOUT))
+
+    hk = sub.add_parser("hook", help="decide one native hook payload (a harness adapter's wrapper calls this)")
+    hk.add_argument("harness", choices=["claude", "codex", "antigravity"])
+    hk.add_argument("event", choices=["pre-tool", "stop", "subagent-stop", "session-start"])
+    hk.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT") or DEFAULT_TIMEOUT))
 
     e = sub.add_parser("explain", help="show why a write, command or MCP call would be allowed or denied")
     grp = e.add_mutually_exclusive_group(required=True)
@@ -109,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "guard":
         return guard(a.policy_dir, a.timeout)
+    if a.cmd == "hook":
+        return hook(a.harness, a.event, a.timeout)
     if a.cmd == "explain":
         from . import explain
         try:

@@ -1,0 +1,26 @@
+# What the Antigravity adapter claims, and how it is checked (see adapters/claude/capabilities.toml).
+harness = "antigravity"
+install_dir = ".agents"
+hook_config = ".agents/hooks.json"
+
+[intercept]
+shell = true            # run_command: toolCall.args.CommandLine (Cwd when given)
+write = true            # write_file, edit_file: toolCall.args.Path
+write_multi_path = false
+mcp = true              # call_mcp_tool (ServerName, ToolName, Arguments) and eager mcp_<server>_<tool>
+subagent = true         # define_subagent is denied; invoke_subagent accepts the documented Subagents[] and the flat
+                        # TypeName shape seen live in CLI 1.5.30, and denies any other shape or a Workspace override
+stop = true             # Stop runs the stop step; "continue" sends the agent back
+session_start = false
+
+[enforcement]
+deny_format = '{"decision": "deny", "reason": ...} on stdout, exit 0'
+agent_identity = "none"  # no agent identity in hook payloads: roles are enforced per worktree
+sandbox = "not-available"
+hook_cwd = ".agents"     # hooks run from .agents/, so commands are 'bash hooks/<name>.sh'
+
+[failure]
+engine_crash = "deny"
+engine_timeout = "deny"  # 8 s watchdog, below the 15 s hook timeout
+python_missing = "deny"
+hook_not_started = "fails-open"  # Antigravity fails open on any hook error; never use the CLI's /hooks toggle, which rewrites hooks.json

@@ -1,0 +1,11 @@
+# .codex/config.toml (hallgoose Codex adapter). Hooks only load in trusted projects, and each
+# hook is trusted by its hash: after installing or upgrading, review and trust them in /hooks.
+#
+# :workspace allows writes in the workspace and temp folders and keeps .git, .agents and
+# .codex read-only. hallgoose's scopes, protected paths and human-only list are enforced by
+# the hooks and by pre-commit and CI; compiling the active scope into a permission profile
+# arrives with strict mode.
+default_permissions = ":workspace"
+
+[features]
+hooks = true

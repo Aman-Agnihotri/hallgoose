@@ -231,11 +231,13 @@ Codex permission profiles are the expected strict-mode provider. Claude Code's a
 
 | Harness | Command field | Write tools | Working directory | Deny format |
 | --- | --- | --- | --- | --- |
-| Claude Code | `tool_input.command` | Write, Edit, NotebookEdit | project root (`$CLAUDE_PROJECT_DIR`) | exit 2 with the reason on stderr |
-| Codex | Bash `tool_input.command` | apply\_patch (matched as apply\_patch, Edit or Write), plus the permission profile | from `git rev-parse --show-toplevel` | JSON with permissionDecision deny, or exit 2 |
-| Antigravity | `toolCall.args.CommandLine` | write\_file, edit\_file | `.agents/`; root from the payload's `cwd` | JSON `{"decision":"deny"}` on stdout, exit 0 |
+| Claude Code | Bash `tool_input.command` | Write, Edit, MultiEdit (`file_path`), NotebookEdit (`notebook_path`) | project root (`$CLAUDE_PROJECT_DIR`) | JSON with permissionDecision deny, exit 0; the wrapper exits 2 on its own failures |
+| Codex | Bash `tool_input.command` | apply\_patch (matched as apply\_patch, Edit or Write; every file in the patch), plus the permission profile | from `git rev-parse --show-toplevel` | JSON with permissionDecision deny, exit 0; the wrapper exits 2 on its own failures |
+| Antigravity | `toolCall.args.CommandLine` | write\_file, edit\_file (`Path`) | `.agents/`; root from the payload's `cwd` | JSON `{"decision":"deny"}` on stdout, exit 0 |
 
-The Antigravity format is the one rev 6.1 uses and was verified live. The Codex format is from its current hooks docs.
+The Antigravity format is the one rev 6.1 uses and was verified live. The Claude Code and Codex formats are from their current hooks docs (checked 2026-12-16). Stop steps that fail send the agent back with `{"decision":"block"}` (Claude Code, Codex) or `{"decision":"continue"}` (Antigravity); if the checker itself breaks during a stop, the hook shows a message and lets the agent stop, so no agent is trapped in a loop.
+
+The shared translation lives in the engine (`hallgoose hook <harness> <event>`), so the three wrappers are one identical file and the payload rules are tested once.
 
 **Wrapper rules**
 
@@ -252,7 +254,7 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 
 **Claude Code** (`.claude/`, `CLAUDE.md`)
 
-- `settings.json` hooks: PreToolUse on `Write|Edit|NotebookEdit`, `Bash` and `mcp__.*`; SubagentStop on `implementer` runs the verify step; SessionStart runs a quick selftest.
+- `settings.json` hooks: PreToolUse on `Bash`, `Write|Edit|MultiEdit|NotebookEdit`, `Task|Agent` and `mcp__.*`; Stop and SubagentStop run the verify step; SessionStart checks that the policy and the worktree state load.
 - `agents/*.md` rendered from `.hallgoose/roles/`, with the model from the roles map.
 - `CLAUDE.md` is one line, `@AGENTS.md`.
 
@@ -266,7 +268,7 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 
 **Antigravity** (`.agents/`)
 
-- `hooks.json` in the shape verified live: named entries, PreToolUse with matchers, Stop and SessionStart handlers directly under the event. Commands are `bash hooks/<name>.sh`, because hooks run from `.agents/`.
+- `hooks.json` in the shape verified live: named entries, PreToolUse with matchers, the Stop handler directly under the event. The current hooks docs list no session-start event, so Antigravity has none. Commands are `bash hooks/<name>.sh`, because hooks run from `.agents/`.
 - `agents/*.md` with `tools` lists. The CLI enforces read-only roles through those lists; the VS Code extension does not, which is why roles are also enforced by worktree.
 - A subagent guard denies `define_subagent` and only allows the kit's role names in `invoke_subagent`. It accepts the two known payload shapes (the documented `Subagents` array and the flat shape seen live in CLI 1.5.30) and denies any other shape. The shape is re-checked live on each Antigravity release.
 - Templates for user settings: `autoAcceptOnChat: false`, so the permission prompt stays as a second layer. The README warns never to use the CLI's `/hooks` toggle, because it rewrites `hooks.json` and drops entries.
