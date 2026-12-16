@@ -28,7 +28,7 @@ def git(root: str, *args: str, check: bool = True, text: bool = True, env: dict 
     return out.decode("utf-8", "replace") if text else out
 
 
-def run(root: str, *args: str, env: dict | None = None, timeout: int = 60) -> tuple[int, str, str]:
+def run(root: str, *args: str, env: dict | None = None, timeout: int = 60, input: bytes | None = None) -> tuple[int, str, str]:
     """(exit code, stdout, stderr) of one git command, decoded as UTF-8 whatever the locale.
 
     git prints paths and config values as UTF-8 bytes; decoding them with the Windows locale
@@ -41,7 +41,8 @@ def run(root: str, *args: str, env: dict | None = None, timeout: int = 60) -> tu
     if env:
         e.update(env)
     try:
-        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=e, timeout=timeout)
+        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=e, timeout=timeout,
+                           input=input if input is not None else b"")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)
     return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace").strip()

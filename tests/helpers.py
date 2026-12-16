@@ -145,14 +145,14 @@ def tree(root) -> dict:
 class InstalledProject(Project):
     """A git project with hallgoose installed by the shipped installer, exactly as a person runs it."""
 
-    def __init__(self, harnesses=(), install=True, name="project", config=()):
+    def __init__(self, harnesses=(), install=True, name="project", config=(), init_args=()):
         self.tmp = tempfile.mkdtemp(prefix="hallgoose-install-")
         self.root = os.path.join(self.tmp, name)
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.root, "docs"))
         Path(self.root, "README.md").write_text("readme\n", encoding="utf-8")
         Path(self.root, "docs", "a.md").write_text("hello\n", encoding="utf-8")
-        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "init", "-q", "-b", "main", *init_args)
         for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
                      *config):
             git(self.root, "config", k, v)

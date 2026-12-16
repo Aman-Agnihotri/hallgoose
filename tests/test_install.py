@@ -693,5 +693,160 @@ class UnicodeFolder(unittest.TestCase):
             self.assertNotIn("text=True", text, name)
 
 
+class RoundTwo(unittest.TestCase):
+    """Aman's second review of PR 6 (at 6f98801), one test per finding."""
+
+    def project(self, *a, **kw):
+        p = InstalledProject(*a, **kw)
+        self.addCleanup(p.close)
+        return p
+
+    def commit(self, p, rel, data: bytes):
+        f = Path(p.root) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        git(p.root, "add", "-A")
+        git(p.root, "commit", "-q", "-m", f"add {rel}")
+
+    def test_private_settings_never_reach_the_manifest(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/settings.json\n")
+        mine = b'{\n  "env": {"MY_PRIVATE_TOKEN": "dummy-private-value-123"}\n}\n'
+        (Path(p.root) / ".claude").mkdir()
+        (Path(p.root) / ".claude" / "settings.json").write_bytes(mine)
+        r = p.installer("install", "--harness", "claude", "--adopt")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        git(p.root, "add", "-A")
+        staged = git(p.root, "diff", "--cached").stdout
+        self.assertIn(".hallgoose/manifest.json", staged)
+        self.assertNotIn("dummy-private-value-123", staged)
+        for rel, data in tree(p.root).items():
+            if rel != ".claude/settings.json":
+                self.assertNotIn(b"dummy-private-value-123", data, rel)
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual((Path(p.root) / ".claude" / "settings.json").read_bytes(), mine)
+        self.assertFalse(any(I.backup_dir(Path(p.root)).glob("*")))       # the backup goes with the install
+
+    def test_an_existing_empty_container_survives(self):
+        for keep_backup in (True, False):
+            p = self.project(install=False)
+            mine = b'{ "hooks": {} }\n'
+            self.commit(p, ".claude/settings.json", mine)
+            self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+            if not keep_backup:                                  # another clone: no backup there
+                rmtree(I.backup_dir(Path(p.root)))
+            self.assertEqual(p.bin("uninstall").returncode, 0)
+            got = (Path(p.root) / ".claude" / "settings.json").read_bytes()
+            if keep_backup:
+                self.assertEqual(got, mine)
+            else:
+                self.assertEqual(json.loads(got), {"hooks": {}})
+
+    def test_exactly_the_scripts_are_executable(self):
+        p = self.project(("claude", "codex"))
+        m = json.loads((p.hg / "manifest.json").read_text(encoding="utf-8"))
+        execs = sorted(rel for rel, rec in m["files"].items() if rec.get("executable"))
+        self.assertEqual(execs, [".claude/hooks/hallgoose-hook.sh", ".codex/hooks/hallgoose-hook.sh", ".githooks/commit-msg",
+                                 ".githooks/pre-commit", ".hallgoose/bin/hallgoose", "scripts/checks/run.sh"])
+
+    def test_the_list_matches_the_kit(self):
+        """EXECUTABLES is the kit's own 100755 files, at their installed paths."""
+        out = git(str(KIT), "ls-files", "-s", "core", "adapters").stdout
+        kit_execs = {ln.split("\t")[1] for ln in out.splitlines() if ln.startswith("100755")}
+        where = {"core/githooks/": ".githooks/", "core/checks/": "scripts/checks/", "core/hallgoose/": ".hallgoose/",
+                 "adapters/claude/": ".claude/", "adapters/codex/": ".codex/", "adapters/antigravity/": ".agents/"}
+        mapped = {next(v + k_rel[len(k):] for k, v in where.items() if k_rel.startswith(k)) for k_rel in kit_execs}
+        self.assertEqual(mapped, set(I.EXECUTABLES))
+
+    def test_fixing_a_mode_never_stages_your_edit(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        hook = ".claude/hooks/hallgoose-hook.sh"
+        p.commit_all()
+        git(p.root, "update-index", "--chmod=-x", hook)
+        git(p.root, "commit", "-q", "--no-verify", "-m", "hook as 100644")
+        f = Path(p.root) / hook
+        f.write_bytes(f.read_bytes() + b"# my unstaged edit\n")
+        r = p.installer("add", "codex")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        staged = git(p.root, "diff", "--cached", "--", hook).stdout
+        self.assertIn("new mode 100755", staged)
+        self.assertNotIn("my unstaged edit", staged)
+        self.assertIn("my unstaged edit", git(p.root, "diff", "--", hook).stdout)
+
+    def test_same_version_upgrade_changes_no_modes(self):
+        p = self.project(("claude", "codex"), config=(("core.fileMode", "false"),))
+        p.commit_all()
+        u = p.bin("upgrade", "--from", str(KIT))
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertEqual(p.status(), "")
+
+    @unittest.skipIf(os.name == "nt", "a fake git on PATH needs a POSIX shell")
+    def test_uninstall_stops_when_worktrees_cannot_be_listed(self):
+        p = self.project(("claude",))
+        p.commit_all()
+        wt = os.path.join(p.tmp, "second")
+        git(p.root, "worktree", "add", "-q", "-b", "other", wt)
+        fake = Path(p.tmp) / "fakebin"
+        fake.mkdir()
+        real = shutil.which("git")
+        (fake / "git").write_text(f'#!/bin/sh\nfor a in "$@"; do [ "$a" = worktree ] && {{ echo "timed out" >&2; exit 128; }}; done\n'
+                                  f'exec "{real}" "$@"\n', encoding="utf-8")
+        (fake / "git").chmod(0o755)
+        before = tree(p.root)
+        r = p.bin("uninstall", env={"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("cannot list this clone's worktrees", r.stdout)
+        self.assertEqual(tree(p.root), before)
+        self.assertEqual(git(wt, "config", "--get", "core.hooksPath").stdout.strip(), ".githooks")
+
+    @unittest.skipIf(os.name == "nt", "Unix permission bits")
+    def test_a_failed_uninstall_puts_hooks_back_executable(self):
+        p = self.project(("claude",))
+        p.commit_all()
+        lock = Path(p.root) / ".git" / "config.lock"
+        lock.write_text("", encoding="utf-8")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        r = p.bin("uninstall")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("rolled back", r.stdout)
+        for rel in I.EXECUTABLES & set(tree(p.root)):
+            self.assertTrue(os.access(Path(p.root) / rel, os.X_OK), rel)
+        self.assertEqual(p.status(), "")
+
+    def test_sha256_repositories_leave_no_index_entries(self):
+        p = self.project(("claude", "codex"), config=(("core.fileMode", "false"),), init_args=("--object-format=sha256",))
+        self.assertIn(" A .githooks/pre-commit", p.status())
+        self.assertEqual(p.bin("remove", "codex").returncode, 0)
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(p.status(), "")
+
+    def test_a_scope_the_kit_drops_keeps_its_pending_change(self):
+        p = self.project(("claude",))
+        p.commit_all()
+        kit = Path(tempfile.mkdtemp(prefix="hallgoose-kit-"))
+        self.addCleanup(rmtree, kit)
+        for part in ("core", "adapters", "installer"):
+            shutil.copytree(KIT / part, kit / part, ignore=shutil.ignore_patterns("__pycache__"))
+        scope = p.hg / "scopes" / "example.txt"
+        mine = scope.read_bytes() + b"src/mine/**\n"
+        scope.write_bytes(mine)
+        (kit / "core/hallgoose/scopes/example.txt").unlink()
+        u = p.bin("upgrade", "--from", str(kit))
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertIn("removed from the kit", u.stdout)
+        self.assertEqual(scope.read_bytes(), mine)
+        rec = json.loads((p.hg / "manifest.json").read_text(encoding="utf-8"))["files"][".hallgoose/scopes/example.txt"]
+        self.assertTrue(rec.get("pending"))
+        u = p.bin("upgrade", "--from", str(kit))             # a later upgrade still shows it
+        self.assertIn("removed from the kit", u.stdout)
+        self.assertIn("kit changes", p.bin("policy", "status").stdout)
+        a = p.bin("policy", "acknowledge", "scopes/example.txt")
+        self.assertEqual(a.returncode, 0, a.stdout)
+        self.assertNotIn(".hallgoose/scopes/example.txt", json.loads((p.hg / "manifest.json").read_text(encoding="utf-8"))["files"])
+        self.assertEqual(scope.read_bytes(), mine)
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(scope.read_bytes(), mine)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,10 @@ INSTALL_DIR = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}
 MANIFEST = ".hallgoose/manifest.json"
 CAPABILITIES = ".hallgoose/adapters/{h}.toml"       # each adapter's capabilities.toml, read by doctor
 HOOKS_PATH = ".githooks"
+# The scripts that must be executable, by their installed path: the same list on every OS
+# (os.access says "executable" for any file on Windows).
+EXECUTABLES = frozenset({".githooks/pre-commit", ".githooks/commit-msg", ".hallgoose/bin/hallgoose", "scripts/checks/run.sh",
+                         ".claude/hooks/hallgoose-hook.sh", ".codex/hooks/hallgoose-hook.sh", ".agents/hooks/hallgoose-hook.sh"})
 DEFAULTS = ".hallgoose/defaults"                    # the kit's shipped policy, kept for comparison
 HOOKS_OWNER_KEY = "hallgoose.ownsHooksPath"          # set in a clone's config when hallgoose set core.hooksPath
 # Project policy files the kit seeds (paths inside .hallgoose/; scopes/ covers every shipped scope).
@@ -134,8 +138,8 @@ def _tree(src: Path, dest: str, owner: str, skip=()) -> list[Entry]:
         rel = f.relative_to(src)
         if f.is_dir() or _SKIP_PARTS & set(rel.parts) or f.name.endswith(_SKIP_SUFFIX) or rel.as_posix() in skip:
             continue
-        out.append(Entry(f"{dest}/{rel.as_posix()}", owner, "copy", data=f.read_bytes(),
-                         executable=os.access(f, os.X_OK) or f.suffix == ".sh" or rel.parts[0] in ("githooks", "bin")))
+        target = f"{dest}/{rel.as_posix()}"
+        out.append(Entry(target, owner, "copy", data=f.read_bytes(), executable=target in EXECUTABLES))
     return out
 
 
@@ -149,8 +153,6 @@ def kit_entries(kit: Path, pkg: str) -> list[Entry]:
         out = _tree(kit / "core" / "hallgoose", ".hallgoose", "core", skip=STATE_FILES)
         defaults = []
         for e in out:
-            if e.rel.endswith("/bin/hallgoose"):
-                e.executable = True
             if is_seed(e.rel):
                 e.kind = "seed"
                 defaults.append(Entry(default_of(e.rel), "core", "copy", data=e.data))
@@ -158,9 +160,6 @@ def kit_entries(kit: Path, pkg: str) -> list[Entry]:
         out += defaults
         out += _tree(kit / "core" / "checks", "scripts/checks", "core")
         out += _tree(kit / "core" / "githooks", HOOKS_PATH, "core")
-        for e in out:
-            if e.rel.startswith(HOOKS_PATH + "/") or e.rel.endswith(".sh"):
-                e.executable = True
         out.append(Entry(".github/workflows/guardrails.yml", "core", "copy", data=(kit / "core" / "ci" / "guardrails.yml").read_bytes()))
         out.append(Entry("AGENTS.md", "core", "sections", section="core", text=_read_text(kit / "core" / "templates" / "AGENTS.md"),
                          needs_adopt=False))
@@ -363,13 +362,30 @@ def json_merge(base: dict, frag: dict, where: str = "") -> dict:
     return out
 
 
-def json_unmerge(base: dict, frag: dict) -> dict:
+def json_added(base, frag: dict, path: tuple = ()) -> list[list[str]]:
+    """The key paths a merge of frag creates in base (the keys base did not have)."""
+    out = []
+    for k, v in frag.items():
+        here = [*path, k]
+        if not isinstance(base, dict) or k not in base:
+            out.append(here)
+        elif isinstance(base[k], dict) and isinstance(v, dict):
+            out += json_added(base[k], v, tuple(here))
+    return out
+
+
+def json_unmerge(base: dict, frag: dict, added: list | None = None, path: tuple = ()) -> dict:
+    """Takes frag's entries out of base. A key is deleted only if the merge created it (added),
+    so a container the project already had, such as an empty "hooks": {}, stays. Without a
+    record of what was added (older manifests), emptied containers go."""
     out = copy.deepcopy(base)
     for k, v in frag.items():
         if k not in out:
             continue
+        here = (*path, k)
+        created = added is None or any(tuple(a) == here[:len(a)] for a in added)
         if isinstance(out[k], dict) and isinstance(v, dict):
-            out[k] = json_unmerge(out[k], v)
+            out[k] = json_unmerge(out[k], v, added, here)
         elif isinstance(out[k], list) and isinstance(v, list):
             rest = list(out[k])
             for item in v:
@@ -377,9 +393,10 @@ def json_unmerge(base: dict, frag: dict) -> dict:
                     rest.remove(item)
             out[k] = rest
         elif out[k] == v:
-            del out[k]
+            if created:
+                del out[k]
             continue
-        if out[k] in ({}, []):
+        if out[k] in ({}, []) and created:
             del out[k]
     return out
 
@@ -436,6 +453,8 @@ class Plan:
     problems: list = field(default_factory=list)    # anything that stops the plan
     diffs: list = field(default_factory=list)
     reports: list = field(default_factory=list)     # shown after a successful plan (pending policy changes)
+    backups: dict = field(default_factory=dict)     # rel -> your original bytes, kept outside the repo
+    drop_backups: list = field(default_factory=list)  # backups no longer needed once the plan is applied
     kept: list = field(default_factory=list)        # customised policy files left in place
 
     def current(self, rel: str) -> bytes | None:
@@ -476,7 +495,7 @@ def pending_diff(rel: str, rec: dict, default: bytes | None, limit: int = 80) ->
     base = pend.get("base")
     base_b = base.encode("utf-8") if isinstance(base, str) else b""
     return _diff(rel, base_b, default, limit, labels=("kit default you last acknowledged" if base else "nothing acknowledged yet",
-                                                      "kit default now"))
+                                                      "removed from the kit" if pend.get("removed") else "kit default now"))
 
 
 def _place_seed(plan: Plan, manifest: dict, e: Entry, adopt: bool) -> None:
@@ -506,6 +525,8 @@ def _place_seed(plan: Plan, manifest: dict, e: Entry, adopt: bool) -> None:
             plan.notes.append(f"{'keep':9} {e.rel} (your policy; the kit's default is pending review)")
         return
     files[e.rel] = rec
+    if rec.pop("retired", None) and isinstance(rec.get("pending"), dict):
+        rec["pending"].pop("removed", None)        # the kit ships it again
     old_default = rec.get("default", "")
     untouched = cur is not None and checksum(cur) == old_default
     if untouched:
@@ -628,7 +649,8 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
                 plan.problems.append(f"{e.rel}: the hallgoose entries were changed by hand; hallgoose will not overwrite them")
                 plan.diffs.append(_diff(e.rel, dump_json(old), dump_json(e.fragment)))
                 return
-            base = json_unmerge(base, old)
+            base = json_unmerge(base, old, rec.get("added"))
+        added = json_added(base, e.fragment)
         new = json_merge(base, e.fragment)
     except InstallError as exc:
         plan.problems.append(f"{e.rel}: {exc}" if not str(exc).startswith(e.rel) else str(exc))
@@ -637,16 +659,18 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
     data = bom.encode("utf-8") + dump_json(new)
     if cur is None or _load_json(cur, e.rel) != new:
         plan.put(e.rel, data, "merge" if cur is not None else "add")
-    out = {"owner": e.owner, "merged": e.fragment, "created": cur is None if rec is None else rec.get("created", False)}
+    files[e.rel] = {"owner": e.owner, "merged": e.fragment, "added": added,
+                    "created": cur is None if rec is None else rec.get("created", False)}
     if rec is None and cur is not None:
-        out["original"] = decode_text(cur, e.rel)[1]     # your file as it was, restored exactly on removal
-    elif rec is not None and "original" in rec:
-        out["original"] = rec["original"]
-    files[e.rel] = out
+        # Your file as it was, to restore exactly on removal. It may hold private settings (a
+        # git-ignored settings.json), so it goes into this worktree's git folder, never the repo.
+        plan.backups[e.rel] = cur
 
 
-def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
-    """Plans taking one package's part of one file out of the project."""
+def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: bool = False) -> None:
+    """Plans taking one package's part of one file out of the project. retire: the new kit no
+    longer ships the file (upgrade), so a customised policy file keeps its record and its
+    pending change until someone acknowledges it."""
     files = manifest["files"]
     rec = files.get(rel)
     if rec is None:
@@ -688,6 +712,20 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
             else:
                 plan.kept.append(rel)
                 plan.notes.append(f"{'keep':9} {rel} (customised policy is yours)")
+                if retire:
+                    pend = rec.get("pending") if isinstance(rec.get("pending"), dict) else None
+                    if pend is None and not rec.get("retired"):
+                        shipped = plan.root / default_of(rel)       # read from disk: the plan may delete it
+                        base = ""
+                        if shipped.is_file() and checksum(shipped.read_bytes()) == rec.get("default"):
+                            base = normalise(shipped.read_bytes()).decode("utf-8", "replace")
+                        pend = {"base": base, "since": manifest.get("hallgoose_version", "?")}
+                    if pend is not None:
+                        pend["removed"] = True
+                        files[rel] = {"owner": rec.get("owner", "core"), "seed": True, "default": "",
+                                      "retired": True, "pending": pend}
+                        plan.reports.append((rel, pending_diff(rel, files[rel], None)))
+                        return
         del files[rel]
         return
     if "merged" in rec:
@@ -700,14 +738,15 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
             if not json_contains(base, rec["merged"]) and not force:
                 plan.problems.append(f"{rel}: the hallgoose entries were changed by hand; pass --force to remove what is left of them")
                 return
-            rest = json_unmerge(base, rec["merged"])
-            original = rec.get("original")
+            rest = json_unmerge(base, rec["merged"], rec.get("added"))
             restored = None
-            if isinstance(original, str):
+            original = read_backup(plan.root, rel)
+            if original is not None:
+                plan.drop_backups.append(rel)
                 try:
-                    if json.loads(original) == rest:
-                        restored = encode_text(decode_text(cur, rel)[0], original)
-                except ValueError:
+                    if _load_json(original, rel) == rest:
+                        restored = original
+                except InstallError:
                     restored = None
             if not rest and rec.get("created"):
                 plan.put(rel, None, "delete")
@@ -726,17 +765,63 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
     del files[rel]
 
 
+# ---------------------------------------------------------------- backups (outside the repo)
+
+def backup_dir(root: Path) -> Path | None:
+    """<this worktree's git folder>/hallgoose/originals: never tracked, never in a commit."""
+    from . import repo
+    gd = repo.git_dir(str(root))
+    return Path(gd) / "hallgoose" / "originals" if gd else None
+
+
+def _backup_file(root: Path, rel: str) -> Path | None:
+    d = backup_dir(root)
+    return d / rel.replace("/", "%2F") if d else None
+
+
+def read_backup(root: Path, rel: str) -> bytes | None:
+    f = _backup_file(root, rel)
+    try:
+        return f.read_bytes() if f else None
+    except OSError:
+        return None
+
+
+def _write_backups(plan: Plan) -> list[Path]:
+    written = []
+    try:
+        for rel, data in plan.backups.items():
+            f = _backup_file(plan.root, rel)
+            if f is None:
+                continue
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+            written.append(f)
+    except OSError as e:
+        for f in written:
+            f.unlink(missing_ok=True)
+        raise InstallError(f"saving the original of {e.filename or 'a file'} failed ({e.strerror or e}); nothing was changed") from e
+    return written
+
+
+def _drop_backups(plan: Plan) -> None:
+    for rel in plan.drop_backups:
+        f = _backup_file(plan.root, rel)
+        if f is not None:
+            f.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------- applying
 
 def _apply(plan: Plan) -> list:
     """Writes every planned change, or none: a failed write puts back everything already written.
     Returns what was written, so a later failing step can roll it back with _rollback."""
-    done: list[tuple[Path, bytes | None]] = []
+    done: list[tuple[Path, bytes | None, int | None]] = []
     try:
         for rel, data in plan.writes.items():
             f = plan.root / rel
             old = f.read_bytes() if f.is_file() else None
-            done.append((f, old))
+            done.append((f, old, f.stat().st_mode & 0o7777 if old is not None else None))
             if data is None:
                 if f.exists():
                     f.unlink()
@@ -760,7 +845,8 @@ def _apply(plan: Plan) -> list:
 
 
 def _rollback(done: list, root: Path) -> None:
-    for f, old in reversed(done):
+    """Puts back each file as it was, permission bits included (a recreated hook must stay executable)."""
+    for f, old, mode in reversed(done):
         try:
             if old is None:
                 if f.is_file():
@@ -769,6 +855,8 @@ def _rollback(done: list, root: Path) -> None:
             else:
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_bytes(old)
+                if mode is not None and os.name != "nt":
+                    f.chmod(mode)
         except OSError:
             pass
 
@@ -879,22 +967,36 @@ def _config_set(root: Path, *args: str) -> None:
 
 
 def other_installs(root: Path) -> list[str]:
-    """Other worktrees of this clone that have hallgoose installed (they share its config)."""
-    rc, out, _ = _git(root, "worktree", "list", "--porcelain")
+    """Other worktrees of this clone that have hallgoose installed (they share its config).
+
+    Raises when that cannot be established (git cannot list the worktrees, or a worktree is
+    out of reach), because guessing "none" would switch off another worktree's hooks."""
+    rc, out, err = _git(root, "worktree", "list", "--porcelain")
     if rc != 0:
-        return []
-    here = os.path.normcase(str(root.resolve()))
+        raise InstallError(f"git cannot list this clone's worktrees ({err or f'exit {rc}'}), so hallgoose cannot tell whether "
+                           "another worktree still uses core.hooksPath; nothing was changed. Try again once 'git worktree list' works")
+    here = os.path.normcase(os.path.realpath(root))
     found = []
-    for line in out.splitlines():
-        if not line.startswith("worktree "):
+    for block in out.strip().split("\n\n"):
+        lines = block.splitlines()
+        if not lines or not lines[0].startswith("worktree "):
             continue
-        wt = Path(line[len("worktree "):].strip())
+        wt = Path(lines[0][len("worktree "):].strip())
+        if os.path.normcase(os.path.realpath(wt)) == here or any(ln == "bare" for ln in lines):
+            continue
         try:
-            same = os.path.normcase(str(wt.resolve())) == here
-        except OSError:
-            continue
-        if not same and (wt / MANIFEST).is_file():
+            os.stat(wt / MANIFEST)
             found.append(str(wt))
+            continue
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise InstallError(f"cannot read {wt / MANIFEST} ({e.strerror or e}), so hallgoose cannot tell whether that worktree "
+                               "still uses core.hooksPath; nothing was changed") from e
+        if not wt.exists() and not any(ln.startswith("prunable") for ln in lines):
+            raise InstallError(f"the worktree {wt} is out of reach (locked or on a missing drive), so hallgoose cannot tell "
+                               "whether it still uses core.hooksPath; nothing was changed. Reconnect it, or run "
+                               "'git worktree prune' if it is gone for good")
     return found
 
 
@@ -955,18 +1057,24 @@ def executables(manifest: dict) -> list[str]:
     return sorted(rel for rel, rec in manifest["files"].items() if rec.get("executable"))
 
 
-def index_modes(root: Path, rels: list[str]) -> dict[str, str]:
-    """rel -> mode in git's index, for the tracked ones."""
+def index_entries(root: Path, rels: list[str]) -> dict[str, tuple[str, str]]:
+    """rel -> (mode, blob id) in git's index, for the tracked ones."""
     if not rels:
         return {}
     rc, out, _ = _git(root, "ls-files", "-s", "-z", "--", *rels)
-    modes = {}
+    entries = {}
     if rc == 0:
         for item in out.split("\0"):
             if "\t" in item:
                 meta, path = item.split("\t", 1)
-                modes[path] = meta.split()[0]
-    return modes
+                parts = meta.split()
+                entries[path] = (parts[0], parts[1])
+    return entries
+
+
+def index_modes(root: Path, rels: list[str]) -> dict[str, str]:
+    """rel -> mode in git's index, for the tracked ones."""
+    return {r: m for r, (m, _) in index_entries(root, rels).items()}
 
 
 def record_exec_bits(root: Path, manifest: dict) -> str:
@@ -980,7 +1088,9 @@ def record_exec_bits(root: Path, manifest: dict) -> str:
     if (rc == 0 and out.strip() == "true") or rc == 1:      # unset means true
         return ""
     rels = [r for r in executables(manifest) if (root / r).is_file()]
-    modes = index_modes(root, rels)
+    entries = index_entries(root, rels)
+    modes = {r: m for r, (m, _) in entries.items()}
+    blobs = {r: b for r, (_, b) in entries.items()}
     new = [r for r in rels if r not in modes]
     wrong = [r for r in rels if r in modes and modes[r] != "100755"]
     failed = []
@@ -988,8 +1098,9 @@ def record_exec_bits(root: Path, manifest: dict) -> str:
         rc, _, err = _git(root, "add", "--intent-to-add", "--chmod=+x", "--", *new)
         if rc != 0:
             failed.append(err)
-    if wrong:
-        rc, _, err = _git(root, "update-index", "--chmod=+x", "--", *wrong)
+    for rel in wrong:
+        # --cacheinfo keeps the index's own blob: only the mode changes, never what is staged.
+        rc, _, err = _git(root, "update-index", "--cacheinfo", f"100755,{blobs[rel]},{rel}")
         if rc != 0:
             failed.append(err)
     if failed:
@@ -1001,9 +1112,6 @@ def record_exec_bits(root: Path, manifest: dict) -> str:
     return ""
 
 
-EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
-
-
 def drop_intents(root: Path, rels: list[str]) -> None:
     """Takes the intent-to-add entries record_exec_bits made out of the index again for files
     that are now deleted, so a remove or uninstall leaves git status as it was. An entry whose
@@ -1011,15 +1119,12 @@ def drop_intents(root: Path, rels: list[str]) -> None:
     gone = [r for r in rels if not (root / r).exists()]
     if not gone:
         return
-    rc, out, _ = _git(root, "ls-files", "-s", "-z", "--", *gone)
-    if rc != 0:
+    rc, empty, _ = gitutil.run(str(root), "hash-object", "-t", "blob", "--stdin", input=b"")   # SHA-1 or SHA-256 repo
+    empty = empty.strip()
+    if rc != 0 or not empty:
         return
-    ita = []
-    for item in out.split("\0"):
-        if "\t" in item:
-            meta, path = item.split("\t", 1)
-            if meta.split()[1] == EMPTY_BLOB and _git(root, "cat-file", "-e", f"HEAD:{path}")[0] != 0:
-                ita.append(path)
+    ita = [path for path, (_, blob) in index_entries(root, gone).items()
+           if blob == empty and _git(root, "cat-file", "-e", f"HEAD:{path}")[0] != 0]
     if ita:
         _git(root, "rm", "--cached", "-q", "--", *ita)
 
@@ -1074,13 +1179,22 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
     if dry_run:
         out("hallgoose: dry run, nothing was changed.")
         return 0
-    done = _apply(plan)
+    saved = _write_backups(plan)
+    try:
+        done = _apply(plan)
+    except InstallError:
+        for f in saved:
+            f.unlink(missing_ok=True)
+        raise
     if hooks is not None and hooks.action:
         try:
             apply_hooks_path(plan.root, hooks)
         except InstallError as e:
             _rollback(done, plan.root)
+            for f in saved:
+                f.unlink(missing_ok=True)
             raise InstallError(f"{e}; every file change was rolled back") from e
+    _drop_backups(plan)
     if manifest is not None:
         _set_modes(plan.root, manifest, [r for r, d in plan.writes.items() if d is not None])
     return 0
@@ -1206,8 +1320,10 @@ def upgrade(kit: Path, root: Path, adopt: bool = False, dry_run: bool = False, o
         owner = rec.get("owner")
         if "sections" in rec:
             continue
-        if owner in wanted and rel not in wanted[owner]:
-            _drop(plan, manifest, rel, owner, force=False)
+        if owner in wanted and rel not in wanted[owner] and not rec.get("retired"):
+            _drop(plan, manifest, rel, owner, force=False, retire=True)
+        elif rec.get("retired") and isinstance(rec.get("pending"), dict):
+            plan.reports.append((rel, pending_diff(rel, rec, None)))
     manifest["hallgoose_version"] = kit_version(kit)
     rc = _finish(plan, manifest, dry_run, out)
     if rc == 0 and not dry_run:
@@ -1288,8 +1404,11 @@ def policy_command(root: Path, action: str, files: list[str], out=print) -> int:
     for s in states:
         if (every or s["rel"] in wanted) and s["pending"]:
             rec = seed_record(manifest["files"][s["rel"]])
-            rec.pop("pending", None)
-            manifest["files"][s["rel"]] = rec
+            if rec.get("retired"):
+                del manifest["files"][s["rel"]]        # the kit no longer ships it: it is simply your file now
+            else:
+                rec.pop("pending", None)
+                manifest["files"][s["rel"]] = rec
             done.append(s["rel"])
     if not done:
         out("hallgoose: nothing pending to acknowledge.")
