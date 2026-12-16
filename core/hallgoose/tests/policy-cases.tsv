@@ -356,6 +356,10 @@ subagent-define-blocked	standard	-	subagent	{"action": "define", "types": ["rogu
 subagent-implementer-allowed	standard	-	subagent	{"action": "invoke", "types": ["implementer"]}	allow	-
 subagent-architect-allowed	standard	-	subagent	{"action": "invoke", "types": ["architect"]}	allow	-
 subagent-arbitrary-type-blocked	standard	-	subagent	{"action": "invoke", "types": ["self"]}	deny	subagent-type
+subagent-explore-denied-by-default	standard	-	subagent	{"action": "invoke", "types": ["Explore"]}	deny	subagent-type
+subagent-plan-denied-by-default	standard	-	subagent	{"action": "invoke", "types": ["Plan"]}	deny	subagent-type
+subagent-general-purpose-denied-by-default	standard	-	subagent	{"action": "invoke", "types": ["general-purpose"]}	deny	subagent-type
+subagent-builtin-denied-in-audit	audit	docs	subagent	{"action": "invoke", "types": ["Explore"]}	deny	subagent-type
 subagent-empty-type-blocked	standard	-	subagent	{"action": "invoke", "types": [""]}	deny	subagent-type
 subagent-no-types-blocked	standard	-	subagent	{"action": "invoke", "types": []}	deny	subagent-shape
 subagent-unknown-shape-blocked	standard	-	subagent	{"action": "spawn"}	deny	subagent-shape

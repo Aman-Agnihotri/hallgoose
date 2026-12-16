@@ -685,6 +685,54 @@ class HookConfigs(unittest.TestCase):
             self.assertEqual(pol.category(f"{d}/hooks/hallgoose-hook.sh")[0], "guard", d)
 
 
+@unittest.skipUnless(BASH, "bash is required to run the hook wrappers")
+class SubagentOptIns(unittest.TestCase):
+    """Built-in subagents stay denied unless a person opts in for one harness."""
+
+    def setUp(self):
+        self.p = Project()
+        self.addCleanup(self.p.close)
+        for h in HARNESSES:
+            install_adapter(self.p, h)
+
+    def claude_task(self, t):
+        out, _ = call(self.p, "claude", "pre-tool", {"cwd": self.p.root, "tool_name": "Task", "tool_input": {"subagent_type": t}})
+        return decision("claude", out)
+
+    def ag_invoke(self, t):
+        out, _ = call(self.p, "antigravity", "pre-tool", {"workspacePaths": [self.p.root], "cwd": self.p.root,
+                                                          "toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"TypeName": t}]}}})
+        return decision("antigravity", out)
+
+    def set_config(self, tail: str):
+        base = (CORE / "hallgoose" / "config.toml").read_text(encoding="utf-8")
+        head = base.split("[subagents]")[0]
+        (self.p.hg / "config.toml").write_text(head + tail, encoding="utf-8")
+
+    def test_defaults_deny_the_builtins(self):
+        for t in ("Explore", "Plan", "general-purpose"):
+            with self.subTest(t=t):
+                d, rule = self.claude_task(t)
+                self.assertEqual((d, rule), ("deny", "subagent-type"))
+
+    def test_opt_in_is_per_harness(self):
+        self.set_config('[subagents]\nallowed = ["architect", "implementer"]\n[subagents.claude]\nallowed = ["Explore"]\n')
+        self.assertEqual(self.claude_task("Explore")[0], "allow")
+        self.assertEqual(self.claude_task("Plan"), ("deny", "subagent-type"))
+        self.assertEqual(self.claude_task("implementer")[0], "allow")
+        self.assertEqual(self.ag_invoke("Explore"), ("deny", "subagent-type"))     # Claude's opt-in stays Claude's
+        self.assertEqual(self.ag_invoke("architect")[0], "allow")
+
+    def test_bad_opt_in_tables_are_policy_errors(self):
+        for tail in ('[subagents]\n[subagents.claude]\nallowed = "Explore"\n',
+                     '[subagents]\n[subagents.claude]\nallow = ["Explore"]\n',
+                     '[subagents]\nclaude = ["Explore"]\n',
+                     '[subagents]\n[subagents.gemini]\nallowed = ["Explore"]\n'):
+            with self.subTest(tail=tail):
+                self.set_config(tail)
+                self.assertEqual(self.claude_task("implementer"), ("deny", "policy-error"))
+
+
 class StdinIsReadAsUtf8Bytes(unittest.TestCase):
     """The P2 Windows bug without Windows: a cp1252 text layer on stdin must not be used."""
 

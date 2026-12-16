@@ -72,9 +72,16 @@ class Policy:
     extra_secrets: list[str] = field(default_factory=list)
     extra_policy: list[str] = field(default_factory=list)
     allowed_subagents: list[str] = field(default_factory=lambda: ["architect", "implementer"])
+    # Per-harness opt-ins, added to allowed_subagents for that harness only ([subagents.<harness>]).
+    harness_subagents: dict[str, list[str]] = field(default_factory=dict)
     deny_rules: list[DenyRule] = field(default_factory=list)
     mcp_rules: list[McpRule] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+    def subagents_for(self, harness) -> list[str]:
+        """The subagent types allowed for one harness: the shared list plus its own opt-ins."""
+        extra = self.harness_subagents.get(harness, []) if isinstance(harness, str) else []
+        return list(dict.fromkeys([*self.allowed_subagents, *extra]))
 
     # ---- file names, as shown to people ----
     def label(self, name: str) -> str:
@@ -169,8 +176,9 @@ _CONFIG_KEYS = {
     "commits": {"mode", "forbid_attribution"},
     "enforcement": {"mode"},
     "paths": {"handoff_dir", "protected", "secrets", "policy"},
-    "subagents": {"allowed"},
+    "subagents": {"allowed", "claude", "codex", "antigravity"},
 }
+SUBAGENT_HARNESSES = ("claude", "codex", "antigravity")
 
 
 def _str_list(v, where, errors) -> list[str]:
@@ -235,6 +243,18 @@ def load_policy(policy_dir: str | Path) -> Policy:
                 pol.allowed_subagents = al
             else:
                 errors.append("config.toml subagents.allowed must be a list of strings")
+        for h in SUBAGENT_HARNESSES:
+            if h not in sub:
+                continue
+            t = sub[h]
+            if not isinstance(t, dict) or set(t) - {"allowed"}:
+                errors.append(f"config.toml [subagents.{h}] may only set allowed")
+                continue
+            al = t.get("allowed", [])
+            if isinstance(al, list) and all(isinstance(x, str) for x in al):
+                pol.harness_subagents[h] = al
+            else:
+                errors.append(f"config.toml subagents.{h}.allowed must be a list of strings")
     else:
         errors.append("config.toml is missing")
 
