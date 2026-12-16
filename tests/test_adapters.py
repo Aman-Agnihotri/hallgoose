@@ -38,7 +38,7 @@ def install_adapter(project: Project, h: str) -> Path:
     """Lays an adapter out as the phase 3 installer will: everything but capabilities.toml."""
     dest = Path(project.root) / INSTALL_DIR[h]
     for src in (ADAPTERS / h).rglob("*"):
-        if src.is_dir() or src.name == "capabilities.toml":
+        if src.is_dir() or src.name in ("capabilities.toml", "agents-section.md"):
             continue
         target = dest / src.relative_to(ADAPTERS / h)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -141,27 +141,27 @@ def payload_for(h: str, case, root: str):
 
 # ------------------------------------------------------------------ the gate
 
-@unittest.skipUnless(BASH, "bash is required to run the hook wrappers")
-class EveryCaseThroughEveryWrapper(unittest.TestCase):
-    def test_wrappers_agree_with_the_engine(self):
-        cases = selftest.load_cases(CASES)
-        p = Project(git_init=False)
-        self.addCleanup(p.close)
-        for h in HARNESSES:
-            install_adapter(p, h)
-        groups = defaultdict(list)
-        for c in cases:
-            groups[(c.mode, c.scope)].append(c)
-        fx_scopes = {"docs": "docs/**\nREADME.md\n"}
-        checked = defaultdict(int)
-        failures = []
+def wrapper_gate(p, harnesses=HARNESSES) -> tuple[list[str], dict]:
+    """Feeds every shared case through each installed wrapper with its harness's payload shape.
+    Returns (failures, cases checked per harness). Used by the phase 2 gate and the install matrix."""
+    cases = selftest.load_cases(CASES)
+    groups = defaultdict(list)
+    for c in cases:
+        groups[(c.mode, c.scope)].append(c)
+    fx_scopes = {"docs": "docs/**\nREADME.md\n"}
+    checked = defaultdict(int)
+    failures = []
+    head = Path(p.root, ".git", "HEAD")
+    old_head = head.read_text(encoding="utf-8") if head.is_file() else None
+    old_cfg = (p.hg / "config.toml").read_text(encoding="utf-8")
 
-        def one(h, c):
-            pl = payload_for(h, c, p.root)
-            if pl is None:
-                return h, c, None, None
-            return h, c, *call(p, h, "pre-tool", pl)
+    def one(h, c):
+        pl = payload_for(h, c, p.root)
+        if pl is None:
+            return h, c, None, None
+        return h, c, *call(p, h, "pre-tool", pl)
 
+    try:
         with ThreadPoolExecutor(max_workers=8) as pool:
             for (mode, scope), group in groups.items():
                 p.set_mode(mode)
@@ -172,7 +172,7 @@ class EveryCaseThroughEveryWrapper(unittest.TestCase):
                     body = fx_scopes.get(scope) or (p.hg / "scopes" / f"{scope}.txt").read_text(encoding="utf-8")
                     active.write_text(f"# hallgoose scope: {scope}\n{body}", encoding="utf-8")
                 p.write(".git/HEAD", f"ref: refs/heads/{'main' if scope == '-' else 'work/' + scope}\n")
-                for h, c, out, proc in pool.map(lambda hc: one(*hc), [(h, c) for c in group for h in HARNESSES]):
+                for h, c, out, proc in pool.map(lambda hc: one(*hc), [(h, c) for c in group for h in harnesses]):
                     if proc is None:
                         continue
                     checked[h] += 1
@@ -184,6 +184,24 @@ class EveryCaseThroughEveryWrapper(unittest.TestCase):
                     d, rule = decision(h, out)
                     if d != c.expect or (c.expect == "deny" and c.rule != "-" and rule != c.rule) or proc.returncode != 0:
                         failures.append(f"{h} {c.id} (line {c.line}): got {d}/{rule} exit {proc.returncode}, want {c.expect}/{c.rule}: {json.dumps(out)[:300]}")
+    finally:
+        (p.hg / "scope-active.txt").unlink(missing_ok=True)
+        (p.hg / "config.toml").write_text(old_cfg, encoding="utf-8")
+        if old_head is not None:
+            head.write_text(old_head, encoding="utf-8")
+        else:
+            head.unlink(missing_ok=True)
+    return failures, checked
+
+
+@unittest.skipUnless(BASH, "bash is required to run the hook wrappers")
+class EveryCaseThroughEveryWrapper(unittest.TestCase):
+    def test_wrappers_agree_with_the_engine(self):
+        p = Project(git_init=False)
+        self.addCleanup(p.close)
+        for h in HARNESSES:
+            install_adapter(p, h)
+        failures, checked = wrapper_gate(p)
         self.assertEqual(failures, [], "\n".join(failures[:40]))
         # Every claimed kind was exercised, and most cases are expressible in every harness.
         for h in HARNESSES:
@@ -641,7 +659,9 @@ class HookConfigs(unittest.TestCase):
                     self.assertIn("hallgoose-hook.sh\" codex", hk["command"])
                     self.assertIn("hallgoose-hook.ps1", hk["commandWindows"])
         conf = tomllib.loads((ADAPTERS / "codex" / "config.toml").read_text(encoding="utf-8"))
-        self.assertIs(conf["features"]["hooks"], True)
+        # Hooks are on by default in Codex; the adapter only sets the permission profile, so the
+        # installer can add its block to any config.toml without a duplicate [features] table.
+        self.assertEqual(conf, {"default_permissions": ":workspace"})
 
     def test_antigravity_shape_matches_rev_6_1(self):
         cfg = self.config("antigravity")

@@ -1,5 +1,6 @@
-# Kit CI: the phase 1 and 2 gates. Every shared policy case passes on Linux and Windows, explain agrees
-# with each, every adapter wrapper agrees with the engine, and the checks, stop step and CLI behave as documented.
+# Kit CI: the phase 1 to 3 gates. Every shared policy case passes on Linux and Windows, explain agrees
+# with each, every adapter wrapper agrees with the engine, the checks, stop step and CLI behave as
+# documented, and every combination of harnesses installs, works and uninstalls cleanly.
 name: ci
 on:
   pull_request:
@@ -28,3 +29,34 @@ jobs:
         run: python -I core/hallgoose/bin/hallgoose selftest --quiet
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+
+  # The phase 3 gate: 7 combinations of harnesses on 2 systems, 14 jobs. Each job installs its
+  # combination with the shipped installer, feeds every shared case through each installed
+  # wrapper, checks doctor and the git status invariants, and uninstalls.
+  matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        harnesses:
+          - claude
+          - codex
+          - antigravity
+          - claude+codex
+          - claude+antigravity
+          - codex+antigravity
+          - claude+codex+antigravity
+    name: install ${{ matrix.harnesses }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install, use and uninstall ${{ matrix.harnesses }}
+        env:
+          HALLGOOSE_MATRIX: ${{ matrix.harnesses }}
+        working-directory: tests
+        run: python -m unittest -v test_matrix.Selected
