@@ -1668,5 +1668,127 @@ class RoundSeven(unittest.TestCase, KitCopy):
         self.assertEqual((b / rel).read_bytes(), mine)
 
 
+class PrivateHookRecovery(unittest.TestCase):
+    rel = ".claude/settings.json"
+    mine = b'{ "model": "personal" }\r\n'
+
+    def install(self, *, adopt=False, private=True):
+        p = InstalledProject(install=False)
+        self.addCleanup(p.close)
+        root = Path(p.root)
+        f = root / self.rel
+        if private:
+            (root / ".gitignore").write_text(self.rel + "\n", encoding="utf-8")
+        if adopt:
+            f.parent.mkdir()
+            f.write_bytes(self.mine)
+        result = p.installer("install", "--harness", "claude", "--adopt")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        p.commit_all()
+        return p, root, f
+
+    def doctor(self, p):
+        report = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        return next(r for r in report["harnesses"]["claude"] if r["id"] == "installed")
+
+    def test_unrecorded_hooks_are_reported_and_preserved(self):
+        p, root, f = self.install()
+        before = f.read_bytes()
+        record = I._state_file(root, self.rel)
+        record.unlink()
+        row = self.doctor(p)
+        self.assertIn("no ownership record", row["detail"])
+        self.assertNotIn("not set up", row["detail"])
+        for cmd in (("remove", "claude", "--dry-run"), ("upgrade", "--from", str(KIT))):
+            r = p.bin(*cmd)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("no ownership record", r.stdout)
+            self.assertIn("WARNING", r.stdout)
+        self.assertEqual(json.loads(record.read_bytes())["owned"], {})
+        r = p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("wrapper", r.stdout)
+        self.assertEqual(f.read_bytes(), before)
+
+    def test_ignore_mismatch_explains_how_to_retry_removal(self):
+        for private in (True, False):
+            with self.subTest(private=private):
+                p, root, f = self.install(adopt=True, private=private)
+                if not private:
+                    git(root, "rm", "--cached", "--", self.rel)
+                ignore = root / ".gitignore"
+                ignore.write_text("" if private else self.rel + "\n", encoding="utf-8")
+                before = tree(root)
+                for cmd in (("remove", "claude"), ("uninstall", "--force")):
+                    r = p.bin(*cmd)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("git check-ignore -v -- " + self.rel, r.stdout)
+                    self.assertIn("info/exclude" if private else ".gitignore", r.stdout)
+                    self.assertEqual(tree(root), before)
+                if private:
+                    (root / ".git/info/exclude").write_text("/" + self.rel + "\n", encoding="utf-8")
+                else:
+                    ignore.write_text("", encoding="utf-8")
+                r = p.bin("uninstall")
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(f.read_bytes(), self.mine)
+
+    def test_deleted_settings_can_be_removed_and_added_again(self):
+        for adopt in (True, False):
+            with self.subTest(adopt=adopt):
+                p, root, f = self.install(adopt=adopt)
+                f.unlink()
+                saved = I._backup_file(root, self.rel)
+                record = I._state_file(root, self.rel)
+                row = self.doctor(p)
+                r = p.bin("upgrade", "--from", str(KIT))
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("is missing", r.stdout)
+                self.assertNotIn("changed by hand", r.stdout)
+                for text in (row["fix"], r.stdout):
+                    self.assertIn("remove claude", text)
+                    self.assertIn("add claude --from <kit>", text)
+                self.assertEqual(p.bin("remove", "claude", "--dry-run").returncode, 0)
+                self.assertEqual(saved.exists(), adopt)
+                self.assertTrue(record.exists())
+                r = p.bin("remove", "claude")
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertFalse(record.exists() or saved.exists() or f.exists())
+                if adopt:
+                    archive, = saved.parent.glob(saved.name + ".removed-*")
+                    self.assertIn(str(archive), r.stdout)
+                    self.assertEqual(archive.read_bytes(), self.mine)
+                r = p.bin("add", "claude", "--from", str(KIT))
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertNotIn("model", json.loads(f.read_bytes()))
+                self.assertEqual(p.bin("uninstall").returncode, 0)
+                self.assertFalse(f.exists())
+                if adopt:
+                    self.assertEqual(archive.read_bytes(), self.mine)
+
+    def test_failed_uninstall_restores_deleted_settings_backup(self):
+        p, root, f = self.install(adopt=True)
+        f.unlink()
+        saved = I._backup_file(root, self.rel)
+        record = I._state_file(root, self.rel)
+        before = record.read_bytes(), tree(root)
+        lock = root / ".git/config.lock"
+        lock.write_bytes(b"busy")
+        try:
+            r = p.bin("uninstall")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("rolled back", r.stdout)
+            self.assertEqual((record.read_bytes(), tree(root)), before)
+            self.assertEqual(saved.read_bytes(), self.mine)
+            self.assertFalse(list(saved.parent.glob(saved.name + ".removed-*")))
+        finally:
+            lock.unlink()
+        r = p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        archive, = saved.parent.glob(saved.name + ".removed-*")
+        self.assertEqual(archive.read_bytes(), self.mine)
+        self.assertFalse(record.exists() or saved.exists() or f.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

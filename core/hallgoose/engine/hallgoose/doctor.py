@@ -703,7 +703,11 @@ def harness_rows(root: str, h: str, manifest: dict | None, pol, state, problems:
     if fp is None:
         pkg_problems.append(f"no hallgoose hook entries in {canary.HOOK_FILES[h]['config']}")
     if pkg_problems:
-        rows.append(Row("installed", "Hooks installed", GAP, "; ".join(pkg_problems[:3]), "check the installed files and local hook settings"))
+        config = canary.HOOK_FILES[h]["config"]
+        fix = f"run 'upgrade --from <kit> --dry-run' to check the {h} adapter"
+        if any(p.startswith(f"{config} is missing.") for p in pkg_problems):
+            fix = I.missing_config_fix(h)
+        rows.append(Row("installed", "Hooks installed", GAP, "; ".join(pkg_problems[:3]), fix))
     else:
         rows.append(Row("installed", "Hooks installed", OK, f"{canary.HOOK_FILES[h]['config']} and the wrapper match the manifest"))
 

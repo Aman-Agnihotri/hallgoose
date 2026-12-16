@@ -32,9 +32,10 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 from . import __version__
-from . import gitutil
+from . import canary, gitutil
 
 HARNESSES = ("claude", "codex", "antigravity")
 PACKAGES = ("core", *HARNESSES)
@@ -488,6 +489,7 @@ class Plan:
     backups: dict = field(default_factory=dict)     # rel -> your original bytes, kept outside the repo
     executable: set = field(default_factory=set)    # written files that must be executable
     drop_backups: list = field(default_factory=list)  # backups no longer needed once the plan is applied
+    archives: dict[Path, Path] = field(default_factory=dict)  # originals of deleted private files to keep on removal
     private: dict = field(default_factory=dict)     # rel -> this worktree's ownership record of a git-ignored file
     drop_private: list = field(default_factory=list)  # such records no longer needed once the plan is applied
     kept: list = field(default_factory=list)        # customised policy files left in place
@@ -681,11 +683,16 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
     # git folder. The committed manifest records only that the file is private, and so stays
     # the same in every clone.
     private, state = _merged_state(plan.root, e.rel, rec)
+    if private and state is not None and cur is None:
+        plan.problems.append(f"{e.rel} is missing. {missing_config_fix(e.owner)}")
+        return
     if rec is None and cur is not None and not adopt:
         plan.problems.append(f"{e.rel} already exists and is not hallgoose's; pass --adopt to merge the hallgoose hooks into it")
         return
     try:
         base = _load_json(cur, e.rel) if cur is not None else {}
+        if private and state is None and canary.hook_entries(e.owner, base):
+            plan.notes.append("WARNING: " + _unrecorded_hooks(e.rel))
         if state is not None:
             # A pull can update the manifest without changing this worktree's private hooks.
             old = state["merged"]
@@ -783,10 +790,21 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: b
         if private:
             if state is None:
                 if cur is not None:
-                    plan.notes.append(f"{'keep':9} {rel}: private, and hallgoose never changed it in this worktree, so it stays as it is")
+                    if _has_private_hooks(pkg, cur):
+                        plan.notes.append("WARNING: " + _unrecorded_hooks(rel))
+                    else:
+                        plan.notes.append(f"{'keep':9} {rel}: private, and hallgoose never changed it in this worktree, so it stays as it is")
                 del files[rel]
                 return
             plan.drop_private.append(rel)
+            if cur is None:
+                # Respect the deletion. Retain the user's original outside the active backup
+                # slot so re-adding the adapter cannot mistake it for a lost ownership record.
+                saved = _backup_file(plan.root, rel)
+                if saved is not None and saved.is_file():
+                    archive = saved.with_name(f"{saved.name}.removed-{uuid4().hex}")
+                    plan.archives[saved] = archive
+                    plan.notes.append(f"{'archive':9} saved original of missing {rel} -> {archive}")
         if cur is not None:
             try:
                 base = _load_json(cur, rel)
@@ -797,6 +815,9 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: b
                 plan.problems.append(f"{rel}: the hallgoose entries were changed by hand; pass --force to remove what is left of them")
                 return
             rest = json_unmerge(base, state.get("owned", state["merged"]), state.get("added"))
+            if private and canary.hook_entries(pkg, rest):
+                plan.notes.append(f"WARNING: {rel} still contains hooks Hallgoose does not own. "
+                                  "Review them before running the harness because the wrapper will be removed.")
             restored = None
             original = read_backup(plan.root, rel)
             saved = _backup_file(plan.root, rel)
@@ -852,17 +873,39 @@ def _state_file(root: Path, rel: str) -> Path | None:
     return d.parent / "private" / (rel.replace("/", "%2F") + ".json") if d else None
 
 
+def missing_config_fix(harness: str) -> str:
+    return (f"Restore a copy with the installed hooks or run 'remove {harness}' then "
+            f"'add {harness} --from <kit>' to recreate just the hooks.")
+
+
+def _has_private_hooks(harness: str, data: bytes) -> bool:
+    """Recognise even partial or older hooks without claiming ownership of them."""
+    try:
+        return bool(canary.hook_entries(harness, json.loads(data)))
+    except ValueError:
+        return False
+
+
+def _unrecorded_hooks(rel: str) -> str:
+    return (f"{rel} already contains Hallgoose hooks but this worktree has no ownership record. "
+            "Hallgoose will keep those entries even when the wrapper is removed. "
+            "Restore the record or review the entries manually.")
+
+
 def _merged_state(root: Path, rel: str, rec: dict | None) -> tuple[bool, dict | None]:
     """Return privacy and the last installed hooks. Only a first setup has no local state."""
     if symlinked(root, [rel]):
         raise InstallError(f"{rel} is a symbolic link (or inside one). Replace the link before changing this file")
-    ignored = rel in ignore_rules(root, [rel])
+    rules = ignore_rules(root, [rel])
+    ignored = rel in rules
     if rec is not None and ignored != bool(rec.get("private")):
         if not ignored:
-            raise InstallError(f"{rel} is private in the manifest but not ignored here. Restore its Git ignore rule "
-                               "and ensure the file is untracked before continuing")
-        raise InstallError(f"{rel} is shared in the manifest but ignored here. Restore the tracked file and "
-                           "check your Git ignore rules before continuing")
+            raise InstallError(f"{rel} is private in the manifest but not ignored here. Check 'git ls-files -- {rel}' "
+                               f"and ensure the file is untracked. Restore '/{rel}' in .gitignore or the file "
+                               f"listed by 'git rev-parse --git-path info/exclude'. Verify with 'git check-ignore -v -- {rel}' and retry.")
+        raise InstallError(f"{rel} is shared in the manifest but ignored here ({rules[rel]}). Run 'git check-ignore -v -- {rel}' "
+                           f"to confirm the rule. Remove the rule or add '!/{rel}' after it in .gitignore, "
+                           "then retry. Keep personal settings out of Git.")
     if not ignored:
         return False, rec
     return True, _private_record(root, rel)
@@ -953,7 +996,7 @@ def _apply(plan: Plan) -> list:
     links = _link_problems(plan, None)
     if links:
         raise InstallError("; ".join(links))
-    done: list[tuple[Path, bytes | None, int | None]] = []
+    done: list[tuple[Path, bytes | Path | None, int | None]] = []
     try:
         for rel, data in plan.writes.items():
             f = plan.root / rel
@@ -979,6 +1022,9 @@ def _apply(plan: Plan) -> list:
             old = f.read_bytes() if f.is_file() else None
             _replace(f, dump_json(state), 0o600)
             done.append((f, old, 0o600))
+        for saved, archive in plan.archives.items():
+            saved.rename(archive)
+            done.append((saved, archive, None))
     except OSError as e:
         failed = _rollback(done, plan.root)
         raise _rolled_back(plan, f"writing {e.filename or 'a file'} failed ({e.strerror or e})", failed) from e
@@ -1019,7 +1065,9 @@ def _rollback(done: list, root: Path) -> list[str]:
     failed = []
     for f, old, mode in reversed(done):
         try:
-            if old is None:
+            if isinstance(old, Path):
+                old.rename(f)
+            elif old is None:
                 if f.is_file() or f.is_symlink():
                     f.unlink()
                 _prune(f.parent, root)
@@ -1028,6 +1076,9 @@ def _rollback(done: list, root: Path) -> list[str]:
         except OSError as e:
             rel = f.relative_to(root).as_posix() if f.is_relative_to(root) else str(f)
             msg = f"{rel} could not be put back ({e.strerror or e})"
+            if isinstance(old, Path):
+                failed.append(f"{msg}. Restore the original from {old}")
+                continue
             if old is None:
                 failed.append(f"{msg}; hallgoose created it, so delete it by hand")
                 continue
@@ -1881,7 +1932,18 @@ def integrity(root: Path, manifest: dict) -> list[str]:
                 problems.append(str(e))
                 continue
             if state is None:
-                problems.append(f"{rel} is private and not set up in this worktree yet; run 'upgrade --from <kit>'")
+                try:
+                    data = f.read_bytes() if f.is_file() else None
+                except OSError as e:
+                    problems.append(f"{rel} could not be read ({e})")
+                    continue
+                if data is not None and _has_private_hooks(rec["owner"], data):
+                    problems.append(_unrecorded_hooks(rel))
+                else:
+                    problems.append(f"{rel} is private and not set up in this worktree yet; run 'upgrade --from <kit>'")
+                continue
+            if rec.get("private") and not f.is_file():
+                problems.append(f"{rel} is missing. {missing_config_fix(rec['owner'])}")
                 continue
         if not f.is_file():
             problems.append(f"{rel} is missing")
