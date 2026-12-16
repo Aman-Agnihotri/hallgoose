@@ -481,6 +481,16 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 - *User text is kept byte for byte.* Marked blocks record the exact padding added around them, and removing a block takes out exactly that, so trailing blank lines and a missing final newline survive. Files are decoded as strict UTF-8 (a BOM is kept); anything else is refused before any write. A merged JSON file the project already had is restored exactly on removal when its own entries are unchanged.
 - *git output is decoded as UTF-8 everywhere* (the shared `gitutil` helpers), never with the locale, so a folder such as `café` works on Windows.
 
+**Decisions from the second review (Aman, 2026-12-16, at 6f98801)**
+
+- Restore copies of a project's own files never go into the repo: a JSON file's original bytes are kept in the worktree's git folder (`.git/hallgoose/originals/`), and the manifest records only which keys hallgoose added. Removal deletes only those keys, so a container the project had stays even where no copy exists.
+- Fixing a script's mode in the index uses `update-index --cacheinfo` with the index's own blob, so it never stages content.
+- Which scripts are executable is a fixed list, the same on every OS, and a test keeps it equal to the kit's own `100755` files.
+- When it cannot be established whether another worktree still has hallgoose (the worktree list fails, a worktree is out of reach), uninstall stops instead of assuming none.
+- CODEOWNERS coverage is checked for every scope file on the branch (an ownerless exception for one is a gap) and for every place a CODEOWNERS file could go. The template now owns `docs/CODEOWNERS` too.
+- A customised policy file the kit stops shipping keeps its record and its pending change ("removed from the kit") until acknowledged; acknowledging makes it a plain project file.
+- Rollback restores permission bits, and intent-to-add entries are found with the repository's own empty-blob id, so SHA-256 repositories work.
+
 **Doctor, as built (phase 3)**
 
 - Doctor only reads. The one thing it runs is each installed hook's own pre-tool command line on a canary write, which proves bash, Python and the engine work together for that harness. That run leaves no receipt.
