@@ -182,10 +182,16 @@ def analyze(command: str, ctx) -> V.Verdict:
             if m:
                 return m
 
-    if ctx.state.scope and _first(GIT_COMMIT, lines):
-        v = ctx.check_commit_branch()
-        if v is not None:
-            found.append(v)
+    # Branch restrictions are mandatory in every mode: an agent commits only on the
+    # work/<scope> branch of the active scope, and never in a locked worktree.
+    if _first(GIT_COMMIT, lines):
+        if ctx.state.scope:
+            v = ctx.check_commit_branch()
+            if v is not None:
+                return v
+        elif ctx.state.locked:
+            return V.deny("commit-locked", "this worktree is locked (no active scope), so agents cannot commit here, in any mode. "
+                          "Commits belong on the implementer's work/<scope> branch.", V.BRANCH, ".hallgoose/scope-active.txt (missing)")
 
     return found[0] if found else V.allow()
 

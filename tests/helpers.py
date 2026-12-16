@@ -17,7 +17,29 @@ ENGINE = CORE / "hallgoose" / "engine"
 if str(ENGINE) not in sys.path:
     sys.path.insert(0, str(ENGINE))
 
-BASH = shutil.which("bash")
+def find_bash() -> str | None:
+    """bash for the tests: Git Bash on Windows, never WSL's System32 bash.exe."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    candidates = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        top = Path(git_exe).resolve().parent.parent       # <Git>/cmd/git.exe or <Git>/mingw64/bin/git.exe
+        for base in (top, top.parent):
+            candidates += [base / "bin" / "bash.exe", base / "usr" / "bin" / "bash.exe"]
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        root = os.environ.get(env)
+        if root:
+            for sub in (("Git",), ("Programs", "Git")):
+                candidates += [Path(root, *sub, "bin", "bash.exe"), Path(root, *sub, "usr", "bin", "bash.exe")]
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32").resolve()
+    for c in candidates:
+        if c.is_file() and system32 not in c.resolve().parents:
+            return str(c)
+    return None
+
+
+BASH = find_bash()
 
 
 def rmtree(path):

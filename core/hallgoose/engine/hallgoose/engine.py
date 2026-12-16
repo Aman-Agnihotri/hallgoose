@@ -17,7 +17,7 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, globs, repo
+from . import audit, globs, mcp_actions, repo
 from . import verdict as V
 from .paths import Resolver
 from .policy import TOOLING_SCOPE, Policy, WorktreeState, load_policy, load_state
@@ -86,7 +86,7 @@ class Context:
             return None
         where = "a detached HEAD" if have == "" else (f"branch '{have}'" if have else "an unknown branch")
         return V.deny("commit-wrong-branch", f"agents commit only on {want} for scope '{self.state.scope}', and this worktree is on {where}. "
-                      f"Ask a person to run 'hallgoose set-scope {self.state.scope} --branch'.", V.SCOPE, ".hallgoose/scope-active.txt")
+                      f"Ask a person to run 'hallgoose set-scope {self.state.scope} --branch'. This holds in every mode.", V.BRANCH, ".hallgoose/scope-active.txt")
 
 
 def _check_write(ctx: Context) -> V.Verdict:
@@ -111,8 +111,13 @@ def _check_mcp(ctx: Context) -> V.Verdict:
             return V.deny("attribution", f"MCP tool '{tool}' arguments contain attribution text (Co-Authored-By, Generated with ...). Commit messages and pull request text must be plain.",
                           V.HUMAN_ONLY, ".hallgoose/config.toml")
     subject = ctx.state.subject
-    # Human-only rules are checked before every other rule, wherever they sit in the file,
-    # so no allow line (a project's own, at the top) can let an agent merge or release.
+    # Human-only actions are checked before every policy rule: first the engine's built-in
+    # classes (merge, push, deploy, ... in any integration's naming), then the human-only
+    # lines of mcp-policy.txt, wherever they sit. No allow line can unlock them.
+    action = mcp_actions.human_only(tool)
+    if action:
+        return V.deny("mcp-human-only", f"MCP tool '{tool}' is a human-only action ({action}); no agent may call it, in any mode. "
+                      "People merge, push, deploy and release.", V.HUMAN_ONLY, "hallgoose built-in human-only MCP actions")
     for rule in pol.mcp_rules:
         if rule.verdict == "human-only" and rule.subject.fullmatch(subject) and rule.tool.fullmatch(tool):
             return V.deny("mcp-human-only", f"MCP tool '{tool}' is a human-only action (.hallgoose/mcp-policy.txt line {rule.line}); no agent may call it, in any mode.",

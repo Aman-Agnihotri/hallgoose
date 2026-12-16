@@ -104,7 +104,7 @@ The core is what every install gets, whatever harnesses it has. Every adapter re
 **Scopes**
 
 - A scope is a named list of globs in `.hallgoose/scopes/<scope>.txt`, committed on main. New scope files land on main first, because CI reads scopes from main.
-- `hallgoose set-scope <scope>` copies the list into `.hallgoose/scope-active.txt` (untracked, per worktree), runs the path self-test and, with `--branch`, first switches to (or creates) `work/<scope>`. Activation is transactional: if the switch or the self-test fails, the worktree keeps its previous state. Agents commit only on the `work/<scope>` branch that matches the active scope; the guard and pre-commit deny a commit anywhere else.
+- `hallgoose set-scope <scope>` copies the list into `.hallgoose/scope-active.txt` (untracked, per worktree), runs the path self-test and, with `--branch`, first switches to (or creates) `work/<scope>`. The scope, the mode and the protected paths are read from the destination branch after the switch. Activation is transactional: if any step fails, the worktree goes back to its previous branch and scope. Agents commit only on the `work/<scope>` branch that matches the active scope; the guard and pre-commit deny a commit anywhere else, in every mode.
 - No active scope file means every write is denied. That is the lock used for read-only roles.
 - Adapters that need another format compile from the globs at `set-scope` time. Codex turns them into the closest folders its permission profile can express; the guard and pre-commit then enforce the exact globs. That approximation is allowed only in standard mode, and doctor shows the difference. In strict mode, a scope the sandbox cannot represent exactly (for example apps/api/src/payments/\*.ts, when only the whole folder could be granted) is rejected at set-scope time, never widened.
 - Protected paths come in four categories with different access, in the table below.
@@ -132,7 +132,7 @@ The core is what every install gets, whatever harnesses it has. Every adapter re
 **MCP policy**
 
 - `.hallgoose/mcp-policy.txt` allowlists MCP servers and tools per role. Unknown tools are denied.
-- `human-only` rules (merge, release, delete repository) are checked before every allow or deny rule and hold in every mode, audit included.
+- Human-only MCP actions (merge, push or remote file writes on a git host, deploy, release, repository deletion or transfer, branch protection) are built into the engine and recognised by the words of the tool name in any order, so each integration's naming is covered. They and the file's own `human-only` lines are checked before every allow or deny rule and hold in every mode, audit included.
 
 **Config**
 
@@ -194,6 +194,7 @@ Parsing a command is early warning, not the boundary. `npm test` looks harmless,
 | Hooks: scope and MCP | log the verdict, allow the call |
 | Hooks: guard files and policy | still deny, so audit can never weaken its own protections |
 | Hooks: human-only actions and secrets | still deny; audit never allows a push, a deploy or touching secrets |
+| Hooks and pre-commit: commit branch | still deny; agents commit only on the matching `work/<scope>` branch |
 | Pre-commit scope check | warns; the commit goes through |
 | Secret scan (pre-commit and CI) | still blocks |
 | CI scope check | reports as a neutral check that doesn't fail the build |
