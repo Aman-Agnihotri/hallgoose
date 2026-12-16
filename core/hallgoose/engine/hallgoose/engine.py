@@ -20,7 +20,7 @@ from pathlib import Path
 from . import audit, globs, mcp_actions, repo
 from . import verdict as V
 from .paths import Resolver
-from .policy import CANARY, TOOLING_SCOPE, Policy, WorktreeState, load_policy, load_state
+from .policy import TOOLING_SCOPE, is_canary, Policy, WorktreeState, load_policy, load_state
 from .shell import analyze as shell_analyze
 
 KINDS = ("shell", "write", "mcp", "subagent", "stop")
@@ -57,7 +57,7 @@ class Context:
         if cat == "never":
             if rel == ".git" or rel.startswith(".git/"):
                 return V.deny("git-internals", f"'{rel}' is inside .git; no agent may change it.", V.GUARD, src, [rel])
-            if rel == CANARY:
+            if is_canary(rel):
                 return V.deny("canary", f"'{rel}' is hallgoose's canary: this deny shows the hook runs for this harness. "
                               "Tell the person the canary was denied.", V.GUARD, src, [rel])
             return V.deny("hallgoose-state", f"'{rel}' is this worktree's hallgoose state; only people change it (hallgoose set-scope).",

@@ -3,4 +3,5 @@ scope-active.txt
 role-active.txt
 roles.local.toml
 .canary
+.canary.*
 __pycache__/

@@ -402,7 +402,7 @@ def handle(harness: str, event: str, raw: str | bytes, env: dict | None = None) 
 
         req = TRANSLATORS[harness](payload, env)
         v = decide(req)
-        canary.record(harness, req, v.denied)
+        canary.record(harness, req, v)
         return render(harness, event, v)
     except HarnessError as e:
         v = V.deny("hook-payload", f"{V.HONK} {e}; blocking (fail closed). Stop and report this; do not retry it another way.", V.INTERNAL)

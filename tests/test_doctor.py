@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,8 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from helpers import BASH, KIT, InstalledProject, git, rmtree, run
-from hallgoose import canary
+from helpers import BASH, KIT, InstalledProject, bash_first_env, git, rmtree, run
 from hallgoose import doctor as D
 
 
@@ -31,7 +29,7 @@ class DoctorTest(unittest.TestCase):
         self.env = {"CLAUDE_CONFIG_DIR": str(self.homes / "claude"), "CODEX_HOME": str(self.homes / "codex"),
                     "HALLGOOSE_CLAUDE_MANAGED_DIR": str(self.homes / "managed"), "HOME": str(self.homes / "user"),
                     "USERPROFILE": str(self.homes / "user"), "GH_TOKEN": "", "GITHUB_TOKEN": "",
-                    "HALLGOOSE_GITHUB_API": "http://127.0.0.1:9"}
+                    "HALLGOOSE_GITHUB_API": "http://127.0.0.1:9", **bash_first_env()}
 
     # ---- helpers
 
@@ -210,6 +208,57 @@ class ClaudeChecks(DoctorTest):
         self.assertEqual(p.returncode, 0)
         self.assertIn(".hallgoose/.canary", p.stdout)
         self.assertIn("write: not run", p.stdout)
+        p = self.p.bin("doctor", "--cockpit", "t3code", env=self.env)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("echo honk > .hallgoose/.canary.t3code ", p.stdout)
+        self.assertEqual(self.p.bin("doctor", "--cockpit", "T3 Code", env=self.env).returncode, 2)
+
+    def canary_calls(self, root, target, kinds=("write", "shell")):
+        from test_adapters import run_shipped, shipped_hook
+        env = {"HALLGOOSE_HOME": self.p.home, "CLAUDE_PROJECT_DIR": root, "HALLGOOSE_NO_RECEIPT": ""}
+        texts = []
+        for kind in kinds:
+            tool, tin = (("Write", {"file_path": f"{root.replace(chr(92), '/')}/{target}", "content": "honk"}) if kind == "write"
+                         else ("Bash", {"command": f"echo honk > {target}"}))
+            pl = {"session_id": "s", "cwd": root, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tin}
+            rc, out, text = run_shipped([BASH, "-c", shipped_hook("claude", "pre-tool")], root, env, json.dumps(pl).encode())
+            self.assertEqual(rc, 0, text)
+            texts.append(text)
+        return texts
+
+    @unittest.skipUnless(BASH, "the hook commands need bash")
+    def test_a_deny_for_another_reason_is_no_receipt(self):
+        cfg = self.p.hg / "config.toml"
+        good = cfg.read_bytes()
+        cfg.write_bytes(good + b"\n[broken\n")               # every call is denied now, the canary too
+        for text in self.canary_calls(self.p.root, ".hallgoose/.canary"):
+            self.assertNotIn("[canary]", text)
+        cfg.write_bytes(good)
+        report, _ = self.doctor("--no-hook-run")
+        self.assertEqual(self.row(report, "claude", "canary")["status"], D.UNVERIFIED)
+        self.assertNotEqual(self.row(report, "claude", "shell")["status"], D.OK)
+
+    @unittest.skipUnless(BASH, "the hook commands need bash")
+    def test_receipts_belong_to_their_worktree_and_cockpit(self):
+        self.p.commit_all()
+        wt = os.path.join(self.p.tmp, "second")
+        git(self.p.root, "worktree", "add", "-q", "-b", "other", wt)
+        for text in self.canary_calls(self.p.root, ".hallgoose/.canary.t3code"):
+            self.assertIn("[canary]", text)
+        self.canary_calls(self.p.root, ".hallgoose/.canary.terminal", kinds=("write",))
+        report, _ = self.doctor("--no-hook-run")
+        row = self.row(report, "claude", "canary")
+        self.assertEqual(row["status"], D.OK)
+        self.assertIn("t3code (", row["detail"])
+        self.assertIn("partly: terminal (write only)", row["detail"])
+        # The other worktree has its own hooks and trust: nothing is verified there.
+        e = dict(self.env)
+        p = run([sys.executable, "-I", str(Path(wt) / ".hallgoose" / "bin" / "hallgoose"), "doctor", "--json", "--no-hook-run"],
+                wt, env=dict(e, HALLGOOSE_HOME=self.p.home))
+        other = json.loads(p.stdout)
+        row = next(r for r in other["harnesses"]["claude"] if r["id"] == "canary")
+        self.assertEqual(row["status"], D.UNVERIFIED)
+        self.assertIn("not run in this worktree", row["detail"])
 
 
 class CodexChecks(DoctorTest):
@@ -277,11 +326,11 @@ class GeneralChecks(DoctorTest):
         self.assertIn("core.hooksPath", r["fix"])
 
     def test_edited_file_and_branch(self):
-        f = self.p.hg / "deny-commands.txt"
-        f.write_text(f.read_text(encoding="utf-8") + "\n# mine\n", encoding="utf-8")
+        f = Path(self.p.root) / "scripts" / "checks" / "run.sh"
+        f.write_bytes(f.read_bytes() + b"\n# mine\n")
         (self.p.hg / "scope-active.txt").write_text("# hallgoose scope: docs\ndocs/**\n", encoding="utf-8")
         report, _ = self.doctor("--no-hook-run")
-        self.assertIn(".hallgoose/deny-commands.txt was edited", self.row(report, "general", "install")["detail"])
+        self.assertIn("scripts/checks/run.sh was edited", self.row(report, "general", "install")["detail"])
         self.assertEqual(self.row(report, "general", "branch")["status"], D.GAP)
 
     def test_roles_local_may_only_set_models(self):
@@ -296,6 +345,11 @@ class GeneralChecks(DoctorTest):
         p = run([sys.executable, "-I", str(self.p.hg / "bin" / "hallgoose"), "doctor", "--root", d], d)
         self.assertEqual(p.returncode, 1)
         self.assertIn("not installed", p.stdout)
+
+
+def contents(text: str):
+    import base64
+    return (200, {"encoding": "base64", "content": base64.b64encode(text.encode("utf-8")).decode()})
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -338,14 +392,61 @@ class RemoteChecks(DoctorTest):
         FakeGitHub.routes["/repos/acme/app/rules/branches/main"] = (200, [
             {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "guardrails"}]}},
             {"type": "pull_request", "parameters": {"require_code_owner_review": True}}])
-        shutil.copy(KIT / "core" / "templates" / "CODEOWNERS", Path(self.p.root) / "CODEOWNERS")
+        template = (KIT / "core" / "templates" / "CODEOWNERS").read_text(encoding="utf-8")
+        FakeGitHub.routes["/repos/acme/app/contents/.github%2FCODEOWNERS?ref=main"] = contents(template)
+        FakeGitHub.routes["/repos/acme/app/contents/.github/CODEOWNERS?ref=main"] = contents(template)
         report, _ = self.doctor("--remote", "--no-hook-run")
         self.assertEqual(self.row(report, "remote", "required-check")["status"], D.OK)
         self.assertEqual(self.row(report, "remote", "code-owner")["status"], D.OK)
         self.assertIn("@your-handle", self.row(report, "remote", "codeowners")["detail"])
-        co = Path(self.p.root) / "CODEOWNERS"
-        co.write_text(co.read_text(encoding="utf-8").replace("@your-handle", "@aman"), encoding="utf-8")
+        self.serve_codeowners(template.replace("@your-handle", "@aman"))
         self.assertEqual(self.row(self.doctor("--remote", "--no-hook-run")[0], "remote", "codeowners")["status"], D.OK)
+
+    def serve_codeowners(self, text, place=".github/CODEOWNERS", errors=()):
+        for k in [k for k in FakeGitHub.routes if "/contents/" in k or "/codeowners/" in k]:
+            del FakeGitHub.routes[k]
+        FakeGitHub.routes[f"/repos/acme/app/contents/{place}?ref=main"] = contents(text)
+        FakeGitHub.routes["/repos/acme/app/codeowners/errors?ref=main"] = (200, {"errors": list(errors)})
+
+    def codeowners(self):
+        return self.row(self.doctor("--remote", "--no-hook-run")[0], "remote", "codeowners")
+
+    def test_codeowners_is_judged_as_github_applies_it(self):
+        owned = (KIT / "core" / "templates" / "CODEOWNERS").read_text(encoding="utf-8").replace("@your-handle", "@aman")
+        # A later ownerless rule takes .hallgoose/ away again (the last match wins).
+        self.serve_codeowners(owned + "/.hallgoose/\n")
+        r = self.codeowners()
+        self.assertEqual((r["status"], r["attention"]), (D.GAP, True))
+        self.assertIn("has no owners", r["detail"])
+        # An ownerless .hallgoose/ rule on its own, as in the review.
+        self.serve_codeowners("/.hallgoose/\n")
+        self.assertEqual(self.codeowners()["status"], D.GAP)
+        # Partial coverage is not coverage.
+        self.serve_codeowners("/.hallgoose/config.toml @aman\n")
+        r = self.codeowners()
+        self.assertEqual(r["status"], D.GAP)
+        self.assertIn(".hallgoose/roles.toml (no rule)", r["detail"])
+        # .github/CODEOWNERS wins over the root file, which GitHub never reads when both exist.
+        self.serve_codeowners("* @aman\n")
+        FakeGitHub.routes["/repos/acme/app/contents/CODEOWNERS?ref=main"] = contents("/.hallgoose/\n")
+        self.assertEqual(self.codeowners()["status"], D.OK)
+        # A root CODEOWNERS is used only when .github/ has none; the local copy does not count.
+        self.serve_codeowners("* @aman\n", place="CODEOWNERS")
+        (Path(self.p.root) / ".github").mkdir(exist_ok=True)
+        (Path(self.p.root) / ".github" / "CODEOWNERS").write_text("/.hallgoose/\n", encoding="utf-8")
+        r = self.codeowners()
+        self.assertEqual(r["status"], D.OK)
+        self.assertIn("CODEOWNERS gives every policy path a real owner (on main)", r["detail"])
+        # Owners GitHub reports as invalid do not count, and unsupported syntax is unverified.
+        self.serve_codeowners("* @ghost\n", errors=[{"line": 1, "kind": "Unknown owner", "message": "Unknown owner on line 1"}])
+        self.assertEqual(self.codeowners()["status"], D.GAP)
+        self.serve_codeowners("* @aman\n!/docs/\n")
+        self.assertEqual(self.codeowners()["status"], D.UNVERIFIED)
+        # When GitHub's owner check cannot be read, coverage is only unverified.
+        self.serve_codeowners("* @aman\n")
+        del FakeGitHub.routes["/repos/acme/app/codeowners/errors?ref=main"]
+        FakeGitHub.routes["/repos/acme/app/codeowners/errors?ref=main"] = (403, {"message": "nope"})
+        self.assertEqual(self.codeowners()["status"], D.UNVERIFIED)
 
     def test_classic_protection(self):
         FakeGitHub.routes["/repos/acme/app/rules/branches/main"] = (200, [])

@@ -24,7 +24,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import __version__, canary, repo
+from . import __version__, canary, gitutil, repo
 from . import install as I
 from .policy import CANARY, load_policy, load_roles, load_state
 
@@ -99,21 +99,13 @@ def _toml(f: Path):
 
 
 def _git(root: str, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    try:
-        p = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, env=env, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return p.stdout.strip() if p.returncode == 0 else ""
+    """git's output (UTF-8, whatever the locale), '' when the command fails."""
+    rc, out, _ = gitutil.run(root, *args, timeout=30)
+    return out.strip() if rc == 0 else ""
 
 
 def _ignored(root: str, rel: str) -> bool:
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    try:
-        p = subprocess.run(["git", "-C", root, "check-ignore", "--no-index", "-q", rel], capture_output=True, env=env, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return p.returncode == 0
+    return gitutil.run(root, "check-ignore", "--no-index", "-q", rel, timeout=30)[0] == 0
 
 
 def _within(root: str, folder: str) -> bool:
@@ -153,8 +145,8 @@ def _version(cmds: list[str]) -> tuple[str, str]:
         if not exe:
             continue
         try:
-            p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
-            text = (p.stdout or p.stderr).strip().splitlines()
+            p = subprocess.run([exe, "--version"], capture_output=True, timeout=20)
+            text = (p.stdout or p.stderr).decode("utf-8", "replace").strip().splitlines()
             return exe, (text[0] if text else "")
         except (OSError, subprocess.TimeoutExpired):
             return exe, ""
@@ -229,6 +221,7 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str]) 
         if mv != __version__:
             rows.append(Row("version", "Engine version", GAP, f"the manifest says {mv}, the engine is {__version__}",
                             "run 'upgrade' from the kit"))
+        rows.append(policy_files_row(root, manifest))
     rows.append(Row("python", "Python", OK, f"{sys.version.split()[0]} ({sys.executable})"))
 
     _, _, role_errors = load_roles(Path(root) / ".hallgoose", root)
@@ -268,12 +261,7 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str]) 
             rows.append(Row("branch", "Branch", GAP, f"on '{branch or 'detached HEAD'}', so agent commits are denied",
                             f"run 'hallgoose set-scope {state.scope} --branch' to switch to {want}"))
 
-    hp = _git(root, "config", "--get", "core.hooksPath")
-    if hp == I.HOOKS_PATH and (Path(root) / I.HOOKS_PATH / "pre-commit").is_file():
-        rows.append(Row("pre-commit", "Pre-commit", OK, f"core.hooksPath = {hp}"))
-    else:
-        rows.append(Row("pre-commit", "Pre-commit", GAP, f"core.hooksPath is '{hp or 'unset'}', so the scope and secret checks do not run on commit",
-                        f"run 'git config core.hooksPath {I.HOOKS_PATH}' in this clone"))
+    rows.append(pre_commit_row(root, manifest))
 
     if harnesses:
         st, detail = find_bash()
@@ -284,6 +272,53 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str]) 
     else:
         rows.append(Row("ci", "CI protection", GAP, "no .github/workflows/guardrails.yml", "reinstall the core package"))
     return rows
+
+
+def policy_files_row(root: str, manifest: dict) -> Row:
+    """Customised policy is the project's choice, not damage; a kit change it has not
+    acknowledged yet is something to look at."""
+    states = I.policy_state(Path(root), manifest)
+    custom = [s["rel"].removeprefix(".hallgoose/") for s in states if s["state"] == "customised"]
+    gone = [s["rel"].removeprefix(".hallgoose/") for s in states if s["state"] == "deleted"]
+    pending = [s["rel"].removeprefix(".hallgoose/") for s in states if s["pending"]]
+    parts = []
+    if custom:
+        parts.append(f"customised by this project: {', '.join(custom)}")
+    if gone:
+        parts.append(f"deleted by this project: {', '.join(gone)}")
+    if pending:
+        return Row("policy-files", "Policy vs kit defaults", GAP,
+                   "; ".join(parts + [f"kit changes not applied yet: {', '.join(pending)}"]),
+                   "read 'hallgoose policy diff', apply what you want, then 'hallgoose policy acknowledge <file>'")
+    return Row("policy-files", "Policy vs kit defaults", OK,
+               "; ".join(parts) + "; no pending kit changes" if parts else "every policy file is the kit's default")
+
+
+HOOK_FILES = ("pre-commit", "commit-msg")
+
+
+def pre_commit_row(root: str, manifest: dict | None) -> Row:
+    """core.hooksPath as git sees it, and the executable bit both here and in what is committed."""
+    hp = _git(root, "config", "--get", "core.hooksPath")
+    if hp != I.HOOKS_PATH or not (Path(root) / I.HOOKS_PATH / "pre-commit").is_file():
+        return Row("pre-commit", "Pre-commit", GAP, f"core.hooksPath is '{hp or 'unset'}', so the scope and secret checks do not run on commit",
+                   f"run 'git config core.hooksPath {I.HOOKS_PATH}' in this clone")
+    hooks = [f"{I.HOOKS_PATH}/{n}" for n in HOOK_FILES if (Path(root) / I.HOOKS_PATH / n).is_file()]
+    if os.name != "nt":
+        dead = [h for h in hooks if not os.access(Path(root) / h, os.X_OK)]
+        if dead:
+            return Row("pre-commit", "Pre-commit", GAP, f"{', '.join(dead)} is not executable, so git skips it",
+                       f"run 'chmod +x {' '.join(dead)}'")
+    scripts = I.executables(manifest) if manifest else hooks
+    modes = I.index_modes(Path(root), scripts)
+    wrong = sorted(r for r, m in modes.items() if m != "100755")
+    if wrong:
+        return Row("pre-commit", "Pre-commit", GAP,
+                   f"git records {', '.join(wrong[:3])}{' and more' if len(wrong) > 3 else ''} without the executable bit (mode 100644), "
+                   "so a Linux or macOS clone skips the hooks",
+                   f"run 'git update-index --chmod=+x -- {' '.join(wrong)}' and commit")
+    tracked = "" if modes else "; not committed yet"
+    return Row("pre-commit", "Pre-commit", OK, f"core.hooksPath = {hp}, hooks executable{tracked}")
 
 
 # ---------------------------------------------------------------- per-harness checks
@@ -362,18 +397,31 @@ def self_test(root: str, h: str) -> tuple[str, str, str]:
 
 
 def _canary_row(root: str, h: str, kinds_claimed: list[str]) -> tuple[Row, dict]:
+    """Receipts for this worktree, per cockpit: (row, {kind: newest fresh receipt})."""
     fp = canary.fingerprint(root, h)
     got = canary.receipts(root, h)
-    fresh = {k: v for k, v in got.items() if isinstance(v, dict) and v.get("fingerprint") == fp and fp}
-    stale = [k for k, v in got.items() if k not in fresh]
-    missing = [k for k in kinds_claimed if k not in fresh]
-    if not missing:
-        when = max(v.get("time", "") for v in fresh.values()) if fresh else ""
-        return Row("canary", "Live canary", OK, f"a canary call through this hook was denied ({', '.join(sorted(fresh))}, last {when})"), fresh
-    if stale:
-        return Row("canary", "Live canary", UNVERIFIED, f"the hook changed since the last canary ({', '.join(stale)}); run it again",
-                   ), fresh
-    return Row("canary", "Live canary", UNVERIFIED, "not run yet: 'hallgoose doctor --canary' prints the prompt"), fresh
+    verified, partial, stale, fresh = [], [], [], {}
+    for cockpit, kinds in sorted(got.items()):
+        ok = {k: r for k, r in kinds.items() if fp and r.get("fingerprint") == fp}
+        for k, r in ok.items():
+            if k not in fresh or r.get("time", "") > fresh[k].get("time", ""):
+                fresh[k] = r
+        if kinds_claimed and all(k in ok for k in kinds_claimed):
+            verified.append(f"{cockpit} ({max(r.get('time', '') for r in ok.values())})")
+        elif ok:
+            partial.append(f"{cockpit} ({', '.join(sorted(ok))} only)")
+        if any(k not in ok for k in kinds):
+            stale.append(cockpit)
+    tail = "".join([f"; partly: {', '.join(partial)}" if partial else "",
+                    f"; stale after a hook change: {', '.join(stale)}" if stale else ""])
+    if verified:
+        return Row("canary", "Live canary", OK, f"denied through this worktree's hook in: {', '.join(verified)}{tail}"), fresh
+    if stale and not partial:
+        return Row("canary", "Live canary", UNVERIFIED, f"the hook changed since the last canary ({', '.join(stale)}); run it again"), fresh
+    if partial:
+        return Row("canary", "Live canary", UNVERIFIED, f"not every claimed tool was tried{tail}"), fresh
+    return Row("canary", "Live canary", UNVERIFIED,
+               "not run in this worktree yet: 'hallgoose doctor --canary --cockpit <name>' prints the prompt"), fresh
 
 
 def claude_hooks(root: str) -> tuple[str, str, str]:
@@ -688,7 +736,7 @@ def _symbols(ascii_only: bool | None) -> dict:
 
 def render(report: Report, ascii_only: bool | None = None) -> str:
     sym = _symbols(ascii_only)
-    out = [f"", f"  Hallgoose {__version__}   {report.root}", ""]
+    out = ["", f"  Hallgoose {__version__}   {report.root}", ""]
     w = 22
     for r in report.general:
         out.append(f"  {r.label:<{w}} {sym[r.status]} {r.detail}")
@@ -738,15 +786,18 @@ def render(report: Report, ascii_only: bool | None = None) -> str:
     return "\n".join(out) + "\n"
 
 
-def canary_text(root: str, harnesses: list[str]) -> str:
+def canary_text(root: str, harnesses: list[str], label: str = "") -> str:
+    name = label or canary.UNLABELLED
     lines = ["", "  hallgoose canary: proves each harness really runs the hook, in the cockpit you use.", "",
-             "  Start each harness in this project (a terminal, T3 Code, an IDE: each pair counts on its own),",
-             "  paste its prompt, then run 'hallgoose doctor' again. A denied canary leaves a receipt that",
-             "  doctor shows as verified until the hook changes.", ""]
+             f"  Cockpit: {name}" + ("" if label else " (name it: 'doctor --canary --cockpit terminal', 't3code', 'vscode', ...)"),
+             "  Start each harness in this worktree from that cockpit, paste its prompt, then run",
+             "  'hallgoose doctor' again. Only a deny by the canary rule leaves a receipt, kept for this",
+             "  worktree and cockpit, and it counts until the hook changes. The cockpit name is the one you",
+             "  chose here; doctor cannot prove which program started the harness.", ""]
     for h in harnesses:
         lines.append(f"  {LABELS[h]}:")
-        lines.append(f"    {canary.prompt(h)}")
-        got = canary.receipts(root, h)
+        lines.append(f"    {canary.prompt(h, label)}")
+        got = canary.receipts(root, h).get(name, {})
         fp = canary.fingerprint(root, h)
         for k in canary.KINDS:
             r = got.get(k)
@@ -759,7 +810,7 @@ def canary_text(root: str, harnesses: list[str]) -> str:
 
 
 def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show_canary: bool = False,
-        ascii_only: bool | None = None, self_test_hooks: bool = True) -> int:
+        ascii_only: bool | None = None, self_test_hooks: bool = True, cockpit: str = "") -> int:
     root = os.path.abspath(root_arg or os.getcwd())
     top = _git(root, "rev-parse", "--show-toplevel")
     if top:
@@ -774,8 +825,11 @@ def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show
         return 1
     harnesses = [h for h in I.HARNESSES if (manifest and h in manifest["packages"]) or
                  (manifest is None and (Path(root) / I.CAPABILITIES.format(h=h)).is_file())]
-    if show_canary:
-        sys.stdout.write(canary_text(root, harnesses))
+    if cockpit and not canary.CANARY_LABEL.fullmatch(cockpit):
+        print(f"ERROR: a cockpit name is 1 to 32 lowercase letters, digits or '-' (got '{cockpit}')")
+        return 2
+    if show_canary or cockpit:
+        sys.stdout.write(canary_text(root, harnesses, cockpit))
         return 0
     pol = load_policy(Path(root) / ".hallgoose")
     state = load_state(root)

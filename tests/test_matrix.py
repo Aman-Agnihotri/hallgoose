@@ -18,7 +18,7 @@ import os
 import unittest
 from pathlib import Path
 
-from helpers import BASH, HARNESSES, KIT, InstalledProject, git, tree
+from helpers import BASH, HARNESSES, KIT, InstalledProject, bash_first_env, git, tree
 
 ADAPTER_DIRS = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}
 COMBOS = [c for n in (1, 2, 3) for c in itertools.combinations(HARNESSES, n)]
@@ -63,7 +63,7 @@ class MatrixBase(unittest.TestCase):
             self.assertEqual(p.status(), "")
 
         # doctor sees exactly these harnesses, and their installed hook commands run.
-        d = p.bin("doctor", "--json", *(() if BASH else ("--no-hook-run",)))
+        d = p.bin("doctor", "--json", *(() if BASH else ("--no-hook-run",)), env=bash_first_env())
         report = json.loads(d.stdout)
         self.assertEqual(list(report["harnesses"]), list(combo))
         self.assertEqual(next(r for r in report["general"] if r["id"] == "install")["status"], "ok")
