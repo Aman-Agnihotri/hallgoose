@@ -9,3 +9,4 @@
 /.github/workflows/guardrails.yml      @your-handle
 /.github/CODEOWNERS                    @your-handle
 /CODEOWNERS                            @your-handle
+/docs/CODEOWNERS                       @your-handle

@@ -442,6 +442,27 @@ class RemoteChecks(DoctorTest):
         self.assertEqual(self.codeowners()["status"], D.GAP)
         self.serve_codeowners("* @aman\n!/docs/\n")
         self.assertEqual(self.codeowners()["status"], D.UNVERIFIED)
+        # An ownerless exception for one real scope file (GitHub supports these) is not coverage,
+        # whichever scope it names: doctor checks every scope file on the branch.
+        owned_all = (KIT / "core" / "templates" / "CODEOWNERS").read_text(encoding="utf-8").replace("@your-handle", "@aman")
+        self.serve_codeowners(owned_all + "/.hallgoose/scopes/example.txt\n")
+        FakeGitHub.routes["/repos/acme/app/contents/.hallgoose/scopes?ref=main"] = (200, [
+            {"name": "example.txt", "type": "file"}, {"name": "tooling.txt", "type": "file"}])
+        r = self.codeowners()
+        self.assertEqual(r["status"], D.GAP)
+        self.assertIn(".hallgoose/scopes/example.txt (line", r["detail"])
+        self.serve_codeowners(owned_all)
+        FakeGitHub.routes["/repos/acme/app/contents/.hallgoose/scopes?ref=main"] = (200, [{"name": "example.txt", "type": "file"}])
+        self.assertEqual(self.codeowners()["status"], D.OK)
+        FakeGitHub.routes["/repos/acme/app/contents/.hallgoose/scopes?ref=main"] = (500, {"message": "boom"})
+        self.assertEqual(self.codeowners()["status"], D.UNVERIFIED)
+        del FakeGitHub.routes["/repos/acme/app/contents/.hallgoose/scopes?ref=main"]
+        # The local check (no --remote) sees the project's own scope files the same way.
+        (Path(self.p.root) / ".github" / "CODEOWNERS").write_text(owned_all + "/.hallgoose/scopes/example.txt\n", encoding="utf-8")
+        from hallgoose import remote as R
+        row = R.codeowners_row(self.p.root)
+        self.assertEqual(row.status, D.GAP)
+        self.assertIn("example.txt", row.detail)
         # When GitHub's owner check cannot be read, coverage is only unverified.
         self.serve_codeowners("* @aman\n")
         del FakeGitHub.routes["/repos/acme/app/codeowners/errors?ref=main"]

@@ -27,11 +27,12 @@ CHECK_NAME = "guardrails"
 # GitHub uses the first of these it finds on the base branch, in this order.
 CODEOWNERS_PLACES = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 PLACEHOLDER = "@your-handle"
-# Changes to these need a code owner. A new scope file needs one too, so a made-up name stands
-# for "any scope someone adds".
+# Changes to these need a code owner: the policy files, every scope file there is (listed from
+# the branch), a made-up name standing for any scope someone adds, and every place a CODEOWNERS
+# file could go, since adding one with higher precedence would replace the rules.
 OWNED_PATHS = (".hallgoose/config.toml", ".hallgoose/roles.toml", ".hallgoose/deny-commands.txt",
-               ".hallgoose/mcp-policy.txt", ".hallgoose/scopes/tooling.txt", ".hallgoose/scopes/a-new-scope.txt",
-               ".hallgoose/manifest.json", ".github/workflows/guardrails.yml")
+               ".hallgoose/mcp-policy.txt", ".hallgoose/scopes/a-new-scope.txt", ".hallgoose/manifest.json",
+               ".github/workflows/guardrails.yml", *CODEOWNERS_PLACES)
 OWNER = re.compile(r"^(@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[A-Za-z0-9._-]+)?|[^@\s]+@[^@\s]+\.[^@\s]+)$")
 GITHUB_URL = re.compile(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$")
 
@@ -158,14 +159,14 @@ def owners_for(rules, path: str):
     return hit
 
 
-def evaluate(text: str, place: str, errors: dict[int, str] | None) -> Row:
+def evaluate(text: str, place: str, errors: dict[int, str] | None, scopes: list[str] = ()) -> Row:
     """Does every policy path resolve to a rule with real owners? errors: GitHub's
-    line -> message, or None when they could not be read."""
+    line -> message, or None when they could not be read; scopes: the scope files there are."""
     try:
         rules = parse_codeowners(text)
     except Unsupported as e:
         return Row("codeowners", "CODEOWNERS", UNVERIFIED, f"{place}: {e}, so coverage of the policy cannot be established")
-    paths = list(OWNED_PATHS) + [place]
+    paths = list(dict.fromkeys([*OWNED_PATHS, *(f".hallgoose/scopes/{n}" for n in scopes)]))
     bad, placeholder, flagged = [], [], []
     for path in paths:
         rule = owners_for(rules, path)
@@ -200,7 +201,9 @@ def codeowners_row(root: str) -> Row:
     for place in CODEOWNERS_PLACES:
         f = Path(root) / place
         if f.is_file():
-            row = evaluate(f.read_text(encoding="utf-8", errors="replace"), place, None)
+            sd = Path(root) / ".hallgoose" / "scopes"
+            scopes = sorted(x.name for x in sd.iterdir() if x.is_file()) if sd.is_dir() else []
+            row = evaluate(f.read_text(encoding="utf-8", errors="replace"), place, None, scopes)
             if row.status == UNVERIFIED and "could not be read" in row.detail:
                 row.detail = (f"the local {place} names owners for every policy path; 'doctor --remote' checks the copy on "
                               "the default branch and GitHub's view of the owners")
@@ -224,6 +227,16 @@ def remote_codeowners(owner: str, name: str, branch: str, tok: str) -> Row:
         except (ValueError, AttributeError, UnicodeDecodeError):
             return Row("codeowners", "CODEOWNERS", UNVERIFIED, f"{place} on {branch} could not be decoded")
         try:
+            listing = api(f"/repos/{owner}/{name}/contents/.hallgoose/scopes?ref={ref}", tok)
+            scopes = sorted(x["name"] for x in listing if isinstance(x, dict) and x.get("type") == "file" and x.get("name"))
+        except ApiError as e:
+            if e.status != 404:
+                return Row("codeowners", "CODEOWNERS", UNVERIFIED,
+                           f"cannot list .hallgoose/scopes on {branch} ({e.status or 'network'}: {e}), so scope ownership is unknown")
+            scopes = []
+        except (TypeError, KeyError):
+            return Row("codeowners", "CODEOWNERS", UNVERIFIED, f"the listing of .hallgoose/scopes on {branch} was not understood")
+        try:
             listed = api(f"/repos/{owner}/{name}/codeowners/errors?ref={ref}", tok)
             errors = {}
             for e in listed.get("errors") or []:
@@ -231,7 +244,7 @@ def remote_codeowners(owner: str, name: str, branch: str, tok: str) -> Row:
                     errors.setdefault(e["line"], str(e.get("message") or e.get("kind") or "error").splitlines()[0][:120])
         except (ApiError, AttributeError):
             errors = None
-        row = evaluate(text, place, errors)
+        row = evaluate(text, place, errors, scopes)
         row.detail += f" (on {branch})"
         return row
     return Row("codeowners", "CODEOWNERS", GAP, f"no CODEOWNERS file on {branch}, so policy changes need no human reviewer",
