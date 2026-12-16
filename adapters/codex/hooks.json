@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex pre-tool",
-            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex pre-tool\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex pre-tool; exit $LASTEXITCODE\"",
             "timeout": 30,
             "statusMessage": "hallgoose: checking the guardrails"
           }
@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex stop",
-            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex stop\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex stop; exit $LASTEXITCODE\"",
             "timeout": 60,
             "statusMessage": "hallgoose: checking the guardrails"
           }
@@ -34,7 +34,7 @@
           {
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex subagent-stop",
-            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex subagent-stop\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex subagent-stop; exit $LASTEXITCODE\"",
             "timeout": 60,
             "statusMessage": "hallgoose: checking the guardrails"
           }
@@ -47,7 +47,7 @@
           {
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/hallgoose-hook.sh\" codex session-start",
-            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex session-start\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path (git rev-parse --show-toplevel) '.codex/hooks/hallgoose-hook.ps1') codex session-start; exit $LASTEXITCODE\"",
             "timeout": 30,
             "statusMessage": "hallgoose: checking the guardrails"
           }

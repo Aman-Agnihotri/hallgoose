@@ -1,12 +1,16 @@
 # hallgoose hook wrapper for Windows PowerShell (Codex commandWindows). Same contract as
 # hallgoose-hook.sh: find Python, pass the payload to the engine, print its answer, and turn
 # anything that goes wrong into the harness's deny.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File <this file> <harness> <event>
+#   powershell -NoProfile -ExecutionPolicy Bypass -Command "& '<this file>' <harness> <event>; exit $LASTEXITCODE"
+# The trailing 'exit $LASTEXITCODE' matters: without it, -Command turns this script's exit 2
+# (Codex's block) into exit 1, which Codex does not treat as a block.
 param([string]$Harness = "codex", [string]$Event = "pre-tool")
 $ErrorActionPreference = "Stop"
 # Windows PowerShell 5.1 pipes text to native programs as ASCII by default; payloads are UTF-8.
+# Native piping reads the global $OutputEncoding: a script-scope assignment is ignored when the
+# script is run with '&' from -Command, which would mangle non-ASCII file names.
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$OutputEncoding = $utf8
+$global:OutputEncoding = $utf8
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 $env:PYTHONIOENCODING = "utf-8"

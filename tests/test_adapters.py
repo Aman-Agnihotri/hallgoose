@@ -778,48 +778,144 @@ class PatchPaths(unittest.TestCase):
         self.assertEqual(H.patch_paths("+*** Add File: not-a-header\n"), [])
 
 
-@unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "PowerShell is not installed")
-class CodexPowerShellWrapper(unittest.TestCase):
-    def test_ps1_wrapper(self):
-        ps = shutil.which("powershell") or shutil.which("pwsh")
+def shipped_hook(h: str, event: str, windows: bool = False) -> str:
+    """The exact command line an adapter's hook config gives the harness for one event."""
+    native = {"pre-tool": "PreToolUse", "stop": "Stop", "subagent-stop": "SubagentStop", "session-start": "SessionStart"}[event]
+    cfg = json.loads((ADAPTERS / h / HOOK_CONFIG[h]).read_text(encoding="utf-8"))
+    if h == "antigravity":
+        entry = next(e[native] for e in cfg.values() if native in e)
+        handler = entry[0]["hooks"][0] if native == "PreToolUse" else entry[0]
+    else:
+        handler = cfg["hooks"][native][0]["hooks"][0]
+    return handler["commandWindows" if windows else "command"]
+
+
+def run_shipped(argv_or_line, cwd, env, payload: bytes, shell=False):
+    full = os.environ.copy()
+    full.update(env)
+    b = subprocess.run(argv_or_line, cwd=cwd, env=full, input=payload, capture_output=True, timeout=120, shell=shell)
+    out = b.stdout.decode("utf-8", "replace")
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        parsed = None
+    return b.returncode, parsed, out + b.stderr.decode("utf-8", "replace")
+
+
+@unittest.skipUnless(BASH, "bash is required to run the hook wrappers")
+class ShippedBashCommands(unittest.TestCase):
+    """Runs each adapter's configured command line itself, not just the wrapper script."""
+
+    def test_configured_command_lines(self):
         p = Project()
         self.addCleanup(p.close)
-        install_adapter(p, "codex")
+        for h in HARNESSES:
+            install_adapter(p, h)
         p.bin("set-scope", "docs", "--branch")
-        script = str(Path(p.root) / ".codex" / "hooks" / "hallgoose-hook.ps1")
         env = {k: "" for k in CLEAN_ENV}
-        env["HALLGOOSE_HOME"] = p.home
-        env["HALLGOOSE_PYTHON"] = sys.executable
+        env.update(HALLGOOSE_HOME=p.home, CLAUDE_PROJECT_DIR=p.root)
+        for h in HARNESSES:
+            cwd = str(Path(p.root) / ".agents") if h == "antigravity" else p.root
+            for cmd, want in (("ls docs", "allow"), ("git push origin main", "deny")):
+                with self.subTest(h=h, cmd=cmd):
+                    pl = (WrappersFailClosed.SHELL[h] | {"cwd": p.root, "workspacePaths": [p.root]})
+                    pl = json.loads(json.dumps(pl))
+                    if h == "antigravity":
+                        pl["toolCall"]["args"]["CommandLine"] = cmd
+                    else:
+                        pl["tool_input"]["command"] = cmd
+                    rc, out, text = run_shipped([BASH, "-c", shipped_hook(h, "pre-tool")], cwd, env, json.dumps(pl).encode())
+                    self.assertEqual(rc, 0, text)
+                    self.assertEqual(decision(h, out)[0], want, text)
 
-        def go(payload, extra=None):
-            e = dict(env, **(extra or {}))
-            r = run([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "codex", "pre-tool"], p.root,
-                    env=e, input=json.dumps(payload))
-            return r, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None)
 
-        r, out = go({"cwd": p.root, "tool_name": "Bash", "tool_input": {"command": "ls docs"}})
-        self.assertEqual((out, r.returncode), ({}, 0), r.stdout + r.stderr)
-        r, out = go({"cwd": p.root, "tool_name": "Bash", "tool_input": {"command": "git push origin main  # é"}})
-        self.assertEqual(decision("codex", out), ("deny", "git-push"), r.stdout + r.stderr)
-        r, out = go({"cwd": p.root, "tool_name": "Bash", "tool_input": {"command": "ls"}},
-                    {"HALLGOOSE_PYTHON": "C:/nonexistent/python.exe" if os.name == "nt" else "/nonexistent/python3"})
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertEqual(decision("codex", out), ("deny", "hook-wrapper"))
+@unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "PowerShell is not installed")
+class CodexWindowsCommand(unittest.TestCase):
+    """Runs the shipped commandWindows line, as Codex does on Windows, not the script with -File:
+    -Command loses exit 2 without its trailing 'exit $LASTEXITCODE', and a script-scope
+    $OutputEncoding does not reach the native pipe."""
 
-        # A malformed engine answer is never forwarded.
-        for i, text in enumerate(('{"decision":"allow"', '{"decision":"allow"}', '{}garbage')):
-            with self.subTest(text=text):
-                if os.name == "nt":
-                    fake = Path(p.tmp) / f"fakepy{i}.cmd"
-                    fake.write_text(f'@echo off\r\nif "%1"=="-c" exit /b 0\r\necho {text}\r\n', encoding="ascii")
-                else:
-                    fake = Path(p.tmp) / f"fakepy{i}"
-                    fake.write_text(f"#!/bin/sh\ncase \"$1\" in -c) exit 0 ;; esac\nprintf '%s' '{text}'\n", encoding="ascii")
-                    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-                r, out = go({"cwd": p.root, "tool_name": "Bash", "tool_input": {"command": "ls"}}, {"HALLGOOSE_PYTHON": str(fake)})
-                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertEqual(decision("codex", out), ("deny", "hook-wrapper"), r.stdout)
-                self.assertIn("not a valid", r.stdout)
+    def setUp(self):
+        self.p = Project()
+        self.addCleanup(self.p.close)
+        install_adapter(self.p, "codex")
+        self.p.bin("set-scope", "docs", "--branch")
+        self.env = {k: "" for k in CLEAN_ENV}
+        self.env.update(HALLGOOSE_HOME=self.p.home, HALLGOOSE_PYTHON=sys.executable)
+
+    def go(self, payload, event="pre-tool", extra=None):
+        line = shipped_hook("codex", event, windows=True)
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        env = dict(self.env, **(extra or {}))
+        if os.name == "nt":
+            return run_shipped(line, self.p.root, env, raw, shell=True)     # the line exactly as written
+        import shlex
+        argv = shlex.split(line)                    # no shell, so $LASTEXITCODE reaches PowerShell untouched
+        if not shutil.which(argv[0]):
+            argv[0] = shutil.which("pwsh")
+        return run_shipped(argv, self.p.root, env, raw)
+
+    def fake_python(self, i, text):
+        if os.name == "nt":
+            fake = Path(self.p.tmp) / f"fakepy{i}.cmd"
+            fake.write_text(f'@echo off\r\nif "%1"=="-c" exit /b 0\r\necho {text}\r\n', encoding="ascii")
+        else:
+            fake = Path(self.p.tmp) / f"fakepy{i}"
+            fake.write_text(f"#!/bin/sh\ncase \"$1\" in -c) exit 0 ;; esac\nprintf '%s' '{text}'\n", encoding="ascii")
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        return str(fake)
+
+    def bash(self, cmd):
+        return {"cwd": self.p.root, "tool_name": "Bash", "tool_input": {"command": cmd}}
+
+    def test_decisions_and_exit_codes(self):
+        rc, out, text = self.go(self.bash("ls docs"))
+        self.assertEqual((out, rc), ({}, 0), text)
+        rc, out, text = self.go(self.bash("git push origin main  # é"))
+        self.assertEqual((decision("codex", out), rc), (("deny", "git-push"), 0), text)
+        # The wrapper's own failures must reach Codex as exit 2, its block.
+        missing = "C:/nonexistent/python.exe" if os.name == "nt" else "/nonexistent/python3"
+        failures = [({"HALLGOOSE_PYTHON": missing}, "no Python 3.11")]
+        for i, junk in enumerate(('{"decision":"allow"', '{"decision":"allow"}', '{}garbage')):
+            failures.append(({"HALLGOOSE_PYTHON": self.fake_python(i, junk)}, "not a valid"))
+        for extra, why in failures:
+            with self.subTest(why=why, extra=extra):
+                rc, out, text = self.go(self.bash("ls"), extra=extra)
+                self.assertEqual(rc, 2, text)
+                self.assertEqual(decision("codex", out), ("deny", "hook-wrapper"), text)
+                self.assertIn(why, text)
+        (self.p.hg / "bin" / "hallgoose").rename(self.p.hg / "bin" / "hallgoose.off")
+        try:
+            rc, out, text = self.go(self.bash("ls"))
+            self.assertEqual((rc, decision("codex", out)), (2, ("deny", "hook-wrapper")), text)
+            self.assertIn("engine is missing", text)
+            # A stop never traps the agent: exit 0 with a warning.
+            rc, out, text = self.go({"cwd": self.p.root, "session_id": "s"}, event="stop")
+            self.assertEqual((rc, list(out or {})), (0, ["systemMessage"]), text)
+        finally:
+            (self.p.hg / "bin" / "hallgoose.off").rename(self.p.hg / "bin" / "hallgoose")
+
+    def test_raw_utf8_protected_file_is_denied(self):
+        cfg = self.p.hg / "config.toml"
+        body = cfg.read_text(encoding="utf-8")
+        self.assertIn("protected = []", body)
+        cfg.write_text(body.replace("protected = []", 'protected = ["docs/café.md"]'), encoding="utf-8")
+
+        def patch(name, ascii_only):
+            pl = {"cwd": self.p.root, "tool_name": "apply_patch",
+                  "tool_input": {"command": f"*** Begin Patch\n*** Update File: {name}\n@@\n-a\n+b\n*** End Patch\n"}}
+            return json.dumps(pl, ensure_ascii=ascii_only).encode("utf-8")
+
+        for ascii_only in (True, False):
+            with self.subTest(payload="escaped" if ascii_only else "raw UTF-8"):
+                raw = patch("docs/café.md", ascii_only)
+                if not ascii_only:
+                    self.assertIn("café".encode("utf-8"), raw)
+                rc, out, text = self.go(raw)
+                self.assertEqual((rc, decision("codex", out)[0]), (0, "deny"), text)
+                self.assertIn("caf\\u00e9", text)
+                rc, out, text = self.go(patch("docs/naïve.md", ascii_only))
+                self.assertEqual((rc, out), (0, {}), text)
 
 
 if __name__ == "__main__":
