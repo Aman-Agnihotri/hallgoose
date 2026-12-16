@@ -42,6 +42,14 @@ def find_bash() -> str | None:
 BASH = find_bash()
 
 
+def bash_first_env() -> dict:
+    """PATH with the tests' bash in front: on Windows a harness (and doctor) runs whatever 'bash'
+    PATH finds first, and a machine with WSL's bash ahead of Git Bash must not fail the tests."""
+    if os.name != "nt" or not BASH:
+        return {}
+    return {"PATH": os.path.dirname(BASH) + os.pathsep + os.environ.get("PATH", "")}
+
+
 def rmtree(path):
     """Removes a tree, including git's read-only object files on Windows."""
     def onerr(func, p, _exc):
@@ -117,6 +125,60 @@ class Project:
 
     def close(self):
         rmtree(self.tmp)
+
+
+INSTALLER = KIT / "installer" / "hallgoose"
+HARNESSES = ("claude", "codex", "antigravity")
+
+
+def tree(root) -> dict:
+    """Every file under root except .git, as {relative path: bytes}."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not (Path(dirpath) == Path(root) and d == ".git")]
+        for f in filenames:
+            full = Path(dirpath) / f
+            out[full.relative_to(root).as_posix()] = full.read_bytes()
+    return out
+
+
+class InstalledProject(Project):
+    """A git project with hallgoose installed by the shipped installer, exactly as a person runs it."""
+
+    def __init__(self, harnesses=(), install=True, name="project", config=(), init_args=()):
+        self.tmp = tempfile.mkdtemp(prefix="hallgoose-install-")
+        self.root = os.path.join(self.tmp, name)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(self.root, "docs"))
+        Path(self.root, "README.md").write_text("readme\n", encoding="utf-8")
+        Path(self.root, "docs", "a.md").write_text("hello\n", encoding="utf-8")
+        git(self.root, "init", "-q", "-b", "main", *init_args)
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
+                     *config):
+            git(self.root, "config", k, v)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "init")
+        self.before = tree(self.root)
+        if install:
+            p = self.installer("install", "--harness", ",".join(harnesses) or "claude")
+            if p.returncode != 0:
+                raise AssertionError(f"install failed:\n{p.stdout}\n{p.stderr}")
+
+    def env(self, extra=None):
+        e = {"HALLGOOSE_HOME": self.home}
+        e.update(extra or {})
+        return e
+
+    def installer(self, *args, env=None):
+        """The kit's own launcher: python -I installer/hallgoose <command> --project <root>."""
+        return run([sys.executable, "-I", str(INSTALLER), *args, "--project", self.root], self.root, env=self.env(env))
+
+    def commit_all(self, msg="install hallgoose"):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "--no-verify", "-m", msg)
+
+    def status(self) -> str:
+        return git(self.root, "status", "--porcelain", "--untracked-files=all").stdout
 
 
 class ProjectTest(unittest.TestCase):

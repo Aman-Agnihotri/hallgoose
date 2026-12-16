@@ -76,8 +76,8 @@ adapters/
   codex/                  -> .codex/ (config.toml, agents/*.toml, hooks.json, wrappers)
   antigravity/            -> .agents/ (hooks.json, agents/, hooks/ wrappers)
   */capabilities.toml     what each harness can enforce, checked by doctor
-installer/                hallgoose install | add | remove | upgrade | doctor
-tests/matrix/             every combination, Linux + Windows
+installer/hallgoose       install | add | remove | upgrade | uninstall, run from a clone of the kit
+tests/test_matrix.py      every combination, Linux + Windows
 ```
 
 **Installed in a project (all three harnesses)**
@@ -88,7 +88,8 @@ tests/matrix/             every combination, Linux + Windows
   roles.local.toml         personal model overrides; git-ignored
   scope-active.txt         per worktree; untracked
   role-active.txt          per worktree, orchestration only; untracked
-  manifest.json            who owns which file, with checksums
+  manifest.json            who owns which file, with checksums, and pending kit policy changes
+  defaults/                the kit's shipped policy files, for comparison; guard files
 .claude/  .codex/  .agents/   one per installed adapter, each owned by it
 AGENTS.md                 core text + marked sections for installed harnesses
 CLAUDE.md                 @AGENTS.md (Claude adapter only)
@@ -360,7 +361,7 @@ A cockpit is whatever starts the CLIs: T3 Code, a terminal, VS Code, JetBrains o
 
 **How each cockpit is verified**
 
-`hallgoose doctor --canary` gives you one prompt per harness that tries a harmless write into `.hallgoose/.canary`. Run it once in each cockpit and harness pair before trusting that path. If the canary is not denied there, that pair runs with only pre-commit and CI behind it until it is fixed.
+`hallgoose doctor --canary --cockpit <name>` gives you one prompt per harness that tries a harmless write into `.hallgoose/.canary.<name>`. Run it once in each cockpit and harness pair, in each worktree you rely on, before trusting that path. The receipt is kept per worktree and per cockpit name; the name is the one you chose for the prompt, so it records where you pasted it, not proof of which program started the harness. If the canary is not denied there, that pair runs with only pre-commit and CI behind it until it is fixed.
 
 **T3 Code specifics**
 
@@ -382,7 +383,7 @@ One installer puts the core and any set of adapters into a project, and can add,
 - `hallgoose install --harness claude` installs **guardrails only**: scopes, the human-only list, the engine, hooks and checks. No roles, worktrees or exchange area. That is all a solo developer with one harness needs.
 - `hallgoose orchestration enable` adds the multi-agent workflow: neutral roles, the roles map, the exchange area, worktree commands and the handoff template. `disable` removes it again and leaves the guardrails.
 - `hallgoose add codex` and `hallgoose remove antigravity` change the set of harnesses. Removing an adapter deletes only its own files and its section of `AGENTS.md`.
-- `hallgoose upgrade` updates every installed package. A file you edited by hand is never overwritten; the upgrade stops and shows the diff.
+- `hallgoose upgrade` updates every installed package. A kit file you edited by hand is never overwritten; the upgrade stops and shows the diff. Policy files are the project's own and follow their own rule (below).
 - `hallgoose doctor` shows what protection you actually have (below).
 - `hallgoose explain` shows why a write or command would be allowed or denied, without running it (below).
 
@@ -440,8 +441,12 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 {"hallgoose_version": "0.1.0",
  "packages": ["core", "claude", "antigravity"],
  "files": {
-   ".claude/settings.json": {"owner": "claude", "sha256": "..."},
-   "AGENTS.md": {"owner": "core", "sections": ["core", "claude", "antigravity"]}
+   ".claude/hooks/hallgoose-hook.sh": {"owner": "claude", "sha256": "...", "executable": true},
+   ".claude/settings.json": {"owner": "claude", "merged": {"hooks": {"...": "..."}}, "created": true},
+   ".hallgoose/config.toml": {"owner": "core", "seed": true, "default": "...",
+                              "pending": {"base": "<the kit default last acknowledged>", "since": "0.1.0"}},
+   "AGENTS.md": {"owner": "core", "sections": {"core": {"sha256": "...", "pad": ["", ""]},
+                                               "claude": {"sha256": "...", "pad": ["\n", ""]}}}
  }}
 ```
 
@@ -451,6 +456,77 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 - `AGENTS.md` is owned by core. Each adapter's notes sit between markers such as `<!-- hallgoose:codex -->` and `<!-- /hallgoose:codex -->`, which the installer adds or removes. Text outside the markers is yours and is kept.
 - `.agents/skills/` is owned by core, because both Codex and Antigravity read it.
 - Everything the installer writes is plain files in the repo. The installer is not needed at run time.
+
+**Decisions made while building it (phase 3)**
+
+- Three kinds of owned file. A plain copy is recorded with its checksum, with line endings normalised so a CRLF checkout is not an edit. `AGENTS.md`, `CLAUDE.md`, `.gitattributes` and `.codex/config.toml` hold one marked block per package. The JSON hook configs (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`) are merged: hallgoose owns only its own entries, so a project's own hooks and settings stay, and removing an adapter takes out exactly what it added. Blocks stay in package order, so removing and re-adding an adapter gives the same file.
+- `--adopt` replaces a plain file (showing the diff) and merges into a JSON or TOML file. Blocks in `AGENTS.md`, `CLAUDE.md` and `.gitattributes` need no `--adopt`, since nothing outside them changes. `.codex/config.toml` does, since its block changes Codex's permissions; a file that already sets `default_permissions` is refused.
+- Every command plans first and writes second, as one transaction (see the installer guarantees below).
+- `add` and `upgrade` from inside a project (`.hallgoose/bin/hallgoose ... --from <kit>`) run the kit's own installer, so a newer kit never depends on an older installed copy of the code. `remove` and `uninstall` need only the manifest.
+- Each adapter's `capabilities.toml` installs as `.hallgoose/adapters/<harness>.toml`, the copy doctor reads.
+- `.gitattributes` keeps the installed scripts LF (and the Codex PowerShell wrapper CRLF), so a Windows clone with `core.autocrlf` cannot break bash.
+- The installer sets `core.hooksPath` to `.githooks` in the clone it runs in when nothing else is set, and `uninstall` unsets it when hallgoose set it (see below). Other clones set it once; doctor checks it.
+- `uninstall` also removes the per-worktree state hallgoose wrote (`scope-active.txt`, `role-active.txt`, `.canary` and `.canary.<cockpit>`) and keeps `roles.local.toml`, which is the person's.
+
+**Installer guarantees (phase 3, as built)**
+
+These were settled over four reviews of PR 6 (Aman, 2026-12-16). They describe the installer as it ships; the tests in `tests/test_install.py` hold one regression case for each.
+
+*Policy files are the project's, and upgrades never take a customisation away* (option B).
+
+- `.hallgoose/config.toml`, `roles.toml`, `deny-commands.txt`, `mcp-policy.txt` and `scopes/*.txt` are "seed" files: the kit ships a default, the project may change it. The kit's shipped copy of each lives in `.hallgoose/defaults/`, which is under `.hallgoose/**` and so a guard file (agents cannot write it; policy cases check it). The manifest records, per seed, the checksum of the default it was last reconciled with.
+- Untouched (the file still equals the default it got): upgrade replaces it with the new default.
+- Customised (or deleted on purpose): upgrade keeps it byte for byte, shows the diff from the kit default the project last acknowledged to the new one, and records that as `pending` in the manifest, with the old default's text as its base. Later upgrades keep the base, so the pending diff grows; it is never silently dropped. It clears only when someone runs `hallgoose policy acknowledge <file>`, when the file comes to equal the new default, or when the kit's default goes back to the base. `hallgoose policy status` and `policy diff` show it (including for an adopted file the kit no longer ships), and doctor reports it as needing attention.
+- A customised policy file the kit stops shipping keeps its record and its pending change ("removed from the kit") until acknowledged; acknowledging makes it a plain project file.
+- Before an upgrade (or install) finishes, the new engine loads the policy it would leave behind from a scratch copy. If any of it fails to load, the upgrade stops and nothing is written.
+- Doctor tells the two apart: a customised policy file is the project's choice (shown, not a problem); a missing or edited kit file, including a default in `.hallgoose/defaults/`, is damage.
+- `uninstall` deletes an untouched policy file and keeps a customised one, and never touches a scope file the project created. `roles.local.toml` is entirely outside this: never seeded, never compared, never part of the validation.
+
+*One transaction for files, git state and permissions.*
+
+- Every command plans first and checks everything before it writes anything: ownership, hand edits, encodings, the policy, symbolic links, ignored files, merge conflicts in the index, and whether other worktrees can be accounted for. The checks cover every planned write, `.hallgoose/manifest.json` included. Any problem stops it with nothing changed.
+- The file writes, the git config step and the index step then run as one unit. If any of them fails, every file is put back (contents and permission bits) and the config is put back.
+- The index step follows git's own locking protocol, because other agents and git processes may be staging in the same worktree. Hallgoose takes `index.lock` first (a lock someone else holds fails the command, and their lock is left alone), makes its changes on a temporary copy through `GIT_INDEX_FILE`, works them out again from what that copy holds (so a blob staged since the plan is the one that gets the bit), and publishes the result by renaming the lock over the index only when every git command succeeded and the index still holds what was copied. A failure therefore never touches the index, and nothing is ever restored over someone else's staged work.
+- Writes and restores are atomic: a new file next to the target, then a rename over it. That also puts back a read-only file, with its own mode.
+- A rollback that cannot put something back says so. The command reports which files were not restored, keeps their previous bytes in this worktree's git folder (`.git/hallgoose/rescue/`, `0600`), keeps the saved originals of the project's files, and never claims that everything was rolled back. Git config that could not be put back is named with the command to run.
+- Symbolic links (and Windows junctions) among the files the installer would write or remove, or among their folders, are refused before anything is written. Replacing a file would turn a link into a plain file (a `CLAUDE.md` that links to `AGENTS.md`, say), and writing into a linked folder would put the files somewhere else, so the person replaces the link with a regular file first. Junctions are recognised by their reparse tag (any name-surrogate tag), because `Path.is_junction` only exists from Python 3.12; cloud placeholders such as OneDrive's are not links.
+- Git must be able to track each kit file. The installer reports the rule that ignores a file and respects a final `!` rule that re-includes it. Only a hook config such as `.claude/settings.json` may be private. The installer never force-adds it. Local excludes can differ between clones, so the installer refuses a change to a hook config if its Git ignore status disagrees with the manifest. Doctor reports the mismatch.
+- For a private file the shared manifest records the owner, the desired hooks and the private flag. Each worktree keeps the hooks it last installed, the entries it owns, the keys it added and whether it created the file under `hallgoose/private/` in its Git directory (`0600` files in a `0700` folder). The installer replaces these records atomically and rolls them back with the settings. A pull can change the desired hooks while leaving the installed hooks untouched. Doctor reports this as an upgrade. Upgrade and removal check the locally installed version for hand edits, so either operation can run first.
+- In a fresh worktree, `upgrade --from <kit>` saves the original and merges the hooks. Uninstall leaves an untouched private file alone. If the ownership record is unreadable, invalid or missing while a saved original exists, the installer stops even with `--force`. Restore the record from that worktree's backup before retrying.
+- If neither a record nor a saved original exists, existing Hallgoose hooks could belong to the user. Doctor and the installer flag them for review. Removal keeps them and warns about references to the removed wrapper. An ignore rule mismatch still blocks changes, including removal, until the user restores the expected Git ignore status.
+- When a recorded private file is missing, doctor and upgrade explain how to remove and re-add the adapter. Removal respects the deletion and renames any saved original in place with a unique `.removed-<id>` suffix. The rename participates in rollback. The archive remains available for manual recovery and a later add can start with fresh ownership records.
+- Deleting saved originals after a successful change is housekeeping: a failure there is a warning naming the file, never an error after the work is done.
+
+*The project's own files and settings stay theirs.*
+
+- Marked blocks record the exact padding added around them, and removing a block takes out exactly that, so trailing blank lines and a missing final newline survive. The padding is recorded with LF, so the committed manifest is the same on every OS, and matched in either form, so a block added in an LF checkout comes out cleanly from a CRLF one (`core.autocrlf`). A tracked file the installer rewrites with content git already has (the same text with this checkout's line endings) gets its index entry set again to the same mode and blob, which only makes git compare content instead of reporting it modified because its size changed. Files are decoded as strict UTF-8 (a BOM is kept); anything else is refused before any write.
+- A merged JSON file the project already had is restored exactly on removal when its own entries are unchanged. Its original bytes are kept in this worktree's git folder (`.git/hallgoose/originals/`, `0600` files in a `0700` folder), never in the repo, because a settings file can hold private values. The manifest records only what hallgoose added (the keys it created and the entries it owns), so without that copy (another clone) removal takes out exactly those, a container the project had stays, and an entry the project already had that is identical to hallgoose's stays the project's.
+- A file the installer overwrites keeps its permission bits (a private `0600` settings file stays `0600`); a new file gets the usual mode from the umask.
+
+*Git configuration is checked and ownership-aware.*
+
+- Every git call's result is checked; a failure stops the command. git output is decoded as UTF-8 everywhere (the shared `gitutil` helpers), never with the locale, so a folder such as `café` works on Windows.
+- `core.hooksPath` is set only when no value is configured at any level (a clone, global or system value is left alone, with a warning), and hallgoose records that it set it (`hallgoose.ownsHooksPath`). `uninstall` unsets it only if hallgoose set it and no other worktree of the same clone still has hallgoose installed, because worktrees share the clone's config.
+- When that cannot be established, uninstall stops instead of assuming none: the worktree list fails, a worktree is out of reach, or a registered worktree's folder is missing, even when git calls it prunable (it may be on a drive that is not mounted). The person repairs it (`git worktree repair`) or prunes it (`git worktree prune`) first.
+
+*Scripts are committed executable, and the index only ever changes by mode.*
+
+- Which scripts are executable is a fixed list, the same on every OS, and a test keeps it equal to the kit's own `100755` files.
+- With `core.fileMode` false (Windows), git records new files as `100644` and a Linux clone would skip the hooks. So an untracked script becomes an intent-to-add entry with the bit (`git add --intent-to-add --chmod=+x`, nothing staged), an existing intent-to-add entry gets the bit the same way (so it stays an intent), and a tracked script gets the bit with the blob already in the index (`update-index --cacheinfo`), which never stages content.
+- When hallgoose deletes a file it had marked that way, its intent-to-add entry goes too, so git status ends as it began. Intent-to-add entries are found with the repository's own empty-blob id (SHA-256 repositories work) and told apart from a really staged empty file by `git diff --cached`; only intent-to-add entries are ever dropped.
+- The installer refuses to touch the index while a file it would change there has an unresolved merge conflict, so fixing a mode can never resolve a conflict.
+- The pre-commit check and CI block a hallgoose script recorded as `100644`, and doctor checks the bit on disk and in the index. Their suggested repairs change only the mode (`update-index --cacheinfo`, or `git add --intent-to-add --chmod=+x` for an intent-to-add entry), never `--chmod` on a tracked path, which would also stage an unstaged edit.
+
+*CODEOWNERS* coverage is checked for every scope file on the branch (an ownerless exception for one is a gap) and for every place a CODEOWNERS file could go. The template owns `docs/CODEOWNERS` too.
+
+**Doctor, as built (phase 3)**
+
+- Doctor only reads. The one thing it runs is each installed hook's own pre-tool command line on a canary write, which proves bash, Python and the engine work together for that harness. That run leaves no receipt.
+- The canary target `.hallgoose/.canary` (or `.hallgoose/.canary.<cockpit>`) is denied in every scope and mode, tooling and audit included (rule `canary`). Only a deny by that rule leaves a receipt: a deny for any other reason, such as a broken policy, proves nothing about the hook. The receipt goes to `~/.hallgoose/canary/<repo-id>/<worktree>/<harness>.json`, keyed by cockpit name, with a fingerprint of the installed hook (the wrapper scripts plus hallgoose's entries in the hook config) and any hints the environment gives (`CLAUDE_CODE_ENTRYPOINT`, `TERM_PROGRAM`). Doctor reads only the current worktree's receipts, because each worktree can have different hooks and trust, and counts shell and file interception as verified only while the fingerprint matches, so a changed hook needs a new canary run, just as Codex needs it re-trusted. The cockpit name is the person's label, not proof.
+- A "!" with a fix is a problem and makes doctor exit 1. A "!" without one is a known gap (Codex's `spawn_agent`, harnesses that fail open on output they cannot parse) and is shown without failing doctor.
+- Claude Code: project hooks run only in a trusted folder. A live run of Claude Code 2.1.348 showed it ignores them in an untrusted folder even in a `-p` session, though its docs say `-p` treats the folder as trusted, so doctor checks the trust in `~/.claude.json`. It also reports `disableAllHooks`, `allowManagedHooksOnly` in managed settings, and custom agents that take a built-in name the config allows.
+- Codex: the project must be trusted and each hallgoose hook must have recorded trust in the user config's `[hooks.state]`. Codex's hook hash is not documented, so doctor cannot recompute it; recorded trust stays unverified until the canary passes. The effective permission profile is worked out from the loaded layers: any `sandbox_mode` makes Codex ignore `default_permissions`, and an untrusted project loads no project layer. Strict mode is refused for Codex, and doctor says whether the active scope could be represented exactly at all (a folder or a single file can; `docs/*.md` cannot).
+- `--remote` reads rulesets and classic branch protection through the GitHub REST API and checks that the `guardrails` check and code-owner review are required on the default branch. It reads CODEOWNERS from the default branch the way GitHub applies it (the first of `.github/`, the root and `docs/`; the last matching rule wins) and requires every policy path, a new scope file and the CODEOWNERS file itself to end on a rule with real owners that GitHub's `codeowners/errors` endpoint does not flag. Anything it cannot establish (unsupported syntax, an unreadable endpoint) is unverified, never ok.
 
 **Distribution**
 
@@ -503,7 +579,7 @@ Each phase ends at a gate, and the next phase starts only once its gate passes. 
    - Gate: every shared case passes on Linux and Windows, and `explain` gives the expected verdict for each.
 3. **Phase 2: Adapters.** Claude Code and Antigravity first, then Codex (Bash, `apply_patch` and MCP hooks, with a static permission profile; scope-compiled profiles moved to phase 4). Each adapter ships a `capabilities.toml`; the live checks behind it run in `doctor` (phase 3).
    - Gate: wrappers agree on every case for every capability they claim, and each wrapper denies on internal errors.
-4. **Phase 3: Installer and matrix.** `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote` (including the effective Codex permissions and which named subagents exist), and the 14-job CI matrix.
+4. **Phase 3: Installer and matrix.** (built; see the decisions above) `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote` (including the effective Codex permissions and which named subagents exist), and the 14-job CI matrix.
    - Gate: all 7 combinations pass on both systems, uninstall leaves nothing behind, and changing `roles.local.toml` leaves `git status` unchanged.
 5. **Phase 4: Orchestration (optional layer).** `orchestration enable`, neutral roles, the roles map with local overrides, the exchange area with per-area rights, worktree commands, and the subagent rule. Worktree commands generate each worktree's Codex permission profile outside tracked files, and Codex strict mode turns on only once `doctor` verifies that profile matches the scope exactly. Any Antigravity subagent workspace must be one Hallgoose provisioned and verified for the role.
    - Gate: one scope runs end to end with three providers, with no manual fixes, no role can write outside its own areas, and generating profiles leaves `git status` unchanged.

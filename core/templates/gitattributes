@@ -1,0 +1,9 @@
+# Hallgoose's scripts keep LF line endings on every OS (a stray CR breaks bash), and the
+# Codex PowerShell wrapper keeps CRLF.
+/.hallgoose/** text eol=lf
+/scripts/checks/** text eol=lf
+/.githooks/** text eol=lf
+/.claude/hooks/** text eol=lf
+/.codex/hooks/*.sh text eol=lf
+/.codex/hooks/*.ps1 text eol=crlf
+/.agents/hooks/** text eol=lf
