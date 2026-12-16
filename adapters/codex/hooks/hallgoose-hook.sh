@@ -73,13 +73,34 @@ py="$(find_python)" || fail "no Python 3.11 or newer found (tried python3, pytho
 
 input="$(cat)"
 export HALLGOOSE_ROOT="$root"
+# -X utf8: the payload is UTF-8 whatever the Windows code page is (-I ignores PYTHONUTF8).
 # shellcheck disable=SC2086
-out="$(printf '%s' "$input" | $py -I "$engine" hook "$harness" "$event")"
+out="$(printf '%s' "$input" | $py -I -X utf8 "$engine" hook "$harness" "$event")"
 rc=$?
-case "$out" in
-  "{"*) ;;
-  *) fail "the engine gave no answer (exit $rc)." ;;
-esac
+[ -n "$out" ] || fail "the engine gave no answer (exit $rc)."
 [ "$rc" -eq 0 ] || fail "the engine exited with $rc."
-printf '%s\n' "$out"
-exit 0
+
+# Forward only an answer in one of the exact shapes the engine writes (harness.OUTPUT_SHAPES):
+# compact ASCII JSON. A harness ignores output it cannot parse, so anything else is a failure.
+s='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
+warn="\\{\"systemMessage\":$s\\}"
+case "$event:$harness" in
+  pre-tool:antigravity)
+    shapes=("\\{\"decision\":\"allow\"\\}" "\\{\"decision\":\"deny\",\"reason\":$s\\}") ;;
+  pre-tool:*)
+    shapes=("\\{\\}" "\\{\"hookSpecificOutput\":\\{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":$s\\}\\}") ;;
+  stop:antigravity|subagent-stop:antigravity)
+    shapes=("\\{\\}" "\\{\"decision\":\"continue\",\"reason\":$s\\}" "$warn") ;;
+  stop:*|subagent-stop:*)
+    shapes=("\\{\\}" "\\{\"decision\":\"block\",\"reason\":$s\\}" "$warn") ;;
+  session-start:*)
+    shapes=("\\{\\}" "\\{\"hookSpecificOutput\":\\{\"hookEventName\":\"SessionStart\",\"additionalContext\":$s\\}\\}" "$warn") ;;
+  *) fail "unknown hook event '$event'." ;;
+esac
+for shape in "${shapes[@]}"; do
+  if [[ "$out" =~ ^${shape}$ ]]; then
+    printf '%s\n' "$out"
+    exit 0
+  fi
+done
+fail "the engine's answer is not a valid $harness $event response (exit $rc)."

@@ -18,6 +18,13 @@ POLICY_HOME = ENGINE_DIR.parent                          # .hallgoose (this inst
 DEFAULT_TIMEOUT = 8.0
 
 
+def read_stdin() -> bytes:
+    """The raw bytes on stdin. Never the text layer: with -I, Python ignores PYTHONIOENCODING and
+    decodes stdin in the locale's code page (cp1252 on most Windows machines), which mangles UTF-8."""
+    stream = getattr(sys.stdin, "buffer", None)
+    return stream.read() if stream is not None else sys.stdin.read().encode("utf-8")
+
+
 def _emit(v: V.Verdict) -> None:
     sys.stdout.write(json.dumps(v.to_json()) + "\n")
     sys.stdout.flush()
@@ -40,12 +47,12 @@ def guard(policy_dir: str | None, timeout: float) -> int:
     timer.daemon = True
     timer.start()
     try:
-        raw = sys.stdin.read()
+        raw = read_stdin()
         if os.environ.get("HALLGOOSE_DEBUG_HANG"):   # test hook for the watchdog
             time.sleep(float(os.environ["HALLGOOSE_DEBUG_HANG"]))
         try:
-            req = json.loads(raw)
-        except ValueError:
+            req = json.loads(raw.decode("utf-8-sig"))
+        except ValueError:   # UnicodeDecodeError is a ValueError too
             v = V.deny("bad-request", "the hook input is not valid JSON; blocking (fail closed).", V.INTERNAL)
         else:
             from .engine import decide
@@ -68,13 +75,13 @@ def hook(harness: str, event: str, timeout: float) -> int:
     state = {"done": False}
 
     def out(obj: dict) -> None:
-        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.write(H.dump(obj) + "\n")
         sys.stdout.flush()
 
     def timed_out() -> dict:
         v = V.deny("timeout", f"the hallgoose hook did not decide within {timeout:g}s; blocking (fail closed).", V.INTERNAL)
         if event in H.STOP_EVENTS or event == "session-start":
-            return {"systemMessage": v.reason}
+            return H.warning(v.reason)
         return H.render(harness, "pre-tool", v)
 
     def on_timeout():
@@ -88,7 +95,10 @@ def hook(harness: str, event: str, timeout: float) -> int:
     timer = threading.Timer(timeout, on_timeout)
     timer.daemon = True
     timer.start()
-    raw = sys.stdin.read()
+    try:
+        raw = read_stdin()
+    except Exception as e:  # noqa: BLE001 - an unreadable stdin is a bad payload, not a crash of the hook
+        raw = f"<stdin unreadable: {type(e).__name__}>"
     if os.environ.get("HALLGOOSE_DEBUG_HANG"):   # test hook for the watchdog
         time.sleep(float(os.environ["HALLGOOSE_DEBUG_HANG"]))
     result = H.handle(harness, event, raw)

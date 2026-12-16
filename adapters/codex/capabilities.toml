@@ -8,7 +8,7 @@ shell = true            # Bash: tool_input.command
 write = true            # apply_patch (also matched as Edit / Write): every Add/Update/Delete/Move path in the patch
 write_multi_path = true # one patch can touch several files; every path is judged
 mcp = true              # mcp__<server>__<tool>, tool_input as the arguments
-subagent = false        # Codex spawns its configured agents without a tool call to intercept
+subagent = false        # not implemented yet: see [not_implemented]
 stop = true             # Stop and SubagentStop run the stop step; "block" sends the agent back
 session_start = true
 
@@ -24,4 +24,11 @@ engine_crash = "deny"
 engine_timeout = "deny"
 python_missing = "deny"
 hook_not_started = "fails-open"   # also an untrusted or changed hook: doctor checks trust
-unsupported_output = "fails-open" # Codex lets a call through on unsupported output fields; the engine prints only supported ones
+unsupported_output = "fails-open" # Codex lets a call through on unsupported output fields; the engine prints only supported ones,
+                                  # and the wrapper forwards only the exact shapes the engine writes
+
+# Every intercept flag that is false is listed in exactly one of the two tables below.
+[not_implemented]   # the harness offers it; this adapter does not use it yet
+subagent = "PreToolUse can match spawn_agent (alias Agent), but its tool_input is not documented, so the adapter does not judge it yet"
+
+[unsupported]       # the harness offers no way to do it

@@ -7,9 +7,9 @@ install_dir = ".claude"
 hook_config = ".claude/settings.json"
 
 [intercept]
-shell = true            # Bash: tool_input.command
+shell = true            # Bash and PowerShell (the Windows shell tool): tool_input.command
 write = true            # Write, Edit, MultiEdit (file_path), NotebookEdit (notebook_path)
-write_multi_path = false  # one path per tool call
+write_multi_path = false  # see [unsupported]
 mcp = true              # mcp__<server>__<tool>, tool_input as the arguments
 subagent = true         # Task / Agent: tool_input.subagent_type (general-purpose when missing)
 stop = true             # Stop and SubagentStop run the stop step; "block" sends the agent back
@@ -25,3 +25,9 @@ engine_crash = "deny"          # every engine error becomes a deny
 engine_timeout = "deny"        # the engine's own 8 s watchdog, below the 30 s hook timeout
 python_missing = "deny"        # the wrapper denies with the fix
 hook_not_started = "fails-open"  # a hook Claude Code never starts cannot deny; doctor's canary catches it
+
+# Every intercept flag that is false is listed in exactly one of the two tables below.
+[not_implemented]   # the harness offers it; this adapter does not use it yet
+
+[unsupported]       # the harness offers no way to do it
+write_multi_path = "each write tool names one file"

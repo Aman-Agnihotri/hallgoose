@@ -48,13 +48,37 @@ try {
     $payload = [Console]::In.ReadToEnd()
     $env:HALLGOOSE_ROOT = $root
     $exe = $py[0]; $pre = @($py | Select-Object -Skip 1)
-    $out = $payload | & $exe @pre -I $engine hook $Harness $Event
+    # -X utf8: the payload is UTF-8 whatever the Windows code page is (-I ignores PYTHONUTF8).
+    $out = $payload | & $exe @pre -I -X utf8 $engine hook $Harness $Event
     $rc = $LASTEXITCODE
     $text = ($out | Out-String).Trim()
-    if (-not $text.StartsWith("{")) { Fail "the engine gave no answer (exit $rc)." }
+    if (-not $text) { Fail "the engine gave no answer (exit $rc)." }
     if ($rc -ne 0) { Fail "the engine exited with $rc." }
-    [Console]::Out.WriteLine($text)
-    exit 0
+
+    # Forward only an answer in one of the exact shapes the engine writes (harness.OUTPUT_SHAPES):
+    # compact ASCII JSON. A harness ignores output it cannot parse, so anything else is a failure.
+    $s = '"(?:[^"\\\x00-\x1f\x7f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
+    $warn = '\{"systemMessage":' + $s + '\}'
+    $key = "${Event}:${Harness}"
+    if ($key -eq "pre-tool:antigravity") {
+        $shapes = @('\{"decision":"allow"\}', ('\{"decision":"deny","reason":' + $s + '\}'))
+    } elseif ($Event -eq "pre-tool") {
+        $shapes = @('\{\}', ('\{"hookSpecificOutput":\{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":' + $s + '\}\}'))
+    } elseif ($Event -in @("stop", "subagent-stop")) {
+        $verb = if ($Harness -eq "antigravity") { "continue" } else { "block" }
+        $shapes = @('\{\}', ('\{"decision":"' + $verb + '","reason":' + $s + '\}'), $warn)
+    } elseif ($Event -eq "session-start") {
+        $shapes = @('\{\}', ('\{"hookSpecificOutput":\{"hookEventName":"SessionStart","additionalContext":' + $s + '\}\}'), $warn)
+    } else {
+        Fail "unknown hook event '$Event'."
+    }
+    foreach ($shape in $shapes) {
+        if ($text -cmatch ('\A' + $shape + '\z')) {
+            [Console]::Out.WriteLine($text)
+            exit 0
+        }
+    }
+    Fail "the engine's answer is not a valid $Harness $Event response (exit $rc)."
 } catch {
     Fail "the PowerShell wrapper failed ($($_.Exception.GetType().Name))."
 }

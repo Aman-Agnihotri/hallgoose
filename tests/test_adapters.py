@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tomllib
 import unittest
@@ -25,6 +26,7 @@ HARNESSES = ("claude", "codex", "antigravity")
 INSTALL_DIR = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}
 HOOK_CONFIG = {"claude": "settings.json", "codex": "hooks.json", "antigravity": "hooks.json"}
 CLEAN_ENV = ("CLAUDE_PROJECT_DIR", "HALLGOOSE_ROOT", "HALLGOOSE_PYTHON", "HALLGOOSE_DEBUG_HANG", "HALLGOOSE_TIMEOUT")
+H_MAX_BLOCKS = 5       # verify.MAX_ATTEMPTS - 1: blocked stops before the cap lets one through
 RULE_TAG = re.compile(r"\[([A-Za-z0-9_.-]+)\]\s*$")
 
 
@@ -49,14 +51,22 @@ def wrapper(project: Project, h: str) -> Path:
 
 
 def call(project: Project, h: str, event: str, payload, env=None, cwd=None):
-    """Runs the installed wrapper exactly as the harness would. Returns (parsed stdout, process)."""
+    """Runs the installed wrapper exactly as the harness would. Returns (parsed stdout, process).
+    A bytes payload is sent as those exact bytes (harnesses send raw UTF-8)."""
     e = {k: "" for k in CLEAN_ENV}
     e["HALLGOOSE_HOME"] = project.home
     if env:
         e.update(env)
-    raw = payload if isinstance(payload, str) else json.dumps(payload)
     hook_cwd = cwd or (str(Path(project.root) / ".agents") if h == "antigravity" else project.root)
-    p = run([BASH, wrapper(project, h).as_posix(), h, event], hook_cwd, env=e, input=raw)
+    cmd = [BASH, wrapper(project, h).as_posix(), h, event]
+    if isinstance(payload, bytes):
+        full = os.environ.copy()
+        full.update(e)
+        b = subprocess.run(cmd, cwd=hook_cwd, env=full, input=payload, capture_output=True, timeout=120)
+        p = subprocess.CompletedProcess(cmd, b.returncode, b.stdout.decode("utf-8", "replace"), b.stderr.decode("utf-8", "replace"))
+    else:
+        raw = payload if isinstance(payload, str) else json.dumps(payload)
+        p = run(cmd, hook_cwd, env=e, input=raw)
     try:
         out = json.loads(p.stdout)
     except ValueError:
@@ -92,7 +102,9 @@ def payload_for(h: str, case, root: str):
     if h in ("claude", "codex"):
         base = dict(common_claude, tool_use_id="t1")
         if kind == "shell":
-            return dict(base, tool_name="Bash", tool_input={"command": req["command"]})
+            # Claude Code's PowerShell tool takes the same input; alternate the two over the cases.
+            tool = "PowerShell" if h == "claude" and case.line % 2 else "Bash"
+            return dict(base, tool_name=tool, tool_input={"command": req["command"]})
         if kind == "mcp":
             return dict(base, tool_name=req["tool"] or "mcp__", tool_input=req.get("arguments") or {}) if req["tool"] else None
         if kind == "write" and h == "claude":
@@ -167,6 +179,8 @@ class EveryCaseThroughEveryWrapper(unittest.TestCase):
                     if out is None:
                         failures.append(f"{h} {c.id}: no JSON (exit {proc.returncode}): {proc.stdout!r} {proc.stderr!r}")
                         continue
+                    if not H.valid_output(h, "pre-tool", proc.stdout.strip()):
+                        failures.append(f"{h} {c.id}: output is not in an exact forwarded shape: {proc.stdout[:200]!r}")
                     d, rule = decision(h, out)
                     if d != c.expect or (c.expect == "deny" and c.rule != "-" and rule != c.rule) or proc.returncode != 0:
                         failures.append(f"{h} {c.id} (line {c.line}): got {d}/{rule} exit {proc.returncode}, want {c.expect}/{c.rule}: {json.dumps(out)[:300]}")
@@ -247,7 +261,33 @@ class WrappersFailClosed(unittest.TestCase):
         for h in HARNESSES:
             with self.subTest(h=h):
                 out, proc = call(self.p, h, "pre-tool", self.payload(h), env={"HALLGOOSE_PYTHON": junk})
-                self.assert_denied(h, out, proc, "no answer")
+                self.assert_denied(h, out, proc, "not a valid")
+
+    def test_malformed_engine_output_is_never_forwarded(self):
+        allow_ag = '{"decision":"allow"}'
+        bad = {
+            "claude": ['{"decision":"allow"', '{}garbage', '{} {}', '{}\n{}', allow_ag, '{ }',
+                       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}',
+                       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"a\\x"}}',
+                       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"a\tb"}}'],
+            "antigravity": ['{}', '{"decision":"allow"', '{"decision":"allow"}x', '{"decision":"maybe"}',
+                            '{"decision":"deny","reason":"unterminated}', '{"decision":"allow","extra":1}'],
+        }
+        bad["codex"] = bad["claude"]
+        for h, outputs in bad.items():
+            for text in outputs:
+                with self.subTest(h=h, text=text):
+                    py = self.fake_python('case "$*" in *"-c "*) exit 0 ;; esac\nprintf \'%s\' "$HALLGOOSE_FAKE_OUT"\n')
+                    out, proc = call(self.p, h, "pre-tool", self.payload(h), env={"HALLGOOSE_PYTHON": py, "HALLGOOSE_FAKE_OUT": text})
+                    self.assert_denied(h, out, proc, "not a valid")
+        # On a stop, a malformed answer becomes a warning that lets the agent stop.
+        for h in HARNESSES:
+            with self.subTest(h=h, event="stop"):
+                py = self.fake_python('case "$*" in *"-c "*) exit 0 ;; esac\nprintf \'%s\' \'{"decision":"block"\'\n')
+                out, proc = call(self.p, h, "stop", {"cwd": self.p.root, "workspacePaths": [self.p.root]}, env={"HALLGOOSE_PYTHON": py})
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(list(out), ["systemMessage"], out)
+                self.assertIn("not a valid", out["systemMessage"])
 
     def test_engine_missing(self):
         (self.p.hg / "bin" / "hallgoose").unlink()
@@ -337,6 +377,41 @@ class Translation(unittest.TestCase):
                 bad, _ = self.claude(tool, {key: os.path.join(self.p.root, "apps", "n.md")})
                 self.assertEqual(decision("claude", bad), ("deny", "outside-scope"))
 
+    def test_claude_powershell_tool_is_guarded(self):
+        for cmd, want in (("Get-ChildItem docs", ("allow", "")),
+                          ("git push origin main", ("deny", "git-push")),
+                          ("Set-Content apps/api/x.txt t", ("deny", "shell-content-write")),
+                          ("Remove-Item -Recurse .hallgoose", ("deny", None))):
+            with self.subTest(cmd=cmd):
+                out, proc = self.claude("PowerShell", {"command": cmd, "description": "d"})
+                d, rule = decision("claude", out)
+                self.assertEqual(d, want[0], out)
+                if want[1] is not None:
+                    self.assertEqual(rule, want[1], out)
+
+    def test_raw_utf8_payloads(self):
+        # Harnesses send raw UTF-8. On Windows, Python's isolated mode would read stdin in the
+        # code page (cp1252) and turn 'café' into 'cafÃ©', so a permitted file would be denied.
+        root = self.p.root.replace("\\", "/")
+        for h in HARNESSES:
+            for name, want in (("docs/café.md", "allow"), ("apps/café.md", "deny")):
+                with self.subTest(h=h, name=name):
+                    target = f"{root}/{name}"
+                    if h == "claude":
+                        pl = {"cwd": self.p.root, "tool_name": "Write", "tool_input": {"file_path": target, "content": "é"}}
+                    elif h == "codex":
+                        pl = {"cwd": self.p.root, "tool_name": "apply_patch",
+                              "tool_input": {"command": f"*** Begin Patch\n*** Add File: {name}\n+é\n*** End Patch\n"}}
+                    else:
+                        pl = {"workspacePaths": [self.p.root], "cwd": self.p.root,
+                              "toolCall": {"name": "write_file", "args": {"Path": target, "Content": "é"}}}
+                    raw = json.dumps(pl, ensure_ascii=False).encode("utf-8")
+                    self.assertIn("café".encode("utf-8"), raw)
+                    out, proc = call(self.p, h, "pre-tool", raw)
+                    self.assertEqual(decision(h, out)[0], want, f"{out} {proc.stderr}")
+                    if want == "deny":
+                        self.assertIn("caf\\u00e9", proc.stdout)      # ASCII-only output, the name intact
+
     def test_claude_task_without_type_is_general_purpose(self):
         out, _ = self.claude("Task", {"prompt": "p"})
         self.assertEqual(decision("claude", out), ("deny", "subagent-type"))
@@ -380,6 +455,19 @@ class Translation(unittest.TestCase):
             ("invoke_subagent", {"Subagents": "implementer"}, "deny", "subagent-shape"),
             ("invoke_subagent", {}, "deny", "subagent-shape"),
             ("invoke_subagent", {"Subagents": [{"TypeName": "implementer", "Workspace": "/elsewhere"}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": [{"TypeName": "architect", "Workspace": ""}]}, "allow", ""),
+            # Both shapes at once is ambiguous, even when one of them would be allowed.
+            ("invoke_subagent", {"TypeName": "implementer", "Subagents": [{"TypeName": "rogue"}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"TypeName": "implementer", "Subagents": []}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": []}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": ["implementer"]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": [{"TypeName": "architect", "Subagents": [{"TypeName": "rogue"}]}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": [{"TypeName": ["architect"]}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"TypeName": 3}, "deny", "subagent-shape"),
+            # A Workspace that is not a string is malformed, not "no override".
+            ("invoke_subagent", {"Subagents": [{"TypeName": "architect", "Workspace": None}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"Subagents": [{"TypeName": "architect", "Workspace": ["/elsewhere"]}]}, "deny", "subagent-shape"),
+            ("invoke_subagent", {"TypeName": "architect", "Workspace": {"path": "/x"}}, "deny", "subagent-shape"),
             ("define_subagent", {"name": "x"}, "deny", "subagent-define"),
         )
         for name, args, want, rule in cases:
@@ -415,10 +503,10 @@ class StopAndSessionStart(unittest.TestCase):
         for h in HARNESSES:
             install_adapter(self.p, h)
 
-    def stop(self, h, event="stop", key="k1"):
+    def stop(self, h, event="stop", key="k1", env=None):
         pl = {"cwd": self.p.root, "session_id": key, "conversationId": key, "workspacePaths": [self.p.root],
               "stop_hook_active": False, "executionNum": 1}
-        return call(self.p, h, event, pl)
+        return call(self.p, h, event, pl, env=env)
 
     def test_locked_worktree_stops_freely(self):
         for h in HARNESSES:
@@ -439,12 +527,67 @@ class StopAndSessionStart(unittest.TestCase):
                     want = "continue" if h == "antigravity" else "block"
                     self.assertEqual(out.get("decision"), want, out)
                     self.assertIn("secret", out["reason"].lower())
-                    # The attempt counter caps the loop: the stop goes through at the cap.
-                    for _ in range(10):
-                        out, _ = self.stop(h, event, key=f"{h}-{event}")
-                        if out == {}:
-                            break
-                    self.assertEqual(out, {})
+                    self.assert_capped(h, event, key=f"{h}-{event}", first_blocked=1)
+
+    def assert_capped(self, h, event, key, first_blocked, env=None):
+        """The stop is sent back until the cap, then goes through with a warning, whatever the cause."""
+        want = "continue" if h == "antigravity" else "block"
+        blocked = first_blocked
+        while True:
+            out, proc = self.stop(h, event, key=key, env=env)
+            self.assertEqual(proc.returncode, 0)
+            if out.get("decision") != want:
+                break
+            blocked += 1
+            self.assertLess(blocked, 20, "the stop step never let the agent stop")
+        self.assertEqual(blocked, H_MAX_BLOCKS, out)
+        self.assertEqual(list(out), ["systemMessage"], out)
+        self.assertIn("stop-attempt-cap", out["systemMessage"])
+        # The count starts again for the next stop.
+        out, _ = self.stop(h, event, key=key, env=env)
+        self.assertEqual(out.get("decision"), want, out)
+
+    def test_cap_holds_when_the_policy_is_broken(self):
+        (self.p.hg / "config.toml").write_text("this is = not toml [", encoding="utf-8")
+        self.p.write(".hallgoose/scope-active.txt", "# hallgoose scope: docs\ndocs/**\n")
+        for h in HARNESSES:
+            with self.subTest(h=h):
+                out, _ = self.stop(h, key=f"broken-{h}")
+                self.assertIn("policy-error", json.dumps(out))
+                self.assert_capped(h, "stop", key=f"broken-{h}", first_blocked=1)
+
+    def test_counter_failures_let_the_agent_stop(self):
+        (self.p.hg / "config.toml").write_text("this is = not toml [", encoding="utf-8")
+        self.p.write(".hallgoose/scope-active.txt", "# hallgoose scope: docs\ndocs/**\n")
+        not_a_dir = Path(self.p.tmp) / "home-is-a-file"
+        not_a_dir.write_text("x", encoding="utf-8")
+        for h in HARNESSES:
+            with self.subTest(h=h, why="no state folder"):
+                out, proc = self.stop(h, key=f"nostate-{h}", env={"HALLGOOSE_HOME": str(not_a_dir)})
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(list(out), ["systemMessage"], out)
+                self.assertIn("stop-attempt-store", out["systemMessage"])
+            with self.subTest(h=h, why="cannot save"):
+                from unittest import mock
+                err = H.AttemptStoreError("cannot save the stop attempt counter (OSError)")
+                with mock.patch.object(H, "record_attempt", side_effect=err), \
+                        mock.patch.dict(os.environ, {"HALLGOOSE_HOME": self.p.home}):
+                    out = H.handle(h, "stop", json.dumps({"cwd": self.p.root, "workspacePaths": [self.p.root],
+                                                          "session_id": "s", "conversationId": "s"}), env={})
+                self.assertEqual(list(out), ["systemMessage"], out)
+                self.assertIn("stop-attempt-store", out["systemMessage"])
+                self.assertIn("policy-error", out["systemMessage"])     # the person still sees what failed
+        # A counter that exists but cannot be read is not a fresh start.
+        for h in HARNESSES:
+            with self.subTest(h=h, why="corrupt"):
+                key = f"corrupt-{h}"
+                self.stop(h, key=key)
+                files = list(Path(self.p.home).rglob(f"stop-{h}-{key}.n"))
+                self.assertEqual(len(files), 1)
+                files[0].write_text("not a number", encoding="utf-8")
+                out, _ = self.stop(h, key=key)
+                self.assertEqual(list(out), ["systemMessage"], out)
+                self.assertIn("stop-attempt-store", out["systemMessage"])
 
     def test_clean_branch_stops(self):
         self.p.bin("set-scope", "docs", "--branch")
@@ -478,9 +621,9 @@ class HookConfigs(unittest.TestCase):
     def test_claude_matcher(self):
         cfg = self.config("claude")["hooks"]
         m = re.compile(cfg["PreToolUse"][0]["matcher"])
-        for tool in ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Task", "Agent", "mcp__github__get_issue"):
+        for tool in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Task", "Agent", "mcp__github__get_issue"):
             self.assertTrue(m.search(tool), tool)
-        for tool in ("TodoWrite", "Read", "Glob", "Grep", "WebFetch", "BashOutput", "NotebookRead", "ExitPlanMode"):
+        for tool in ("TodoWrite", "Read", "Glob", "Grep", "WebFetch", "BashOutput", "NotebookRead", "ExitPlanMode", "PowerShellOutput"):
             self.assertFalse(m.search(tool), tool)
         for event in ("PreToolUse", "Stop", "SubagentStop", "SessionStart"):
             cmd = cfg[event][0]["hooks"][0]["command"]
@@ -527,12 +670,56 @@ class HookConfigs(unittest.TestCase):
                 self.assertIsInstance(caps["intercept"][k], bool)
             self.assertEqual(caps["failure"]["engine_crash"], "deny")
             self.assertEqual(caps["failure"]["python_missing"], "deny")
+            # Every gap says whether the harness lacks it or this adapter does not use it yet.
+            gaps = {k for k, v in caps["intercept"].items() if v is False}
+            todo, cannot = set(caps["not_implemented"]), set(caps["unsupported"])
+            self.assertEqual(todo & cannot, set(), h)
+            self.assertEqual(todo | cannot, gaps, h)
+        self.assertIn("spawn_agent", capabilities("codex")["not_implemented"]["subagent"])
+        self.assertIn("SessionStart", capabilities("antigravity")["not_implemented"]["session_start"])
 
     def test_adapter_folders_are_guard_files(self):
         from hallgoose.policy import load_policy
         pol = load_policy(CORE / "hallgoose")
         for d in INSTALL_DIR.values():
             self.assertEqual(pol.category(f"{d}/hooks/hallgoose-hook.sh")[0], "guard", d)
+
+
+class StdinIsReadAsUtf8Bytes(unittest.TestCase):
+    """The P2 Windows bug without Windows: a cp1252 text layer on stdin must not be used."""
+
+    def run_hook(self, raw: bytes, root: str) -> dict:
+        import io
+        from contextlib import redirect_stdout
+        from hallgoose import cli
+        stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252")
+        buf = io.StringIO()
+        old_in = sys.stdin
+        sys.stdin = stdin
+        try:
+            with redirect_stdout(buf):
+                self.assertEqual(cli.hook("claude", "pre-tool", 30.0), 0)
+        finally:
+            sys.stdin = old_in
+        text = buf.getvalue().strip()
+        self.assertTrue(text.isascii(), text)
+        self.assertTrue(H.valid_output("claude", "pre-tool", text), text)
+        return json.loads(text)
+
+    def test_cp1252_stdin_layer_is_bypassed(self):
+        p = Project()
+        self.addCleanup(p.close)
+        p.bin("set-scope", "docs", "--branch")
+        target = os.path.join(p.root, "docs", "café.md")
+        raw = json.dumps({"cwd": p.root, "tool_name": "Write", "tool_input": {"file_path": target}}, ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self.run_hook(raw, p.root), {})
+        bom = b"\xef\xbb\xbf" + raw
+        self.assertEqual(self.run_hook(bom, p.root), {})
+
+    def test_invalid_utf8_is_a_bad_payload(self):
+        out = H.handle("claude", "pre-tool", b'{"tool_name": "Bash", "tool_input": {"command": "ls \xff"}}', env={})
+        self.assertEqual(decision("claude", out), ("deny", "hook-payload"))
+        self.assertIn("not UTF-8", json.dumps(out))
 
 
 class PatchPaths(unittest.TestCase):
