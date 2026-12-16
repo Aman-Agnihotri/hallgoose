@@ -461,46 +461,57 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 
 - Three kinds of owned file. A plain copy is recorded with its checksum, with line endings normalised so a CRLF checkout is not an edit. `AGENTS.md`, `CLAUDE.md`, `.gitattributes` and `.codex/config.toml` hold one marked block per package. The JSON hook configs (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`) are merged: hallgoose owns only its own entries, so a project's own hooks and settings stay, and removing an adapter takes out exactly what it added. Blocks stay in package order, so removing and re-adding an adapter gives the same file.
 - `--adopt` replaces a plain file (showing the diff) and merges into a JSON or TOML file. Blocks in `AGENTS.md`, `CLAUDE.md` and `.gitattributes` need no `--adopt`, since nothing outside them changes. `.codex/config.toml` does, since its block changes Codex's permissions; a file that already sets `default_permissions` is refused.
-- Every command plans first and writes second. Any problem stops the plan with nothing written; a failed write restores every file already written.
+- Every command plans first and writes second, as one transaction (see the installer guarantees below).
 - `add` and `upgrade` from inside a project (`.hallgoose/bin/hallgoose ... --from <kit>`) run the kit's own installer, so a newer kit never depends on an older installed copy of the code. `remove` and `uninstall` need only the manifest.
 - Each adapter's `capabilities.toml` installs as `.hallgoose/adapters/<harness>.toml`, the copy doctor reads.
 - `.gitattributes` keeps the installed scripts LF (and the Codex PowerShell wrapper CRLF), so a Windows clone with `core.autocrlf` cannot break bash.
-- The installer sets `core.hooksPath` to `.githooks` in the clone it runs in, and `uninstall` unsets it. Other clones set it once; doctor checks it.
+- The installer sets `core.hooksPath` to `.githooks` in the clone it runs in when nothing else is set, and `uninstall` unsets it when hallgoose set it (see below). Other clones set it once; doctor checks it.
 - `uninstall` also removes the per-worktree state hallgoose wrote (`scope-active.txt`, `role-active.txt`, `.canary` and `.canary.<cockpit>`) and keeps `roles.local.toml`, which is the person's.
 
-**Decisions from the phase 3 review (Aman, 2026-12-16)**
+**Installer guarantees (phase 3, as built)**
 
-- *Policy files are the project's, and upgrades never take a customisation away* (option B). `.hallgoose/config.toml`, `roles.toml`, `deny-commands.txt`, `mcp-policy.txt` and `scopes/*.txt` are "seed" files: the kit ships a default, the project may change it. The kit's shipped copy of each lives in `.hallgoose/defaults/`, which is under `.hallgoose/**` and so a guard file (agents cannot write it; policy cases check it). The manifest records, per seed, the checksum of the default it was last reconciled with.
-  - Untouched (the file still equals the default it got): upgrade replaces it with the new default.
-  - Customised (or deleted on purpose): upgrade keeps it byte for byte, shows the diff from the kit default the project last acknowledged to the new one, and records that as `pending` in the manifest, with the old default's text as its base. Later upgrades keep the base, so the pending diff grows; it is never silently dropped. It clears only when someone runs `hallgoose policy acknowledge <file>`, when the file comes to equal the new default, or when the kit's default goes back to the base. `hallgoose policy status` and `policy diff` show it, and doctor reports it as needing attention.
-  - Before an upgrade (or install) finishes, the new engine loads the policy it would leave behind from a scratch copy. If any of it fails to load, the upgrade stops and nothing is written.
-  - Doctor tells the two apart: a customised policy file is the project's choice (shown, not a problem); a missing or edited kit file, including a default in `.hallgoose/defaults/`, is damage.
-  - `uninstall` deletes an untouched policy file and keeps a customised one, and never touches a scope file the project created. `roles.local.toml` is entirely outside this: never seeded, never compared, never part of the validation.
-- *Git configuration is checked, transactional and ownership-aware.* Every git call's result is checked; a failure stops the command. `core.hooksPath` is set only when no value is configured at any level (a clone, global or system value is left alone, with a warning), and hallgoose records that it set it (`hallgoose.ownsHooksPath`). The config step runs after the file writes, and if it fails every written file is restored. `uninstall` unsets `core.hooksPath` only if hallgoose set it and no other worktree of the same clone still has hallgoose installed, because worktrees share the clone's config.
-- *Scripts are committed executable.* With `core.fileMode` false (Windows), git records new files as `100644` and a Linux clone would skip the hooks. The installer marks every script the manifest calls executable in git's index (intent-to-add for new ones, so nothing is staged; `update-index --chmod=+x` for tracked ones), the pre-commit check and CI block a hallgoose script recorded as `100644`, and doctor checks the bit on disk and in the index.
-- *User text is kept byte for byte.* Marked blocks record the exact padding added around them, and removing a block takes out exactly that, so trailing blank lines and a missing final newline survive. Files are decoded as strict UTF-8 (a BOM is kept); anything else is refused before any write. A merged JSON file the project already had is restored exactly on removal when its own entries are unchanged.
-- *git output is decoded as UTF-8 everywhere* (the shared `gitutil` helpers), never with the locale, so a folder such as `café` works on Windows.
+These were settled over four reviews of PR 6 (Aman, 2026-12-16). They describe the installer as it ships; the tests in `tests/test_install.py` hold one regression case for each.
 
-**Decisions from the second review (Aman, 2026-12-16, at 6f98801)**
+*Policy files are the project's, and upgrades never take a customisation away* (option B).
 
-- Restore copies of a project's own files never go into the repo: a JSON file's original bytes are kept in the worktree's git folder (`.git/hallgoose/originals/`), and the manifest records only which keys hallgoose added. Removal deletes only those keys, so a container the project had stays even where no copy exists.
-- Fixing a script's mode in the index uses `update-index --cacheinfo` with the index's own blob, so it never stages content.
-- Which scripts are executable is a fixed list, the same on every OS, and a test keeps it equal to the kit's own `100755` files.
-- When it cannot be established whether another worktree still has hallgoose (the worktree list fails, a worktree is out of reach), uninstall stops instead of assuming none.
-- CODEOWNERS coverage is checked for every scope file on the branch (an ownerless exception for one is a gap) and for every place a CODEOWNERS file could go. The template now owns `docs/CODEOWNERS` too.
+- `.hallgoose/config.toml`, `roles.toml`, `deny-commands.txt`, `mcp-policy.txt` and `scopes/*.txt` are "seed" files: the kit ships a default, the project may change it. The kit's shipped copy of each lives in `.hallgoose/defaults/`, which is under `.hallgoose/**` and so a guard file (agents cannot write it; policy cases check it). The manifest records, per seed, the checksum of the default it was last reconciled with.
+- Untouched (the file still equals the default it got): upgrade replaces it with the new default.
+- Customised (or deleted on purpose): upgrade keeps it byte for byte, shows the diff from the kit default the project last acknowledged to the new one, and records that as `pending` in the manifest, with the old default's text as its base. Later upgrades keep the base, so the pending diff grows; it is never silently dropped. It clears only when someone runs `hallgoose policy acknowledge <file>`, when the file comes to equal the new default, or when the kit's default goes back to the base. `hallgoose policy status` and `policy diff` show it (including for an adopted file the kit no longer ships), and doctor reports it as needing attention.
 - A customised policy file the kit stops shipping keeps its record and its pending change ("removed from the kit") until acknowledged; acknowledging makes it a plain project file.
-- Rollback restores permission bits, and intent-to-add entries are found with the repository's own empty-blob id, so SHA-256 repositories work.
+- Before an upgrade (or install) finishes, the new engine loads the policy it would leave behind from a scratch copy. If any of it fails to load, the upgrade stops and nothing is written.
+- Doctor tells the two apart: a customised policy file is the project's choice (shown, not a problem); a missing or edited kit file, including a default in `.hallgoose/defaults/`, is damage.
+- `uninstall` deletes an untouched policy file and keeps a customised one, and never touches a scope file the project created. `roles.local.toml` is entirely outside this: never seeded, never compared, never part of the validation.
 
-**Decisions from the third review (Aman, 2026-12-16, at f9bfe1d): one transaction for files, git state and permissions**
+*One transaction for files, git state and permissions.*
 
-- Every change the installer makes is planned first and checked before anything is written; the file writes, the git config step and the index step then run as one unit, and a failure in any of them rolls back all of them. A locked or unwritable git index fails the command: the index is saved before the step and restored if git refuses any update.
-- A file the installer overwrites keeps its permission bits (a private `0600` settings file stays `0600`); a new file gets the usual mode from the umask. Saved originals are private: the file is created `0600`, its folder `0700`.
-- If any file the installer would touch in the index has an unresolved merge conflict, it refuses before writing anything, so fixing a mode can never resolve a conflict.
-- A registered worktree whose folder is missing counts as uncertain even when git calls it prunable: uninstall stops until the person repairs it (`git worktree repair`) or prunes it (`git worktree prune`), because it may be on a drive that is not mounted.
+- Every command plans first and checks everything before it writes anything: ownership, hand edits, encodings, the policy, symbolic links, merge conflicts in the index, and whether other worktrees can be accounted for. Any problem stops it with nothing changed.
+- The file writes, the git config step and the index step then run as one unit. If any of them fails, every file is put back (contents and permission bits), the config is put back and the index is restored to the bytes saved before the step. A failing git command counts as having possibly changed the index (`git add` takes the paths it can and fails on the rest), so the index is compared and restored whenever it differs. A locked or unwritable index therefore fails the command cleanly.
+- Writes and restores are atomic: a new file next to the target, then a rename over it. That also puts back a read-only file, with its own mode.
+- A rollback that cannot put something back says so. The command reports which files were not restored, keeps their previous bytes in this worktree's git folder (`.git/hallgoose/rescue/`, `0600`), keeps the saved originals of the project's files, and never claims that everything was rolled back. Git config that could not be put back is named with the command to run.
+- Symbolic links (and Windows junctions) among the files the installer would write or remove, or among their folders, are refused before anything is written. Replacing a file would turn a link into a plain file (a `CLAUDE.md` that links to `AGENTS.md`, say), so the person replaces the link with a regular file first.
 - Deleting saved originals after a successful change is housekeeping: a failure there is a warning naming the file, never an error after the work is done.
-- A hook entry the project already had that is identical to hallgoose's stays the project's: the manifest records only what hallgoose added (`owned`), and removal takes out only that.
-- An intent-to-add entry is told apart from a really staged empty file by `git diff --cached`; only intent-to-add entries are ever dropped.
-- `policy diff` explains a pending change for an adopted scope the kit no longer ships, instead of showing no difference.
+
+*The project's own files and settings stay theirs.*
+
+- Marked blocks record the exact padding added around them, and removing a block takes out exactly that, so trailing blank lines and a missing final newline survive. Files are decoded as strict UTF-8 (a BOM is kept); anything else is refused before any write.
+- A merged JSON file the project already had is restored exactly on removal when its own entries are unchanged. Its original bytes are kept in this worktree's git folder (`.git/hallgoose/originals/`, `0600` files in a `0700` folder), never in the repo, because a settings file can hold private values. The manifest records only what hallgoose added (the keys it created and the entries it owns), so without that copy (another clone) removal takes out exactly those, a container the project had stays, and an entry the project already had that is identical to hallgoose's stays the project's.
+- A file the installer overwrites keeps its permission bits (a private `0600` settings file stays `0600`); a new file gets the usual mode from the umask.
+
+*Git configuration is checked and ownership-aware.*
+
+- Every git call's result is checked; a failure stops the command. git output is decoded as UTF-8 everywhere (the shared `gitutil` helpers), never with the locale, so a folder such as `café` works on Windows.
+- `core.hooksPath` is set only when no value is configured at any level (a clone, global or system value is left alone, with a warning), and hallgoose records that it set it (`hallgoose.ownsHooksPath`). `uninstall` unsets it only if hallgoose set it and no other worktree of the same clone still has hallgoose installed, because worktrees share the clone's config.
+- When that cannot be established, uninstall stops instead of assuming none: the worktree list fails, a worktree is out of reach, or a registered worktree's folder is missing, even when git calls it prunable (it may be on a drive that is not mounted). The person repairs it (`git worktree repair`) or prunes it (`git worktree prune`) first.
+
+*Scripts are committed executable, and the index only ever changes by mode.*
+
+- Which scripts are executable is a fixed list, the same on every OS, and a test keeps it equal to the kit's own `100755` files.
+- With `core.fileMode` false (Windows), git records new files as `100644` and a Linux clone would skip the hooks. So an untracked script becomes an intent-to-add entry with the bit (`git add --intent-to-add --chmod=+x`, nothing staged), an existing intent-to-add entry gets the bit the same way (so it stays an intent), and a tracked script gets the bit with the blob already in the index (`update-index --cacheinfo`), which never stages content. A script git ignores is left out of the index, with a note.
+- When hallgoose deletes a file it had marked that way, its intent-to-add entry goes too, so git status ends as it began. Intent-to-add entries are found with the repository's own empty-blob id (SHA-256 repositories work) and told apart from a really staged empty file by `git diff --cached`; only intent-to-add entries are ever dropped.
+- The installer refuses to touch the index while a file it would change there has an unresolved merge conflict, so fixing a mode can never resolve a conflict.
+- The pre-commit check and CI block a hallgoose script recorded as `100644`, and doctor checks the bit on disk and in the index. Their suggested repairs change only the mode (`update-index --cacheinfo`, or `git add --intent-to-add --chmod=+x` for an intent-to-add entry), never `--chmod` on a tracked path, which would also stage an unstaged edit.
+
+*CODEOWNERS* coverage is checked for every scope file on the branch (an ownerless exception for one is a gap) and for every place a CODEOWNERS file could go. The template owns `docs/CODEOWNERS` too.
 
 **Doctor, as built (phase 3)**
 
