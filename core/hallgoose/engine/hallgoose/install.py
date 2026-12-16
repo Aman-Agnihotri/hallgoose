@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
@@ -861,6 +862,9 @@ def _drop_backups(plan: Plan) -> list[str]:
 def _apply(plan: Plan) -> list:
     """Writes every planned change, or none: a failed write puts back everything already written.
     Returns what was written, so a later failing step can roll it back with _rollback."""
+    links = _link_problems(plan, None)
+    if links:
+        raise InstallError("; ".join(links))
     done: list[tuple[Path, bytes | None, int | None]] = []
     try:
         for rel, data in plan.writes.items():
@@ -1163,11 +1167,11 @@ def executables(manifest: dict) -> list[str]:
     return sorted(rel for rel, rec in manifest["files"].items() if rec.get("executable"))
 
 
-def index_entries(root: Path, rels: list[str]) -> dict[str, tuple[str, str]]:
-    """rel -> (mode, blob id) in git's index, for the tracked ones."""
+def index_entries(root: Path, rels: list[str], env: dict | None = None) -> dict[str, tuple[str, str]]:
+    """rel -> (mode, blob id) in git's index (or the index env names), for the tracked ones."""
     if not rels:
         return {}
-    rc, out, _ = _git(root, "ls-files", "-s", "-z", "--", *rels)
+    rc, out, _ = gitutil.run(str(root), "ls-files", "-s", "-z", "--", *rels, env=env)
     entries = {}
     if rc == 0:
         for item in out.split("\0"):
@@ -1198,17 +1202,17 @@ def unresolved(root: Path, rels: list[str]) -> list[str]:
     return sorted({item.split("\t", 1)[1] for item in out.split("\0") if "\t" in item})
 
 
-def intent_entries(root: Path, rels: list[str]) -> list[str]:
+def intent_entries(root: Path, rels: list[str], env: dict | None = None) -> list[str]:
     """The intent-to-add entries among rels: in the index with the empty blob, not in HEAD, and
     not staged as an added file (a really staged empty file shows up in 'diff --cached')."""
-    entries = index_entries(root, rels)
+    entries = index_entries(root, rels, env)
     if not entries:
         return []
     rc, empty, _ = gitutil.run(str(root), "hash-object", "-t", "blob", "--stdin", input=b"")   # SHA-1 or SHA-256 repo
     empty = empty.strip()
     if rc != 0 or not empty:
         return []
-    rc, staged, _ = _git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=A", "--", *entries)
+    rc, staged, _ = gitutil.run(str(root), "diff", "--cached", "--name-only", "-z", "--diff-filter=A", "--", *entries, env=env)
     if rc != 0:
         return []
     staged_set = {x for x in staged.split("\0") if x}
@@ -1260,40 +1264,86 @@ def plan_index(plan: Plan, manifest: dict) -> IndexStep:
     if not file_mode_kept(root):
         entries = index_entries(root, execs)
         new = [r for r in execs if r not in entries]
-        skipped = ignored(root, new)
-        if skipped:
-            plan.notes.append(f"{'skip':9} {', '.join(skipped)}: ignored by git, so not recorded in the index")
         wrong = {r: b for r, (m, b) in entries.items() if m != "100755"}
         # An intent-to-add entry gets the bit through 'git add -N' again, which keeps the intent;
         # --cacheinfo with its empty blob would stage an empty file in its place.
         pending = set(intent_entries(root, sorted(wrong)))
-        step.intents = sorted([r for r in new if r not in skipped] + [r for r in wrong if r in pending])
+        step.intents = sorted(new + [r for r in wrong if r in pending])
         step.modes = {r: b for r, b in wrong.items() if r not in pending}
     step.drops = intent_entries(root, deleted)
     return step
 
 
-def ignored(root: Path, rels: list[str]) -> list[str]:
-    """The untracked paths among rels that git ignores (git add would refuse them)."""
+def ignore_rules(root: Path, rels: list[str]) -> dict[str, str]:
+    """The untracked paths among rels that git ignores (so they would never be committed), each
+    with the rule that ignores it ('.gitignore:3: .claude/'). Tracked files are never ignored."""
     if not rels:
-        return []
-    rc, out, err = gitutil.run(str(root), "check-ignore", "-z", "--stdin", input="\0".join(rels).encode("utf-8") + b"\0")
+        return {}
+    rc, out, err = gitutil.run(str(root), "check-ignore", "-v", "-z", "--stdin",
+                               input="\0".join(rels).encode("utf-8") + b"\0")
     if rc not in (0, 1):
         raise InstallError(f"git cannot check its ignore rules ({err or f'exit {rc}'}); nothing was changed")
-    return sorted(x for x in out.split("\0") if x)
+    f = out.split("\0")
+    return {f[i + 3]: f"{f[i]}:{f[i + 1]}: {f[i + 2]}" for i in range(0, len(f) - 3, 4) if f[i + 3]}
+
+
+def ignored(root: Path, rels: list[str]) -> list[str]:
+    return sorted(ignore_rules(root, rels))
+
+
+_NAME_SURROGATE = 0x20000000     # Windows reparse tags with this bit stand for another name: symlinks, junctions
+
+
+def _is_link(p: Path) -> bool:
+    """A symbolic link, or on Windows any name-surrogate reparse point (a junction, say).
+    Path.is_junction only exists from Python 3.12, so this reads the reparse tag itself."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE)
 
 
 def symlinked(root: Path, rels) -> list[str]:
-    """The paths among rels that are, or lie inside, a symbolic link (or a Windows junction)."""
+    """The paths among rels that are, or lie inside, a symbolic link or a Windows junction."""
     bad = []
     for rel in sorted(set(rels)):
         p = root
         for part in rel.split("/"):
             p = p / part
-            if p.is_symlink() or getattr(p, "is_junction", lambda: False)():
+            if _is_link(p):
                 bad.append(rel)
                 break
     return bad
+
+
+def _link_problems(plan: Plan, manifest: dict | None) -> list[str]:
+    rels = set(plan.writes) | set(executables(manifest) if manifest is not None else [])
+    return [f"{rel} is a symbolic link (or inside one). Hallgoose writes a file by replacing it, which would turn the "
+            "link into a plain file; replace the link with a regular file and run this again" for rel in symlinked(plan.root, rels)]
+
+
+def _ignore_problems(plan: Plan, manifest: dict | None) -> list[str]:
+    """Every file hallgoose installs must reach the commit, or other clones get half an install.
+    The one exception is a hook config the project keeps private on purpose (an ignored
+    .claude/settings.json): hallgoose merges into it as before and never force-adds it."""
+    if manifest is None or not manifest["packages"]:
+        return []
+
+    def exists_after(rel):
+        return plan.writes[rel] is not None if rel in plan.writes else (plan.root / rel).is_file()
+
+    files = manifest["files"]
+    rules = ignore_rules(plan.root, sorted(r for r in set(files) | {MANIFEST} if exists_after(r)))
+    problems = []
+    for rel, rule in sorted(rules.items()):
+        if "merged" in files.get(rel, {}):
+            plan.notes.append(f"{'private':9} {rel}: ignored by git ({rule}), so other clones will not get hallgoose's hooks from it")
+        else:
+            problems.append(f"{rel} is ignored by git ({rule}), so it would never be committed and other clones would get an "
+                            "incomplete install. Change that rule so it no longer matches hallgoose's files (a folder rule "
+                            "such as '.claude/' cannot be undone with a '!' line; ignore the files you mean instead) and run this again")
+    return problems
 
 
 def _index_file(root: Path) -> Path | None:
@@ -1305,49 +1355,91 @@ def _index_file(root: Path) -> Path | None:
 
 
 def apply_index(root: Path, step: IndexStep) -> None:
-    """Changes git's index; if git refuses any change (a held index.lock, say), the index goes
-    back to how it was and this raises, so the caller rolls back everything else too."""
+    """Changes git's index the way git itself does, so nothing another process stages is ever lost.
+
+    Hallgoose takes git's lock (index.lock) first, so no well-behaved git process can change the
+    index meanwhile, and a held lock fails here before anything happens. The changes are made on
+    a temporary copy (GIT_INDEX_FILE), worked out again from what that copy holds now. Only when
+    every git command succeeded, and the index still holds what was copied, is the result
+    published by renaming the lock over the index. Any failure leaves the index untouched."""
     if not step.needed:
         return
     f = _index_file(root)
+    if f is None:
+        raise InstallError("git cannot locate its index")
+    lock = f.with_name(f.name + ".lock")
     try:
-        saved = f.read_bytes() if f is not None and f.is_file() else None
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    except FileExistsError:
+        raise InstallError(f"another git process is using the index ({lock} exists); let it finish and run this again "
+                           "(if no git process is running, a crashed one left that file behind: delete it)") from None
     except OSError as e:
-        raise InstallError(f"cannot read git's index ({e.strerror or e})") from e
-    ops = []
-    if step.intents:
-        ops.append(("add", "--intent-to-add", "--chmod=+x", "--", *step.intents))
-    for rel, blob in sorted(step.modes.items()):
-        ops.append(("update-index", "--cacheinfo", f"100755,{blob},{rel}"))
-    if step.drops:
-        ops.append(("rm", "--cached", "-q", "--", *step.drops))
-    for op in ops:
-        rc, _, err = _git(root, *op)
-        if rc != 0:
-            # A failing git command may still have changed the index (git add takes the paths it
-            # can and fails on the rest), so the index goes back whenever it differs.
-            e = InstallError(f"git refused to update the index ({err or f'exit {rc}'})")
-            problem = _restore_index(root, f, saved) if f is not None else None
-            if problem:
-                e.unrestored = [problem]
-            raise e
+        raise InstallError(f"cannot lock git's index ({e.strerror or e})") from e
+    tmp = None
+    published = False
+    try:
+        try:
+            base = f.read_bytes() if f.is_file() else None
+            tfd, name = tempfile.mkstemp(dir=f.parent, prefix="hallgoose-index-")
+            tmp = Path(name)
+            with os.fdopen(tfd, "wb") as fh:
+                fh.write(base or b"")
+            if base is None:
+                tmp.unlink()                    # no index yet: git starts a new one
+        except OSError as e:
+            raise InstallError(f"cannot copy git's index ({e.strerror or e})") from e
+        env = {"GIT_INDEX_FILE": str(tmp)}
+        for op in _index_ops(root, step, env):
+            rc, _, err = gitutil.run(str(root), *op, env=env)
+            if rc != 0:
+                raise InstallError(f"git refused to update the index ({err or f'exit {rc}'})")
+        try:
+            new = tmp.read_bytes()
+            now = f.read_bytes() if f.is_file() else None
+        except OSError as e:
+            raise InstallError(f"cannot read git's index ({e.strerror or e})") from e
+        if now != base:
+            raise InstallError("git's index changed while hallgoose held its lock (a program that ignores git's lock?); "
+                               "nothing was published to it")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fd = None
+                fh.write(new)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(lock, f)
+            published = True
+        except OSError as e:
+            raise InstallError(f"cannot write git's index ({e.strerror or e})") from e
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if not published:
+            lock.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+            Path(str(tmp) + ".lock").unlink(missing_ok=True)
 
 
-def _restore_index(root: Path, f: Path, saved: bytes | None) -> str | None:
-    """Puts git's index back to the saved bytes, atomically. Returns what went wrong, if anything."""
-    try:
-        cur = f.read_bytes() if f.is_file() else None
-        if cur == saved:
-            return None
-        if saved is None:
-            f.unlink()
-        else:
-            _replace(f, saved, None)
-        return None
-    except OSError as e:
-        rescue = _rescue(root, "index", saved) if saved is not None else None
-        where = f"; the index as it was is saved in {rescue}: copy it over {f}" if rescue else ""
-        return f"git's index could not be put back ({e.strerror or e}){where}"
+def _index_ops(root: Path, step: IndexStep, env: dict) -> list[tuple]:
+    """The git commands for step, judged by what the (temporary) index holds now, not by what it
+    held when the plan was made: a blob someone staged since is the one that gets the bit."""
+    targets = sorted(set(step.intents) | set(step.modes))
+    entries = index_entries(root, targets, env)
+    intents_now = set(intent_entries(root, sorted(entries), env))
+    add, ops = [], []
+    for rel in targets:
+        if rel not in entries or rel in intents_now:
+            if rel not in entries or entries[rel][0] != "100755":
+                add.append(rel)
+        elif entries[rel][0] != "100755":
+            ops.append(("update-index", "--cacheinfo", f"100755,{entries[rel][1]},{rel}"))
+    if add:
+        ops.insert(0, ("add", "--intent-to-add", "--chmod=+x", "--", *add))
+    drops = intent_entries(root, step.drops, env) if step.drops else []
+    if drops:
+        ops.append(("rm", "--cached", "-q", "--", *drops))
+    return ops
 
 
 # ---------------------------------------------------------------- commands
@@ -1371,10 +1463,18 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
     for d in plan.diffs:
         if d:
             out(d.rstrip("\n"))
-    links = symlinked(plan.root, set(plan.writes) | set(executables(manifest) if manifest is not None else []))
-    for rel in links:
-        plan.problems.append(f"{rel} is a symbolic link (or inside one). Hallgoose writes a file by replacing it, which "
-                             "would turn the link into a plain file; replace the link with a regular file and run this again")
+    if manifest is not None and not plan.problems:
+        # The manifest is a planned write like any other, so every check below covers it too.
+        if manifest["packages"]:
+            data = manifest_bytes(manifest)
+            if plan.current(MANIFEST) != data:
+                plan.put(MANIFEST, data, "record")
+        elif plan.current(MANIFEST) is not None:
+            plan.put(MANIFEST, None, "delete")
+        plan.executable = {r for r in executables(manifest) if plan.writes.get(r) is not None}
+    plan.problems += _link_problems(plan, manifest)
+    if not plan.problems:
+        plan.problems += _ignore_problems(plan, manifest)
     if not plan.problems and validate:
         errors = policy_errors(plan)
         if errors:
@@ -1385,14 +1485,6 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
             out(f"ERROR: {p}")
         out("hallgoose: nothing was changed.")
         return 1
-    if manifest is not None:
-        if manifest["packages"]:
-            data = manifest_bytes(manifest)
-            if plan.current(MANIFEST) != data:
-                plan.put(MANIFEST, data, "record")
-        elif plan.current(MANIFEST) is not None:
-            plan.put(MANIFEST, None, "delete")
-        plan.executable = {r for r in executables(manifest) if plan.writes.get(r) is not None}
     index = plan_index(plan, manifest)
     if plan.problems:
         for p in plan.problems:
@@ -1746,6 +1838,10 @@ def run(a, kit: Path | None, out=print) -> int:
             return uninstall(root, a.force, a.dry_run, out)
         if a.cmd == "policy":
             return policy_command(root, a.action, list(a.files) + (["--all"] if a.all else []), out)
+    except RollbackError as e:
+        out(f"ERROR: {e}")
+        out("hallgoose: the change failed and was NOT completely rolled back; see the files listed above.")
+        return 1
     except InstallError as e:
         out(f"ERROR: {e}")
         out("hallgoose: nothing was changed.")

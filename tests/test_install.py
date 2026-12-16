@@ -918,8 +918,9 @@ class RoundThree(RoundTwo):
         before = tree(p.root)
         r = p.installer("install", "--harness", "claude")
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("git refused to update the index", r.stdout)
+        self.assertIn("another git process is using the index", r.stdout)
         self.assertIn("rolled back", r.stdout)
+        self.assertTrue(lock.exists())                  # someone else's lock is never removed
         self.assertEqual(tree(p.root), before)
         self.assertEqual(git(p.root, "config", "--get", "core.hooksPath", check=False).stdout.strip(), "")
         lock.unlink()
@@ -987,16 +988,15 @@ class RoundFour(RoundTwo):
     """Aman's fourth review of PR 6 (at 8acde72): rollback and git's index must never report
     success they did not have."""
 
-    def test_an_ignored_adapter_leaves_the_index_alone(self):
+    def test_an_ignored_adapter_is_refused(self):
+        # (round 5: leaving ignored scripts out of the index gave other clones half an install)
         p = self.project(install=False, config=(("core.fileMode", "false"),))
         self.commit(p, ".gitignore", b".claude/\n")
+        before = tree(p.root)
         r = p.installer("install", "--harness", "claude")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("ignored by git", r.stdout)
-        self.assertEqual(git(p.root, "ls-files", "--", ".claude").stdout, "")
-        self.assertNotIn(" D ", git(p.root, "status", "--porcelain").stdout)
-        self.assertEqual(git(p.root, "ls-files", "-s", "--", ".githooks/pre-commit").stdout.split()[0], "100755")
-        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(".claude/hooks/hallgoose-hook.sh is ignored by git (.gitignore:1: .claude/)", r.stdout)
+        self.assertEqual(tree(p.root), before)
         self.assertEqual(p.status(), "")
 
     def test_a_failing_git_command_still_restores_the_index(self):
@@ -1127,6 +1127,213 @@ class RoundFour(RoundTwo):
             git(p.root, *cmd.split()[1:])
         self.assertEqual(git(p.root, "ls-files", "-s", "--", hook).stdout.split()[:2], ["100755", blob])
         self.assertIn(hook, git(p.root, "diff", "--name-only").stdout)          # the edit is still unstaged
+
+
+
+class RoundFive(unittest.TestCase):
+    """Aman's fifth review of PR 6 (at 118b9f1): junctions on Python 3.11, other processes'
+    staged work, ignored kit files, the final message and a linked manifest."""
+
+    def project(self, *a, **kw):
+        p = InstalledProject(*a, **kw)
+        self.addCleanup(p.close)
+        return p
+
+    def commit(self, p, rel, data: bytes):
+        f = Path(p.root) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        git(p.root, "add", "-A")
+        git(p.root, "commit", "-q", "-m", f"add {rel}")
+
+    def scripts(self, p, *rels):
+        for rel in rels:
+            f = Path(p.root) / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"#!/bin/sh\n")
+
+    def staged(self, p):
+        return git(p.root, "diff", "--cached", "--name-only").stdout.split()
+
+    # 1. junctions
+
+    def test_a_junction_is_a_link_whatever_the_python(self):
+        from unittest import mock
+        fake = os.stat_result((0o040777, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        junction = mock.Mock(st_mode=fake.st_mode, st_reparse_tag=0xA0000003)        # IO_REPARSE_TAG_MOUNT_POINT
+        onedrive = mock.Mock(st_mode=fake.st_mode, st_reparse_tag=0x9000001A)        # a cloud file, not a link
+        with mock.patch.object(I.os, "lstat", return_value=junction):
+            self.assertTrue(I._is_link(Path("x")))
+        with mock.patch.object(I.os, "lstat", return_value=onedrive):
+            self.assertFalse(I._is_link(Path("x")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_a_junctioned_folder_is_refused(self):
+        import subprocess
+        p = self.project(install=False)
+        target = Path(p.tmp) / "elsewhere"
+        target.mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(Path(p.root) / ".claude"), str(target)], check=True, capture_output=True)
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(".claude/settings.json is a symbolic link (or inside one)", r.stdout)
+        self.assertEqual(list(target.iterdir()), [])
+
+    # 2. git's index, shared with other processes
+
+    def test_work_staged_after_the_plan_is_kept(self):
+        p = self.project(install=False)
+        self.commit(p, "README.md", b"one\n")
+        self.scripts(p, "kept/b.sh")
+        step = I.IndexStep(intents=["kept/b.sh"])
+        (Path(p.root) / "README.md").write_bytes(b"two\n")
+        git(p.root, "add", "README.md")                     # another agent stages between plan and apply
+        I.apply_index(Path(p.root), step)
+        self.assertIn("README.md", self.staged(p))
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[0], "100755")
+        self.assertFalse((Path(p.root) / ".git" / "index.lock").exists())
+
+    def test_staging_during_the_change_waits_for_git_s_lock(self):
+        from unittest import mock
+        p = self.project(install=False)
+        self.commit(p, "README.md", b"one\n")
+        self.scripts(p, "kept/b.sh")
+        (Path(p.root) / "README.md").write_bytes(b"two\n")
+        real = I._index_ops
+        other = []
+
+        def ops(root, step, env):
+            other.append(git(p.root, "add", "README.md", check=False))   # another agent, mid-change
+            return real(root, step, env)
+
+        with mock.patch.object(I, "_index_ops", ops):
+            I.apply_index(Path(p.root), I.IndexStep(intents=["kept/b.sh"]))
+        self.assertNotEqual(other[0].returncode, 0)          # git's lock held it off...
+        self.assertIn("index.lock", other[0].stderr)
+        self.assertEqual(git(p.root, "add", "README.md").returncode, 0)   # ...and it can retry afterwards
+        self.assertIn("README.md", self.staged(p))
+        self.assertIn("kept/b.sh", git(p.root, "ls-files").stdout)
+
+    def test_a_failure_never_unstages_anyone_s_work(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b"ignored/\n")
+        self.commit(p, "README.md", b"one\n")
+        self.scripts(p, "ignored/a.sh", "kept/b.sh")
+        (Path(p.root) / "README.md").write_bytes(b"two\n")
+        git(p.root, "add", "README.md")
+        before = (Path(p.root) / ".git" / "index").read_bytes()
+        with self.assertRaises(I.InstallError):
+            I.apply_index(Path(p.root), I.IndexStep(intents=["ignored/a.sh", "kept/b.sh"]))
+        self.assertEqual((Path(p.root) / ".git" / "index").read_bytes(), before)
+        self.assertIn("README.md", self.staged(p))
+        self.assertEqual([x.name for x in (Path(p.root) / ".git").iterdir() if "index" in x.name], ["index"])
+
+    def test_someone_else_s_lock_is_left_alone(self):
+        p = self.project(install=False)
+        self.scripts(p, "kept/b.sh")
+        lock = Path(p.root) / ".git" / "index.lock"
+        lock.write_bytes(b"theirs")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        with self.assertRaises(I.InstallError) as e:
+            I.apply_index(Path(p.root), I.IndexStep(intents=["kept/b.sh"]))
+        self.assertIn("another git process is using the index", str(e.exception))
+        self.assertEqual(lock.read_bytes(), b"theirs")
+
+    def test_the_bit_goes_on_the_blob_staged_now(self):
+        p = self.project(install=False, config=(("core.fileMode", "false"),))
+        self.commit(p, "kept/b.sh", b"#!/bin/sh\n")
+        planned = git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[1]
+        (Path(p.root) / "kept/b.sh").write_bytes(b"#!/bin/sh\necho staged since\n")
+        git(p.root, "add", "kept/b.sh")
+        now = git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[1]
+        I.apply_index(Path(p.root), I.IndexStep(modes={"kept/b.sh": planned}))
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[:2], ["100755", now])
+
+    # 3. ignored kit files
+
+    def test_ignored_git_hooks_are_refused(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".githooks/\n")
+        r = p.installer("install", "--harness", "codex")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(".githooks/pre-commit is ignored by git (.gitignore:1: .githooks/)", r.stdout)
+        self.assertEqual(p.status(), "")
+
+    def test_ignored_private_settings_are_respected(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/settings.json\n")
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("private   .claude/settings.json: ignored by git", r.stdout)
+        self.assertEqual(git(p.root, "ls-files", "--", ".claude/settings.json").stdout, "")     # never force-added
+        d = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in d["general"] if x["id"] == "committed")
+        self.assertEqual((row["status"], row["attention"]), ("gap", False))
+        self.assertIn("known gap", row["detail"])
+
+    def test_doctor_sees_kit_files_git_now_ignores(self):
+        p = self.project(("claude",))
+        p.commit_all()
+        git(p.root, "rm", "-q", "-r", "--cached", ".claude/hooks")
+        (Path(p.root) / ".gitignore").write_bytes(b".claude/hooks/\n")
+        d = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in d["general"] if x["id"] == "committed")
+        self.assertEqual((row["status"], row["attention"]), ("gap", True))
+        self.assertIn(".claude/hooks/hallgoose-hook.sh", row["detail"])
+
+    # 4. the final message
+
+    def test_an_incomplete_rollback_never_says_nothing_changed(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        p = self.project(install=False)
+        mine = b'{"permissions": {"allow": []}}'
+        self.commit(p, ".claude/settings.json", mine)
+        real = I._replace
+
+        def replace(f, data, mode):
+            if data == mine:
+                raise PermissionError(13, "Permission denied", str(f))
+            real(f, data, mode)
+
+        def index(root, step):
+            raise I.InstallError("git refused to update the index (test)")
+
+        lines = []
+        a = SimpleNamespace(project=p.root, cmd="install", harness=["claude"], adopt=True, dry_run=False)
+        with mock.patch.object(I, "_replace", replace), mock.patch.object(I, "apply_index", index):
+            self.assertEqual(I.run(a, KIT, out=lines.append), 1)
+        text = "\n".join(lines)
+        self.assertIn("the rollback did NOT complete", text)
+        self.assertIn("NOT completely rolled back", text)
+        self.assertNotIn("nothing was changed", text)
+
+    # 5. a linked manifest
+
+    def _link_manifest(self, p):
+        m = p.hg / "manifest.json"
+        real = Path(p.tmp) / "manifest-elsewhere.json"
+        real.write_bytes(m.read_bytes())
+        m.unlink()
+        try:
+            os.symlink(real, m)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symbolic links here")
+        return m, real
+
+    def test_a_linked_manifest_is_refused_everywhere(self):
+        p = self.project(install=False)
+        self.commit(p, ".hallgoose/scopes/example.txt", b"# hallgoose scope: example\nsrc/**\n")
+        self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+        p.commit_all()
+        m, real = self._link_manifest(p)
+        saved = real.read_bytes()
+        for args in (("add", "codex"), ("uninstall",), ("policy", "acknowledge", "--all")):
+            r = p.installer(*args) if args[0] == "add" else p.bin(*args)
+            self.assertEqual(r.returncode, 1, f"{args}: {r.stdout}")
+            self.assertIn(".hallgoose/manifest.json is a symbolic link", r.stdout, args)
+            self.assertTrue(m.is_symlink(), args)
+            self.assertEqual(real.read_bytes(), saved, args)
 
 
 if __name__ == "__main__":

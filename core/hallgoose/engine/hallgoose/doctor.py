@@ -222,6 +222,7 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str]) 
             rows.append(Row("version", "Engine version", GAP, f"the manifest says {mv}, the engine is {__version__}",
                             "run 'upgrade' from the kit"))
         rows.append(policy_files_row(root, manifest))
+        rows.append(committed_row(root, manifest))
     rows.append(Row("python", "Python", OK, f"{sys.version.split()[0]} ({sys.executable})"))
 
     _, _, role_errors = load_roles(Path(root) / ".hallgoose", root)
@@ -295,6 +296,27 @@ def policy_files_row(root: str, manifest: dict) -> Row:
 
 
 HOOK_FILES = ("pre-commit", "commit-msg")
+
+
+def committed_row(root: str, manifest: dict) -> Row:
+    """Installed files git ignores never reach other clones, which then get half an install."""
+    files = manifest["files"]
+    present = sorted(r for r in set(files) | {I.MANIFEST} if (Path(root) / r).is_file())
+    try:
+        rules = I.ignore_rules(Path(root), present)
+    except I.InstallError as e:
+        return Row("committed", "Installed files committable", UNVERIFIED, str(e))
+    kit = {r: rule for r, rule in rules.items() if "merged" not in files.get(r, {})}
+    private = sorted(r for r in rules if r not in kit)
+    if kit:
+        return Row("committed", "Installed files committable", GAP,
+                   f"git ignores {', '.join(sorted(kit)[:3])}{' and more' if len(kit) > 3 else ''} "
+                   f"({next(iter(kit.values()))}), so other clones get an incomplete install",
+                   "change that .gitignore rule so it no longer matches hallgoose's files, then commit them")
+    if private:
+        return Row("committed", "Installed files committable", GAP,
+                   f"known gap: {', '.join(private)} is ignored by git (kept private), so other clones do not get hallgoose's hooks from it")
+    return Row("committed", "Installed files committable", OK, "git ignores none of the installed files")
 
 
 def pre_commit_row(root: str, manifest: dict | None) -> Row:
