@@ -758,6 +758,21 @@ class CodexPowerShellWrapper(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertEqual(decision("codex", out), ("deny", "hook-wrapper"))
 
+        # A malformed engine answer is never forwarded.
+        for i, text in enumerate(('{"decision":"allow"', '{"decision":"allow"}', '{}garbage')):
+            with self.subTest(text=text):
+                if os.name == "nt":
+                    fake = Path(p.tmp) / f"fakepy{i}.cmd"
+                    fake.write_text(f'@echo off\r\nif "%1"=="-c" exit /b 0\r\necho {text}\r\n', encoding="ascii")
+                else:
+                    fake = Path(p.tmp) / f"fakepy{i}"
+                    fake.write_text(f"#!/bin/sh\ncase \"$1\" in -c) exit 0 ;; esac\nprintf '%s' '{text}'\n", encoding="ascii")
+                    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+                r, out = go({"cwd": p.root, "tool_name": "Bash", "tool_input": {"command": "ls"}}, {"HALLGOOSE_PYTHON": str(fake)})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(decision("codex", out), ("deny", "hook-wrapper"), r.stdout)
+                self.assertIn("not a valid", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
