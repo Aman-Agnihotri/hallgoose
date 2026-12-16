@@ -147,7 +147,7 @@ def pre_commit(repo: str | None = None) -> int:
         msg = ("no active write scope (.hallgoose/scope-active.txt is missing), so this worktree is locked and nothing is "
                "committed here, in any mode, audit included. A person activates a scope with 'hallgoose set-scope <scope> --branch'.")
         rep.block(msg, "branch")
-    elif branch != f"work/{state.scope}":
+    elif branch != f"work/{state.scope}" and not state.errors:
         fix = f"'hallgoose set-scope {m.group(1)}'" if m else f"'hallgoose set-scope {state.scope} --branch'"
         msg = (f"the active scope '{state.scope}' commits only on work/{state.scope}, and this worktree is on "
                f"{branch or 'a detached HEAD'}; run {fix}. This holds in every mode, audit included.")

@@ -38,7 +38,7 @@ from . import __version__
 from . import canary, gitutil
 
 HARNESSES = ("claude", "codex", "antigravity")
-PACKAGES = ("core", *HARNESSES)
+PACKAGES = ("core", *HARNESSES, "orchestration")
 INSTALL_DIR = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}
 MANIFEST = ".hallgoose/manifest.json"
 CAPABILITIES = ".hallgoose/adapters/{h}.toml"       # each adapter's capabilities.toml, read by doctor
@@ -151,6 +151,8 @@ def _read_text(f: Path) -> str:
 
 def kit_entries(kit: Path, pkg: str) -> list[Entry]:
     """Every file one package puts into a project."""
+    if pkg == "orchestration":
+        return []  # roles.reconcile generates these from the destination's policy in _finish.
     if pkg == "core":
         out = _tree(kit / "core" / "hallgoose", ".hallgoose", "core", skip=STATE_FILES)
         defaults = []
@@ -1632,6 +1634,12 @@ def _new_manifest(version: str) -> dict:
 
 
 def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | None = None, validate: bool = True) -> int:
+    if manifest and "orchestration" in manifest["packages"] and not plan.problems:
+        from . import roles
+        try:
+            roles.reconcile(plan, manifest)
+        except (ValueError, OSError, AttributeError) as e:
+            raise InstallError(f"cannot render role files: {e}") from e
     for d in plan.diffs:
         if d:
             out(d.rstrip("\n"))
@@ -1810,7 +1818,7 @@ def upgrade(kit: Path, root: Path, adopt: bool = False, dry_run: bool = False, o
     old_version = manifest.get("hallgoose_version", "unknown")
     plan = Plan(root)
     wanted: dict[str, set] = {}
-    for pkg in [p for p in PACKAGES if p in manifest["packages"]]:
+    for pkg in [p for p in ("core", *HARNESSES) if p in manifest["packages"]]:
         entries = kit_entries(kit, pkg)
         wanted[pkg] = {e.rel for e in entries}
         for e in entries:

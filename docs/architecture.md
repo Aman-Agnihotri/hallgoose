@@ -70,7 +70,7 @@ core/
   githooks/pre-commit
   ci/guardrails.yml       -> .github/workflows/
   templates/AGENTS.md     neutral rules with per-harness marked sections
-  templates/handoff.md    -> docs/work/_template.md (orchestration only)
+  engine role renderer    -> docs/work/_template.md (orchestration only)
 adapters/
   claude/                 -> .claude/ (settings.json, agents/, hooks/ wrappers), CLAUDE.md
   codex/                  -> .codex/ (config.toml, agents/*.toml, hooks.json, wrappers)
@@ -156,9 +156,9 @@ protected   = [".hallgoose/**", ".claude/**", ".codex/**", ".agents/**", "script
 ```toml
 # .hallgoose/roles.toml  (committed: role defaults)
 [models]
-orchestrator = "claude:sonnet-5.5"
-architect    = "claude:opus-5.5"
-implementer  = "claude:sonnet-5.5"
+orchestrator = "claude:sonnet"
+architect    = "claude:opus"
+implementer  = "claude:sonnet"
 reviewer     = ""           # empty = reviewer off
 ```
 
@@ -263,18 +263,20 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 **Codex** (`.codex/`)
 
 - The committed `config.toml` is static: `default_permissions = ":workspace"` and hooks on. Changing scope or role never edits it, so it never dirties the working tree.
-- **Decision (phase 2 review): scope-compiled permission profiles are generated outside tracked files.** Each worktree's profile (read-only for orchestrator, architect and reviewer; the active scope plus the role's exchange areas for an implementer) is written by Hallgoose outside the repo, under `~/.hallgoose/` or Codex's user-level config, and reached through the start command that `hallgoose roles` prints. `doctor` reads back the effective permissions and compares them with the scope. Strict mode is refused for Codex until that check passes, and whenever the scope cannot be represented exactly. The exact Codex mechanism is checked live when this is built (phase 4, with the worktree commands).
+- `worktree new` and `worktree adopt` generate `$CODEX_HOME/hallgoose-<worktree-id>.config.toml` (default home `~/.codex`). `hallgoose launch` selects the profile and model for the interactive session. The filesystem starts read-only and grants the role's exchange areas plus an implementer's scope. Standard profiles use directory mounts even for single files. The guard still checks exact globs and protected paths. Re-adopt after enabling strict mode so individual files are probed as written. A failed file mount blocks strict mode.
+- `doctor --verify-sandbox` requires an intact install, project trust and recorded hook trust. It checks the writable roots reported by `codex debug prompt-input` and runs a local Python write probe via `codex sandbox`. The probe creates temporary files in permitted directories, opens existing literal files for writing without truncating them and requires the project, policy and exchange roots to reject new files. Missing targets, approximations, unknown output, conflicts and failed probes leave strict mode unavailable.
+- A successful check saves a per-worktree receipt outside the repo. It covers the profile bytes, role, packet, scope, user and project configs, CLI location and modification time. Strict hooks require a matching receipt and the launch environment. This detects stale or accidental launches. A person who controls the environment can reproduce it. Check live hook loading separately with the canary. See [Codex permissions](https://developers.openai.com/codex/permissions) and [hooks](https://developers.openai.com/codex/hooks).
 - `agents/*.toml` rendered from `.hallgoose/roles/`.
-- `hooks.json`: PreToolUse on Bash, apply\_patch and MCP, Stop and SubagentStop for verification, SessionStart, with `commandWindows` variants. PreToolUse can also match `spawn_agent`; the adapter does not judge it yet (its input is undocumented), and SubagentStart for memory comes with orchestration.
+- `hooks.json` covers Bash, `apply_patch`, MCP, `spawn_agent` and `Agent` in PreToolUse, plus Stop, SubagentStop and SessionStart, with `commandWindows` variants. Native Codex delegation stays blocked because the adapter cannot verify the requested permissions. Start a separate thread.
 - Hooks only load in trusted projects, and each hook is trusted by its hash, so a changed hook is skipped until it is re-trusted. That makes `hallgoose doctor` check trust after every install and upgrade. Codex's sandbox protects `.git/`, so Codex asks before each commit even in agent commit mode.
 - The base Codex kit's "agents never commit" rule is replaced by the core commit mode. Its leftover `mankahi-phase-*` scopes are dropped.
 
 **Antigravity** (`.agents/`)
 
 - `hooks.json` in the shape verified live: named entries, PreToolUse with matchers, the Stop handler directly under the event. Antigravity also has a SessionStart event (output: `injectSteps` only); the adapter does not hook it yet. Commands are `bash hooks/<name>.sh`, because hooks run from `.agents/`.
-- `agents/*.md` with `tools` lists. The CLI enforces read-only roles through those lists; the VS Code extension does not, which is why roles are also enforced by worktree.
+- `agents/*.md` specifies tools for project and exchange work. The worktree guard checks the destination for each write, including when the extension ignores tool lists.
 - A subagent guard denies `define_subagent` and only allows the names in `[subagents]` in `invoke_subagent`. It accepts exactly one of the two known payload shapes (the documented `Subagents` array and the flat shape seen live in CLI 1.5.30) and denies both at once, any other shape and any malformed entry or `Workspace`. The shape is re-checked live on each Antigravity release.
-- **Decision (phase 2 review): every `Workspace` override is denied.** A subagent that picks another workspace could run under a different scope, policy or set of hooks. Phase 4 may allow a workspace that Hallgoose provisioned and verified for that role; until then, none.
+- A `Workspace` override requires an absolute, link-free linked worktree registered in the same clone. Hallgoose checks its provisioning record, active role, branch or lock, policy and Antigravity installation. The destination must allow the role in standard mode. Without this proof, cross-role delegation is denied.
 - Templates for user settings: `autoAcceptOnChat: false`, so the permission prompt stays as a second layer. The README warns never to use the CLI's `/hooks` toggle, because it rewrites `hooks.json` and drops entries.
 
 **Native subagents versus threads**
@@ -286,7 +288,7 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 
 ## Roles and handoff
 
-Four roles are written once in `.hallgoose/roles/` and rendered per harness. Which model plays each role is a line in the roles map, so you can move a role to another provider when its limits run low.
+`hallgoose orchestration enable` renders four neutral prompts into `.hallgoose/roles/` and produces the installed harnesses' agent files from the same source. The installer tracks the generated files, including the handoff template, and refuses to overwrite edits. `disable` removes those files and clears the active assignment in this worktree. Personal settings, external profiles, exchange data and existing worktrees survive. See the [walkthrough](../README.md#optional-orchestration).
 
 | Role | Does | May write | Runs in |
 | --- | --- | --- | --- |
@@ -320,7 +322,15 @@ What matters long term is committed: the implementer updates the handoff summary
 
 **Packet** (one unit of implementer work)
 
-Each packet names: its id, the scope, the base commit, the exact paths to touch, the steps, the verification commands and the acceptance criteria. The implementer makes no design decisions. If the packet is ambiguous, it stops and writes a question into its report.
+The first three lines of `packets/<id>.md` bind a report directory to a branch. For packet `p1` in scope `pay` they are
+
+```text
+id: p1
+scope: pay
+implementer: work/pay
+```
+
+The guard checks the header on each report write. Moving or reassigning the packet revokes that access. The packet body gives the base commit, paths, steps, verification commands and acceptance criteria. On ambiguity the implementer stops and writes a question in its report.
 
 **Report**
 
@@ -340,12 +350,12 @@ A role is enforced by the worktree it runs in, not by who the agent says it is. 
 - The implementer's worktree is the only one with an active scope, and it sits on `work/<scope>`, because pre-commit and CI read the scope from the branch name.
 - One active scope per worktree, shared by every harness in it. Two harnesses on different scopes need two worktrees.
 - One implementer per scope at a time.
-- Where a harness can also restrict tools (Antigravity CLI `tools` lists, Codex read-only profiles, Claude agent tool lists), the adapter sets them as a second layer.
+- Agent definitions list tools for the work, including writes to the exchange. Only a verified sandbox provides a second filesystem restriction.
 
 **Commands**
 
-- `hallgoose worktree new <role> [--scope <scope>]` creates `../<repo>-<role>[-<scope>]`, locks it or sets its scope and branch, and prints the command to start the role's harness there.
-- `hallgoose worktree adopt` fixes a worktree someone else created (a cockpit, or plain `git worktree add`). It checks the branch name and offers `hallgoose set-scope <scope> --branch` for an implementer.
+- `hallgoose worktree new <role> [--scope <scope>] [--packet <id>]` creates `../<repo>-<role>[-<scope>]`, copies personal choices once, prepares ignored hook settings and prints the launch command. Locked roles use detached HEAD. An implementer requires a scope and uses `work/<scope>`. The packet id defaults to the scope name.
+- `hallgoose worktree adopt [role] [--packet <id>]` assigns an existing checkout. On `work/<scope>` it infers an implementer and the scope. Specify a locked role explicitly. Re-adopt with the same arguments to refresh the profile after assigning a packet.
 - `hallgoose worktree list` shows each worktree, its role, its scope or lock, and its branch.
 
 A locked worktree blocks writes; it does not block reads, tests or `git status`, so read-only roles keep everything they need.
@@ -603,7 +613,7 @@ Each phase ends at a gate, and the next phase starts only once its gate passes. 
 - Cross-role native subagents only with a verified worktree or verified agent identity.
 - The exchange area lives at `~/.hallgoose/exchange/<repo-id>/` on every OS, outside the repo and `.git`, with write rights per area. Handoff summaries are committed in `docs/work/`.
 - `hallgoose doctor --remote` (optional) checks branch protection through the GitHub API.
-- Antigravity's subagent guard accepts exactly one of the two known payload shapes and denies any other, and denies every `Workspace` override until phase 4 can provision and verify one.
+- Antigravity accepts only the two known subagent shapes. Workspace overrides require a verified role worktree.
 - Hallgoose owns the delegation policy. Built-in subagents (Claude Code's Explore, Plan, general-purpose) are denied by default and allowed only by a per-harness opt-in in `config.toml`.
 - Codex's committed config stays static. Scope-compiled permission profiles are generated outside tracked files, checked by `doctor`, and strict mode is refused until they match the scope exactly.
 - The reviewer role ships in v1, off by default.

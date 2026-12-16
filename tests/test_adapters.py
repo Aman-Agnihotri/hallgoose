@@ -113,6 +113,9 @@ def payload_for(h: str, case, root: str):
             body = "".join(f"*** Update File: {p}\n@@\n-a\n+b\n" for p in req["paths"])
             return dict(base, tool_name="apply_patch", tool_input={"command": f"*** Begin Patch\n{body}*** End Patch\n"})
         if kind == "subagent":
+            if h == "codex":
+                # Codex has no verified payload equivalent for an allowed typed invocation.
+                return None
             types = req.get("types")
             if req.get("action") != "invoke" or not isinstance(types, list) or len(types) != 1 or not types[0]:
                 return None
@@ -695,7 +698,10 @@ class HookConfigs(unittest.TestCase):
             todo, cannot = set(caps["not_implemented"]), set(caps["unsupported"])
             self.assertEqual(todo & cannot, set(), h)
             self.assertEqual(todo | cannot, gaps, h)
-        self.assertIn("spawn_agent", capabilities("codex")["not_implemented"]["subagent"])
+        self.assertTrue(capabilities("codex")["intercept"]["subagent"])
+        matcher = re.compile(self.config("codex")["hooks"]["PreToolUse"][0]["matcher"])
+        for name in ("spawn_agent", "Agent"):
+            self.assertTrue(matcher.search(name))
         self.assertIn("SessionStart", capabilities("antigravity")["not_implemented"]["session_start"])
 
     def test_adapter_folders_are_guard_files(self):

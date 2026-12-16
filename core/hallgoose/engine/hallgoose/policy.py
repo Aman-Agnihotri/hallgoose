@@ -47,11 +47,33 @@ POLICY_GLOBS = [".hallgoose/config.toml", ".hallgoose/roles.toml", ".hallgoose/d
                 "docs/CODEOWNERS", ".gitlab/CODEOWNERS"]
 GUARD_GLOBS = [".hallgoose/**", ".claude/**", ".codex/**", ".agents/**", ".agent/**",
                "scripts/checks/**", ".githooks/**", ".github/workflows/**", "AGENTS.md", "CLAUDE.md",
-               ".gitattributes"]
+               ".gitattributes", "docs/work/_template.md"]
 
 
 class PolicyError(ValueError):
     pass
+
+
+def handoff_directory(paths: dict) -> str:
+    directory = paths.get("handoff_dir", "docs/work")
+    if not isinstance(directory, str) or not re.fullmatch(r"[\w-]+(?:/[\w-]+)*", directory):
+        raise PolicyError("paths.handoff_dir must be a relative project directory")
+    return directory
+
+
+def _read_scope(policy_dir: Path, name: str) -> list[str]:
+    """Read just the scope file so state validation never reloads the whole policy."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise PolicyError(f"'{name}' is not a valid scope name")
+    f = policy_dir / "scopes" / f"{name}.txt"
+    if not f.is_file():
+        raise PolicyError(f"scope '{name}' has no file .hallgoose/scopes/{name}.txt")
+    try:
+        return globs.read_glob_file(f.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, OSError) as e:
+        raise PolicyError(f".hallgoose/scopes/{name}.txt cannot be read as UTF-8 text ({type(e).__name__}); save it as UTF-8") from e
+    except globs.GlobError as e:
+        raise PolicyError(f".hallgoose/scopes/{name}.txt: {e}") from e
 
 
 @dataclass
@@ -97,21 +119,8 @@ class Policy:
     def label(self, name: str) -> str:
         return f".hallgoose/{name}"
 
-    def scope_file(self, name: str) -> Path:
-        return self.policy_dir / "scopes" / f"{name}.txt"
-
     def load_scope(self, name: str) -> list[str]:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
-            raise PolicyError(f"'{name}' is not a valid scope name")
-        f = self.scope_file(name)
-        if not f.is_file():
-            raise PolicyError(f"scope '{name}' has no file .hallgoose/scopes/{name}.txt")
-        try:
-            return globs.read_glob_file(f.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, OSError) as e:
-            raise PolicyError(f".hallgoose/scopes/{name}.txt cannot be read as UTF-8 text ({type(e).__name__}); save it as UTF-8") from e
-        except globs.GlobError as e:
-            raise PolicyError(f".hallgoose/scopes/{name}.txt: {e}") from e
+        return _read_scope(self.policy_dir, name)
 
     # ---- path categories ----
     def category(self, rel: str) -> tuple[str, str]:
@@ -242,8 +251,14 @@ def load_policy(policy_dir: str | Path) -> Policy:
         if pol.mode not in MODES:
             errors.append(f"config.toml enforcement.mode must be one of {', '.join(MODES)}")
         paths = cfg.get("paths", {}) if isinstance(cfg.get("paths"), dict) else {}
-        pol.handoff_dir = paths.get("handoff_dir", "docs/work")
         pol.extra_guard = _str_list(paths.get("protected", []), "paths.protected", errors)
+        try:
+            pol.handoff_dir = handoff_directory(paths)
+            template = f"{pol.handoff_dir}/_template.md"
+            if template not in GUARD_GLOBS:
+                pol.extra_guard.append(template)
+        except PolicyError as e:
+            errors.append(f"config.toml {e}")
         pol.extra_secrets = _str_list(paths.get("secrets", []), "paths.secrets", errors)
         pol.extra_policy = _str_list(paths.get("policy", []), "paths.policy", errors)
         sub = cfg.get("subagents", {}) if isinstance(cfg.get("subagents"), dict) else {}
@@ -342,6 +357,7 @@ class WorktreeState:
     globs: list[str]           # the active scope's patterns
     role: str | None           # orchestration role of this worktree, if any
     errors: list[str] = field(default_factory=list)
+    packet: str | None = None
 
     @property
     def locked(self) -> bool:
@@ -378,10 +394,34 @@ def load_state(project_root: str | Path) -> WorktreeState:
             errors.append(f"scope-active.txt: {e}")
             scope, pats = "invalid", []
     rf = hg / "role-active.txt"
+    packet = None
     if rf.is_file():
-        r = rf.read_text(encoding="utf-8", errors="replace").strip()
+        r, _, packet_id = rf.read_text(encoding="utf-8", errors="replace").strip().partition(" ")
+        if packet_id:
+            if r != "implementer" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", packet_id):
+                errors.append("role-active.txt has an invalid packet assignment")
+            else:
+                packet = packet_id
         if r in ROLES:
             role = r
         else:
             errors.append(f"role-active.txt names unknown role '{r}'")
-    return WorktreeState(scope, pats, role, errors)
+    if scope and not role:
+        from .exchange import enabled
+        if enabled(project_root):
+            errors.append("only an implementer can activate a scope. Run hallgoose worktree adopt")
+    if role and role != "implementer" and scope:
+        errors.append(f"{role} requires a locked worktree")
+    if role == "implementer" and scope:
+        from .repo import current_branch
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", scope):
+                raise PolicyError("invalid active scope name. Ask a person to run hallgoose worktree adopt on the work branch")
+            if current_branch(str(project_root)) != f"work/{scope}":
+                errors.append(f"implementer requires branch work/{scope}. Ask a person to run git switch work/{scope}")
+            elif _read_scope(hg, scope) != pats:
+                assignment = f" --packet {packet}" if packet else ""
+                errors.append("the active scope changed. Ask a person to review it and run hallgoose worktree adopt" + assignment)
+        except PolicyError as e:
+            errors.append(str(e))
+    return WorktreeState(scope, pats, role, errors, packet)

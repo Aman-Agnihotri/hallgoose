@@ -3,6 +3,7 @@
 Every path is resolved against the project root (relative paths against the
 command's working directory), with symlinks followed. The result is one of:
   repo     inside the project root; .rel is the '/'-separated relative path
+  exchange inside this clone's shared exchange when orchestration is enabled
   tmp      a scratch location (/tmp, the system temp dirs, null sinks)
   outside  anywhere else, including anything that cannot be resolved
 """
@@ -51,7 +52,7 @@ def _key(p: str) -> str:
     return p.lower() if IS_WINDOWS else p
 
 
-def _under(path: str, root: str) -> str | None:
+def relative_to(path: str, root: str) -> str | None:
     """Relative path of path under root, '.' for root itself, None if outside."""
     kp, kr = _key(path), _key(root)
     if kp == kr:
@@ -81,7 +82,7 @@ def _temp_roots() -> list[str]:
 
 @dataclass
 class Resolved:
-    kind: str      # "repo", "tmp" or "outside"
+    kind: str      # "repo", "exchange", "tmp" or "outside"
     rel: str       # repo-relative path ("." for the root) when kind == "repo"
     abs: str       # canonical absolute path ("" for null sinks)
     raw: str
@@ -95,6 +96,9 @@ class Resolver:
         self.root = canonical(project_root)
         base = cwd or project_root
         self.base = canonical(base)
+        self.exchange = None
+        self.personal = None
+        self.codex_home = None
 
     def resolve(self, raw: str) -> Resolved:
         if is_null_sink(raw):
@@ -110,13 +114,30 @@ class Resolver:
             absp = canonical(p)
         except (OSError, ValueError):
             return Resolved("outside", "", p, raw)
-        rel = _under(absp, self.root)
+        # A test or developer may keep the exchange under /tmp. Its ACL still applies.
+        if self.exchange:
+            literal = to_slashes(os.path.abspath(p))
+            area = relative_to(absp, self.exchange)
+            named = relative_to(literal, self.exchange)
+            if area is not None or named is not None:
+                if area != named or _key(literal) != _key(absp):
+                    return Resolved("outside", "", absp, raw)
+                return Resolved("exchange", area, absp, raw)
+            if any(base and relative_to(absp, base) is not None for base in (self.personal, self.codex_home)):
+                return Resolved("outside", "", absp, raw)
+        rel = relative_to(absp, self.root)
         if rel is not None:
             return Resolved("repo", rel, absp, raw)
+        if self.exchange:
+            # A sibling checkout under a temporary directory is never scratch space.
+            from pathlib import Path
+            target = Path(absp)
+            if any((d / ".git").exists() for d in (target, *target.parents)):
+                return Resolved("outside", "", absp, raw)
         lit = to_slashes(raw.strip())
         if lit == "/tmp" or lit.startswith("/tmp/"):
             return Resolved("tmp", "", absp, raw)
         for t in _temp_roots():
-            if _under(absp, t) is not None:
+            if relative_to(absp, t) is not None:
                 return Resolved("tmp", "", absp, raw)
         return Resolved("outside", "", absp, raw)

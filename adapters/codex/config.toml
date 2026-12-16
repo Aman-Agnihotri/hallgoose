@@ -5,6 +5,6 @@
 # :workspace allows writes in the workspace and temp folders and keeps .git, .agents and
 # .codex read-only. A sandbox_mode in any config file, or --sandbox, makes Codex ignore
 # default_permissions; hallgoose doctor checks for that. hallgoose's scopes, protected paths and
-# human-only list are enforced by the hooks and by pre-commit and CI; compiling the active
-# scope into a permission profile arrives with orchestration (phase 4).
+# human-only list are enforced by the hooks and by pre-commit and CI. With orchestration,
+# use the start command from hallgoose roles to select the generated worktree profile.
 default_permissions = ":workspace"

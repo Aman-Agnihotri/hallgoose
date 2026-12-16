@@ -24,7 +24,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import __version__, canary, gitutil, repo
+from . import __version__, canary, exchange, gitutil, profiles, repo
 from . import install as I
 from .policy import CANARY, load_policy, load_roles, load_state
 
@@ -224,8 +224,19 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str], 
         rows.append(committed_row(root, manifest))
     rows.append(Row("python", "Python", OK, f"{sys.version.split()[0]} ({sys.executable})"))
 
-    _, _, role_errors = load_roles(Path(root) / ".hallgoose", root)
-    errors = list(pol.errors) + role_errors + list(state.errors)
+    _, local, role_errors = load_roles(Path(root) / ".hallgoose", root)
+    if exchange.enabled(root):
+        detail = f"{state.role or 'unassigned'} in this worktree. Local model overrides affect main sessions only"
+        if local:
+            detail += " (" + ", ".join(sorted(local)) + ")"
+        rows.append(Row("role", "Orchestration", OK, detail))
+        if state.packet and not state.errors and not exchange.assigned(root, state):
+            rows.append(Row("packet", "Report access", GAP, f"packets/{state.packet}.md has no matching assignment",
+                            "check the packet header and run worktree adopt again"))
+    if state.errors:
+        rows.append(Row("state", "Worktree state", GAP, "; ".join(state.errors),
+                        "correct this worktree's assignment to restore tool access"))
+    errors = list(pol.errors) + role_errors
     if errors:
         rows.append(Row("policy", "Project policy", GAP, "; ".join(errors[:4]), "fix the policy files; until then every tool call is denied"))
     else:
@@ -244,19 +255,24 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str], 
     elif mode == "audit":
         rows.append(Row("mode", "Enforcement mode", GAP, "audit: scope and MCP denials are only logged",
                         "set [enforcement] mode = \"standard\" once the policy fits"))
+    elif "codex" in harnesses and state.role and profiles.verified(root, state):
+        rows.append(Row("mode", "Enforcement mode", OK, "strict for verified Codex launches only"))
     else:
-        rows.append(Row("mode", "Enforcement mode", GAP, "strict: refused, because no harness has a verified sandbox yet, so every tool call is denied",
+        rows.append(Row("mode", "Enforcement mode", GAP, "strict: refused until a Codex profile passes doctor --verify-sandbox",
                         "set [enforcement] mode = \"standard\""))
 
     branch = repo.current_branch(root)
     if state.locked:
-        rows.append(Row("scope", "Active scope", OK, "none: this worktree is locked (writes denied)"))
+        rows.append(Row("scope", "Active scope", OK, "none: this worktree is locked (project writes denied)"))
         rows.append(Row("branch", "Branch", NA, branch or "detached HEAD"))
     else:
         rows.append(Row("scope", "Active scope", OK, f"{state.scope} ({len(state.globs)} pattern(s))"))
         want = f"work/{state.scope}"
         if branch == want:
             rows.append(Row("branch", "Branch", OK, branch))
+        elif state.role == "implementer":
+            rows.append(Row("branch", "Branch", GAP, f"on '{branch or 'detached HEAD'}', so guarded tool calls are denied",
+                            "follow the worktree state recovery instructions above"))
         else:
             rows.append(Row("branch", "Branch", GAP, f"on '{branch or 'detached HEAD'}', so agent commits are denied",
                             f"run 'hallgoose set-scope {state.scope} --branch' to switch to {want}"))
@@ -611,28 +627,44 @@ def codex_checks(root: str, pol, state) -> tuple[Row, Row, list[Row]]:
     elif effective == ":workspace":
         sandbox = Row("sandbox", "Sandbox isolation", UNVERIFIED,
                       "effective profile :workspace (writes anywhere in the workspace; .git, .agents and .codex read-only); "
-                      "hooks narrow writes to the scope; scope-compiled profiles come with orchestration (phase 4)")
+                      "hooks narrow writes to the scope")
     elif effective == ":danger-full-access":
         sandbox = Row("sandbox", "Sandbox isolation", GAP, "effective profile :danger-full-access: no sandbox",
                       "remove the override so the project's :workspace applies")
     else:
         sandbox = Row("sandbox", "Sandbox isolation", UNVERIFIED, f"effective profile {effective or '(Codex default)'}; doctor does not verify custom profiles yet")
-    if pol.mode == "strict":
+    if exchange.enabled(root) and state.role:
+        if state.errors:
+            extra.append(Row("profile", "Worktree profile", UNVERIFIED, "check again after restoring the worktree state"))
+            return hooks, sandbox, extra
+        try:
+            expected, writes, wider = profiles.compile_profile(root, state, pol.mode == "strict")
+            dest = profiles.path(root)
+            if dest.is_symlink() or dest.read_bytes() != expected:
+                raise I.InstallError("profile contents differ from the active role and scope")
+            detail = f"hallgoose launch selects {profiles.name(root)}. Writable roots: " + ", ".join(map(str, writes))
+            if wider:
+                detail += ". Broader than these globs: " + ", ".join(wider)
+            checked = not legacy and trusted and profiles.verified(root, state)
+            if not legacy and trusted:
+                sandbox = Row("sandbox", "Sandbox isolation", OK if checked else UNVERIFIED, detail)
+            if pol.mode == "strict":
+                extra.append(Row("strict", "Strict mode", OK if checked else GAP,
+                                 "verified for hallgoose launch" if checked else "refused. " + detail,
+                                 "" if checked else "run doctor --verify-sandbox"))
+        except (I.InstallError, ValueError, OSError) as e:
+            extra.append(Row("profile", "Worktree profile", GAP, str(e), "run worktree adopt again"))
+    elif pol.mode == "strict":
         bad = [g for g in state.globs if not exact_for_codex(g)]
         why = (f"the active scope cannot be represented exactly ({', '.join(bad[:3])}), so it would be refused even with a profile"
-               if bad else "no scope-compiled profile exists yet (phase 4)")
+               if bad else "no scope-compiled profile exists yet. Enable orchestration and adopt a worktree")
         extra.append(Row("strict", "Strict mode", GAP, f"refused: {why}", "use standard mode"))
     return hooks, sandbox, extra
 
 
 def exact_for_codex(pattern: str) -> bool:
     """True when a permission profile can grant exactly this glob: a plain folder (dir/ or dir/**) or one file."""
-    p = pattern.strip().replace("\\", "/")
-    if p.endswith("/**"):
-        p = p[:-3]
-    elif p.endswith("/"):
-        p = p[:-1]
-    return bool(p) and not re.search(r"[*?\[\]{}!]", p)
+    return profiles.exact(pattern)
 
 
 def _frontmatter_name(f: Path) -> str:
@@ -679,10 +711,10 @@ def subagent_row(root: str, h: str, pol) -> Row:
                     data, _ = _toml(f)
                     names.append(str((data or {}).get("name") or f.stem))
         return Row("subagent", "Subagent guard", GAP,
-                   f"known gap: spawn_agent is not judged yet (its input is undocumented), so Codex subagents are not limited to [subagents]; agents found: {', '.join(names) or 'none'}")
+                   f"spawn_agent and Agent are refused until their permissions can be verified. Use separate threads. Agents found: {', '.join(names) or 'none'}")
     return Row("subagent", "Subagent guard", OK,
                f"define_subagent denied; invoke_subagent allows {', '.join(allowed) or 'none'}"
-               + (f" (opt-ins: {', '.join(opt_ins)})" if opt_ins else "") + "; Workspace overrides denied")
+               + (f" (opt-ins: {', '.join(opt_ins)})" if opt_ins else "") + ". Workspace overrides require a verified role worktree")
 
 
 def harness_rows(root: str, h: str, manifest: dict | None, pol, state, problems: list[str], run_self_test: bool = True) -> list[Row]:
@@ -866,7 +898,7 @@ def canary_text(root: str, harnesses: list[str], label: str = "") -> str:
 
 
 def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show_canary: bool = False,
-        ascii_only: bool | None = None, self_test_hooks: bool = True, cockpit: str = "") -> int:
+        ascii_only: bool | None = None, self_test_hooks: bool = True, cockpit: str = "", verify_sandbox: bool = False) -> int:
     root = os.path.abspath(root_arg or os.getcwd())
     top = _git(root, "rev-parse", "--show-toplevel")
     if top:
@@ -891,7 +923,23 @@ def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show
     state = load_state(root)
     report = Report(root)
     problems = I.integrity(Path(root), manifest) if manifest is not None else []
+    probe = None
+    if verify_sandbox:
+        try:
+            # A failed recheck must invalidate any previous success, including failed preconditions.
+            profiles.receipt(root).unlink(missing_ok=True)
+            if problems or pol.errors or not exchange.enabled(root) or not state.role or "codex" not in harnesses:
+                raise I.InstallError("a clean Codex install and an assigned role are required")
+            hooks, _, _ = codex_checks(root, pol, state)
+            if hooks.status == GAP:
+                raise I.InstallError(hooks.detail)
+            profiles.verify(root, state)
+            probe = Row("probe", "Codex sandbox probe", OK, "effective roots and live write checks passed")
+        except (ValueError, OSError, I.InstallError, subprocess.SubprocessError) as e:
+            probe = Row("probe", "Codex sandbox probe", GAP, str(e), "resolve the failure before using strict mode")
     report.general = general(root, manifest, pol, state, harnesses, problems)
+    if probe:
+        report.general.append(probe)
     for h in harnesses:
         report.harnesses[h] = harness_rows(root, h, manifest, pol, state, problems, run_self_test=self_test_hooks)
     if remote:

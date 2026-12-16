@@ -24,6 +24,8 @@ ATTRIBUTION = re.compile(r"co-authored-by\s*:|generated\s+with\s.{0,8}(?:claude|
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
+    ("hallgoose-launch", re.compile(SEP + r"(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:launch|doctor\s+[^;&|]*--verify-sandbox)(?:\s|$)"),
+     "starting a role or verifying its sandbox belongs to the person at the keyboard."),
     ("git-plumbing", re.compile(SEP + r"git\s+(?:update-index|checkout-index|read-tree|am|replace|filter-repo|update-ref|symbolic-ref)(?:\s|$)"),
      "git plumbing that rewrites the index, refs or working tree is not allowed for any agent."),
     ("dd-write", re.compile(SEP + r"dd\s[^|;&]*of="),
@@ -172,7 +174,7 @@ def analyze(command: str, ctx) -> V.Verdict:
     if ctx.state.locked:
         for rid, rx, msg in LOCKED:
             if _first(rx, cmd_lines):
-                found.append(V.deny(rid, msg + " Stop and hand this step to the implementer.", V.SCOPE,
+                found.append(V.deny(rid, msg + " Stop and hand this step to the implementer.", V.GUARD if ctx.state.role else V.SCOPE,
                                     policy=".hallgoose/scope-active.txt (missing)"))
     elif _first(GIT_RM_MV, cmd_lines):
         for w in words:

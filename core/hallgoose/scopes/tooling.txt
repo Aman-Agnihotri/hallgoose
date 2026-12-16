@@ -13,3 +13,4 @@ CLAUDE.md
 CODEOWNERS
 .github/CODEOWNERS
 .gitattributes
+docs/work/_template.md

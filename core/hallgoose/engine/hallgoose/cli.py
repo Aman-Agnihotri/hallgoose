@@ -195,14 +195,19 @@ def main(argv: list[str] | None = None) -> int:
                    help="the cockpit you will paste the canary prompt into (terminal, t3code, vscode...); implies --canary")
     d.add_argument("--ascii", action="store_true", help="plain-text markers (+ ? ! -) instead of symbols")
     d.add_argument("--no-hook-run", action="store_true", help="do not run the installed hook commands")
+    d.add_argument("--verify-sandbox", action="store_true", help="verify this Codex profile with live sandbox probes")
 
+    from . import orchestration
+    orchestration.arguments(sub)
     from .install import add_arguments
     add_arguments(sub, from_kit=False)
 
     a = ap.parse_args(argv)
+    if a.cmd in ("orchestration", "exchange", "roles", "set-roles", "worktree", "launch"):
+        return orchestration.run(a)
     if a.cmd == "doctor":
         from . import doctor
-        return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run, a.cockpit)
+        return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run, a.cockpit, a.verify_sandbox)
     if a.cmd in ("add", "upgrade"):
         return _from_kit(a, argv if argv is not None else sys.argv[1:])
     if a.cmd in ("remove", "uninstall", "policy"):
