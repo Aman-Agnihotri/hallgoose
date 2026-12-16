@@ -4,13 +4,19 @@ upgrades them later without touching a file it does not own.
 Every file it writes is recorded in .hallgoose/manifest.json with its owner. A file is one of:
   copy      a kit file copied as it is; the manifest keeps its checksum, so a hand edit is
             never overwritten (upgrade and remove stop and show the diff)
+  seed      a project policy file (.hallgoose/config.toml, roles.toml, deny-commands.txt,
+            mcp-policy.txt, scopes/*): the kit ships a default, and the project may change it.
+            The kit's copy is kept in .hallgoose/defaults/. Upgrade replaces an untouched file,
+            never changes a customised one (it records the kit's change as pending until
+            'hallgoose policy acknowledge'), and uninstall keeps a customised one
   sections  a text file with marked blocks, one per package (AGENTS.md, CLAUDE.md,
-            .gitattributes, .codex/config.toml); text outside the markers is yours and is kept
+            .gitattributes, .codex/config.toml); text outside the markers is yours and is
+            kept byte for byte (the padding added around a block is recorded and removed)
   merged    a JSON file where the package owns some entries (the hook entries in
             .claude/settings.json, .codex/hooks.json, .agents/hooks.json); the rest is yours
 
-Writes are transactional: every check runs before the first write, and if a write fails,
-every file already written goes back to what it was.
+Writes are transactional: every check runs before the first write, and if a write or the git
+configuration step fails, every file already written goes back to what it was.
 """
 
 from __future__ import annotations
@@ -21,13 +27,13 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
+from . import gitutil
 
 HARNESSES = ("claude", "codex", "antigravity")
 PACKAGES = ("core", *HARNESSES)
@@ -35,6 +41,10 @@ INSTALL_DIR = {"claude": ".claude", "codex": ".codex", "antigravity": ".agents"}
 MANIFEST = ".hallgoose/manifest.json"
 CAPABILITIES = ".hallgoose/adapters/{h}.toml"       # each adapter's capabilities.toml, read by doctor
 HOOKS_PATH = ".githooks"
+DEFAULTS = ".hallgoose/defaults"                    # the kit's shipped policy, kept for comparison
+HOOKS_OWNER_KEY = "hallgoose.ownsHooksPath"          # set in a clone's config when hallgoose set core.hooksPath
+# Project policy files the kit seeds (paths inside .hallgoose/; scopes/ covers every shipped scope).
+SEED_FILES = ("config.toml", "roles.toml", "deny-commands.txt", "mcp-policy.txt")
 
 # Adapter files that are not copied into the adapter's folder as they are.
 _ADAPTER_SPECIAL = {"capabilities.toml", "agents-section.md"}
@@ -43,6 +53,19 @@ _SKIP_PARTS = {"__pycache__"}
 _SKIP_SUFFIX = (".pyc", ".pyo")
 # Per-worktree and personal state inside .hallgoose/: never part of an install.
 STATE_FILES = ("scope-active.txt", "role-active.txt", "roles.local.toml", ".canary")
+
+
+def is_seed(rel: str) -> bool:
+    """True for a project policy file the kit seeds (never roles.local.toml, which is personal)."""
+    if not rel.startswith(".hallgoose/"):
+        return False
+    sub = rel[len(".hallgoose/"):]
+    return sub in SEED_FILES or (sub.startswith("scopes/") and sub.count("/") == 1 and sub.endswith(".txt"))
+
+
+def default_of(rel: str) -> str:
+    """Where the kit's shipped copy of a seed is kept."""
+    return f"{DEFAULTS}/{rel[len('.hallgoose/'):]}"
 
 
 class InstallError(Exception):
@@ -79,8 +102,8 @@ class Entry:
     """One file a package wants in the project."""
     rel: str
     owner: str                       # the package that owns the file
-    kind: str                        # copy | sections | merged
-    data: bytes = b""                # copy: the content
+    kind: str                        # copy | seed | sections | merged
+    data: bytes = b""                # copy, seed: the content
     executable: bool = False         # copy
     section: str = ""                # sections: the block's name (its package)
     text: str = ""                   # sections: the block's body
@@ -124,9 +147,15 @@ def kit_entries(kit: Path, pkg: str) -> list[Entry]:
     """Every file one package puts into a project."""
     if pkg == "core":
         out = _tree(kit / "core" / "hallgoose", ".hallgoose", "core", skip=STATE_FILES)
+        defaults = []
         for e in out:
             if e.rel.endswith("/bin/hallgoose"):
                 e.executable = True
+            if is_seed(e.rel):
+                e.kind = "seed"
+                defaults.append(Entry(default_of(e.rel), "core", "copy", data=e.data))
+        # Seeds come before their defaults, so upgrade reads the old default before replacing it.
+        out += defaults
         out += _tree(kit / "core" / "checks", "scripts/checks", "core")
         out += _tree(kit / "core" / "githooks", HOOKS_PATH, "core")
         for e in out:
@@ -162,14 +191,62 @@ def kit_entries(kit: Path, pkg: str) -> list[Entry]:
 
 # ---------------------------------------------------------------- marked sections
 
-def _lines(text: str) -> list[str]:
-    return text.split("\n")
+def decode_text(data: bytes, rel: str) -> tuple[str, str]:
+    """(BOM, text) of a UTF-8 file, decoded strictly. Anything else is refused, so a file in
+    another encoding is never rewritten with replacement characters."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data:
+        raise InstallError(f"{rel} is not UTF-8 text (it looks like UTF-16 or binary); hallgoose edits only UTF-8 files, "
+                           "so save it as UTF-8 and try again")
+    bom = ""
+    if data.startswith(b"\xef\xbb\xbf"):
+        bom, data = "﻿", data[3:]
+    try:
+        return bom, data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise InstallError(f"{rel} is not valid UTF-8 (byte {e.start}); hallgoose edits only UTF-8 files, "
+                           "so save it as UTF-8 and try again") from e
+
+
+def encode_text(bom: str, text: str) -> bytes:
+    return (bom + text).encode("utf-8")
+
+
+def _split(text: str) -> list[str]:
+    """Lines with their own line endings, so joining them gives the text back exactly."""
+    parts = text.split("\n")
+    out = [p + "\n" for p in parts[:-1]]
+    if parts[-1]:
+        out.append(parts[-1])
+    return out
+
+
+def _bare(line: str) -> str:
+    return line.rstrip("\n").rstrip("\r")
+
+
+def _body_lines(body: str) -> list[str]:
+    return body.rstrip("\n").split("\n")
+
+
+def body_checksum(body: str) -> str:
+    return text_checksum("\n".join(_body_lines(body)) + "\n")
+
+
+def sec_sha(v) -> str:
+    """A section's recorded checksum (older manifests keep only the checksum)."""
+    return v.get("sha256", "") if isinstance(v, dict) else str(v)
+
+
+def sec_pad(v) -> list | None:
+    """The padding recorded around an added block: [before, after], or None when unknown."""
+    pad = v.get("pad") if isinstance(v, dict) else None
+    return pad if isinstance(pad, list) and len(pad) == 2 and all(isinstance(x, str) for x in pad) else None
 
 
 def find_section(text: str, name: str, style: str) -> tuple[int, int] | None:
-    """(begin line, end line) of a section, None when absent. Raises on damaged markers."""
+    """(begin line, end line) of a section in _split(text), None when absent. Raises on damaged markers."""
     begin, end = (m.format(n=name) for m in MARKERS[style])
-    lines = [ln.rstrip("\r") for ln in _lines(text)]
+    lines = [_bare(ln) for ln in _split(text)]
     starts = [i for i, ln in enumerate(lines) if ln.strip() == begin]
     ends = [i for i, ln in enumerate(lines) if ln.strip() == end]
     if not starts and not ends:
@@ -183,56 +260,82 @@ def section_body(text: str, name: str, style: str) -> str | None:
     span = find_section(text, name, style)
     if span is None:
         return None
-    lines = [ln.rstrip("\r") for ln in _lines(text)]
-    return "\n".join(lines[span[0] + 1:span[1]]) + "\n"
+    lines = _split(text)
+    return "".join(_bare(ln) + "\n" for ln in lines[span[0] + 1:span[1]])
 
 
-def set_section(text: str, name: str, style: str, body: str | None, top: bool = False) -> str:
-    """Puts body into the named section (adding it when absent), or removes it when body is None."""
+def _offsets(lines: list[str], a: int, b: int) -> tuple[int, int]:
+    start = sum(len(ln) for ln in lines[:a])
+    return start, start + sum(len(ln) for ln in lines[a:b + 1])
+
+
+def put_section(text: str, name: str, style: str, body: str, top: bool = False) -> tuple[str, list | None]:
+    """Puts body into the named section: (new text, padding) where padding is [before, after],
+    the exact text added around a new block, or None when an existing block was replaced.
+    Nothing outside the block (and its own padding) changes."""
     nl = "\r\n" if "\r\n" in text else "\n"
-    lines = [ln.rstrip("\r") for ln in _lines(text)]
-    if lines and lines[-1] == "":
-        lines.pop()
-    span = find_section(text, name, style)
     begin, end = (m.format(n=name) for m in MARKERS[style])
-    block = [] if body is None else [begin, *body.rstrip("\n").split("\n"), end]
+    lines = _split(text)
+    span = find_section(text, name, style)
     if span is not None:
         a, b = span
-        lines[a:b + 1] = block
-        if body is None:
-            # drop one blank line left between neighbours
-            if a < len(lines) and a > 0 and lines[a - 1] == "" and (a == len(lines) or lines[a] == ""):
-                del lines[a - 1]
-            elif a == 0 and lines and lines[0] == "":
-                del lines[0]
-    elif body is not None:
-        # Keep blocks in package order: after the last earlier package's block, else before the
-        # first later one, so removing and re-adding a package gives the same file.
-        order = list(PACKAGES)
-        rank = order.index(name) if name in order else len(order)
-        here = None
-        for other in order[:rank][::-1]:
-            sp = find_section("\n".join(lines), other, style)
+        # The marker lines keep their own bytes; only the body between them is replaced.
+        new = [lines[a], *(ln + nl for ln in _body_lines(body)), lines[b]]
+        return "".join(lines[:a] + new + lines[b + 1:]), None
+    block = "".join(ln + nl for ln in [begin, *_body_lines(body), end])
+    # Keep blocks in package order: after the last earlier package's block, else before the
+    # first later one, so removing and re-adding a package gives the same file.
+    order = list(PACKAGES)
+    rank = order.index(name) if name in order else len(order)
+    pos = before = after = None
+    for other in order[:rank][::-1]:
+        sp = find_section(text, other, style)
+        if sp:
+            pos = _offsets(lines, *sp)[1]
+            before, after = ("" if lines[sp[1]].endswith("\n") else nl) + nl, ""
+            break
+    if pos is None:
+        for other in order[rank + 1:]:
+            sp = find_section(text, other, style)
             if sp:
-                here = sp[1] + 1
-                lines[here:here] = ["", *block]
+                pos, before, after = _offsets(lines, *sp)[0], "", nl
                 break
-        if here is None:
-            for other in order[rank + 1:]:
-                sp = find_section("\n".join(lines), other, style)
-                if sp:
-                    lines[sp[0]:sp[0]] = [*block, ""]
-                    here = sp[0]
-                    break
-        if here is not None:
-            pass
-        elif top:
-            lines = block + ([""] + lines if lines else [])
+    if pos is None and top:
+        pos, before, after = 0, "", (nl if text else "")
+    if pos is None:
+        pos = len(text)
+        if not text:
+            before = ""
+        elif text.endswith("\n\n") or text.endswith("\r\n\r\n"):
+            before = ""
         else:
-            lines = lines + ([""] if lines and lines[-1] != "" else []) + block
-    while lines and lines[-1] == "":
-        lines.pop()
-    return (nl.join(lines) + nl) if lines else ""
+            before = ("" if text.endswith("\n") else nl) + nl
+        after = ""
+    return text[:pos] + before + block + after + text[pos:], [before, after]
+
+
+def drop_section(text: str, name: str, style: str, pad: list | None) -> str:
+    """Takes the named block out, with the padding recorded when it was added (if that padding
+    is still there), so the text goes back to exactly what it was."""
+    span = find_section(text, name, style)
+    if span is None:
+        return text
+    lines = _split(text)
+    start, stop = _offsets(lines, *span)
+    head, tail = text[:start], text[stop:]
+    if pad is not None:
+        before, after = pad
+        if before and head.endswith(before):
+            head = head[:-len(before)]
+        if after and tail.startswith(after):
+            tail = tail[len(after):]
+    else:
+        # No record of the padding (a block hallgoose adopted): drop one blank line between neighbours.
+        for blank in ("\r\n", "\n"):
+            if tail.startswith(blank) and (not head or head.endswith("\n")):
+                tail = tail[len(blank):]
+                break
+    return head + tail
 
 
 # ---------------------------------------------------------------- merged JSON
@@ -282,9 +385,10 @@ def json_unmerge(base: dict, frag: dict) -> dict:
 
 
 def _load_json(data: bytes, rel: str) -> dict:
+    _, text = decode_text(data, rel)
     try:
-        obj = json.loads(data.decode("utf-8-sig"))
-    except (ValueError, UnicodeDecodeError) as e:
+        obj = json.loads(text)
+    except ValueError as e:
         raise InstallError(f"{rel} is not valid JSON ({e}); fix it first") from e
     if not isinstance(obj, dict):
         raise InstallError(f"{rel} is not a JSON object; fix it first")
@@ -331,6 +435,8 @@ class Plan:
     notes: list = field(default_factory=list)       # what each change is, for people
     problems: list = field(default_factory=list)    # anything that stops the plan
     diffs: list = field(default_factory=list)
+    reports: list = field(default_factory=list)     # shown after a successful plan (pending policy changes)
+    kept: list = field(default_factory=list)        # customised policy files left in place
 
     def current(self, rel: str) -> bytes | None:
         if rel in self.writes:
@@ -343,13 +449,91 @@ class Plan:
         self.notes.append(f"{note:9} {rel}")
 
 
-def _diff(rel: str, old: bytes | None, new: bytes | None, limit: int = 60) -> str:
+def _diff(rel: str, old: bytes | None, new: bytes | None, limit: int = 60,
+          labels: tuple[str, str] = ("now", "hallgoose")) -> str:
     a = normalise(old or b"").decode("utf-8", "replace").splitlines(keepends=True)
     b = normalise(new or b"").decode("utf-8", "replace").splitlines(keepends=True)
-    lines = list(difflib.unified_diff(a, b, f"{rel} (now)", f"{rel} (hallgoose)"))
+    lines = list(difflib.unified_diff(a, b, f"{rel} ({labels[0]})", f"{rel} ({labels[1]})"))
     if len(lines) > limit:
         lines = lines[:limit] + [f"... {len(lines) - limit} more diff lines\n"]
     return "".join(lines)
+
+
+def seed_record(rec: dict | None) -> dict | None:
+    """A seed's manifest record; older manifests recorded policy files as plain copies."""
+    if rec is None:
+        return None
+    if rec.get("seed"):
+        return rec
+    return {"owner": rec.get("owner", "core"), "seed": True, "default": rec.get("sha256", "")}
+
+
+def pending_diff(rel: str, rec: dict, default: bytes | None, limit: int = 80) -> str:
+    """The kit's changes to a customised policy file that the project has not acknowledged."""
+    pend = rec.get("pending")
+    if not isinstance(pend, dict):
+        return ""
+    base = pend.get("base")
+    base_b = base.encode("utf-8") if isinstance(base, str) else b""
+    return _diff(rel, base_b, default, limit, labels=("kit default you last acknowledged" if base else "nothing acknowledged yet",
+                                                      "kit default now"))
+
+
+def _place_seed(plan: Plan, manifest: dict, e: Entry, adopt: bool) -> None:
+    """A project policy file: the kit's default goes in when the file is absent or untouched; a
+    customised file is never changed, and the kit's change to it waits as 'pending'."""
+    files = manifest["files"]
+    rec = seed_record(files.get(e.rel))
+    cur = plan.current(e.rel)
+    new_default = checksum(e.data)
+    version = manifest.get("hallgoose_version", "?")
+    if rec is None:
+        if cur is None:
+            plan.put(e.rel, e.data, "add")
+            files[e.rel] = {"owner": e.owner, "seed": True, "default": new_default}
+            return
+        if not adopt:
+            plan.problems.append(f"{e.rel} already exists and is not hallgoose's; pass --adopt to keep it as this project's own policy "
+                                 "(the kit's default goes to " + default_of(e.rel) + " for comparison)")
+            if normalise(cur) != normalise(e.data):
+                plan.diffs.append(_diff(e.rel, cur, e.data, labels=("yours", "kit default")))
+            return
+        rec = files[e.rel] = {"owner": e.owner, "seed": True, "default": new_default}
+        if normalise(cur) != normalise(e.data):
+            # Nobody has reviewed the kit's version against this file yet.
+            rec["pending"] = {"base": "", "since": version}
+            plan.kept.append(e.rel)
+            plan.notes.append(f"{'keep':9} {e.rel} (your policy; the kit's default is pending review)")
+        return
+    files[e.rel] = rec
+    old_default = rec.get("default", "")
+    untouched = cur is not None and checksum(cur) == old_default
+    if untouched:
+        if normalise(cur) != normalise(e.data):
+            plan.put(e.rel, e.data, "upgrade")
+        rec.pop("pending", None)
+        rec["default"] = new_default
+        return
+    # Customised (or deleted on purpose): keep the project's bytes exactly.
+    if new_default != old_default and "pending" not in rec:
+        shipped = plan.root / default_of(e.rel)
+        base = ""
+        if shipped.is_file() and checksum(shipped.read_bytes()) == old_default:
+            base = normalise(shipped.read_bytes()).decode("utf-8", "replace")
+        rec["pending"] = {"base": base, "since": version}
+    pend = rec.get("pending")
+    if pend is not None:
+        base = pend.get("base") or ""
+        if (base and normalise(base.encode("utf-8")) == normalise(e.data)) or (cur is not None and normalise(cur) == normalise(e.data)):
+            rec.pop("pending", None)        # the kit went back to what you had, or you already have its version
+    rec["default"] = new_default
+    if cur is None:
+        plan.notes.append(f"{'keep':9} {e.rel} (deleted by you; not restored)")
+    else:
+        plan.kept.append(e.rel)
+        plan.notes.append(f"{'keep':9} {e.rel} (customised)")
+    if "pending" in rec:
+        plan.reports.append((e.rel, pending_diff(e.rel, rec, e.data)))
 
 
 def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> None:
@@ -359,6 +543,9 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
     cur = plan.current(e.rel)
     if rec is not None and rec.get("owner") != e.owner and not (e.kind == "sections" and "sections" in rec):
         plan.problems.append(f"{e.rel} is owned by '{rec.get('owner')}', not '{e.owner}'; hallgoose never writes a file another package owns")
+        return
+    if e.kind == "seed":
+        _place_seed(plan, manifest, e, adopt)
         return
     if e.kind == "copy":
         if rec is not None:
@@ -390,11 +577,11 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
         return
 
     if e.kind == "sections":
-        text = cur.decode("utf-8", "replace") if cur is not None else ""
         try:
+            bom, text = decode_text(cur, e.rel) if cur is not None else ("", "")
             old = section_body(text, e.section, e.style)
         except InstallError as exc:
-            plan.problems.append(f"{e.rel}: {exc}")
+            plan.problems.append(f"{e.rel}: {exc}" if not str(exc).startswith(e.rel) else str(exc))
             return
         known = (rec or {}).get("sections", {})
         if rec is None and cur is not None and e.needs_adopt and not adopt:
@@ -404,14 +591,14 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
             if old is None:
                 plan.problems.append(f"{e.rel}: the hallgoose:{e.section} block is missing (it was removed by hand)")
                 return
-            if text_checksum(old) != known[e.section]:
+            if body_checksum(old) != sec_sha(known[e.section]):
                 plan.problems.append(f"{e.rel}: the hallgoose:{e.section} block was edited by hand; hallgoose will not overwrite it")
                 plan.diffs.append(_diff(e.rel, old.encode(), e.text.encode()))
                 return
         elif old is not None and not adopt:
             plan.problems.append(f"{e.rel} already has a hallgoose:{e.section} block that the manifest does not know; pass --adopt to take it over")
             return
-        new = set_section(text, e.section, e.style, e.text, top=e.top)
+        new, pad = put_section(text, e.section, e.style, e.text, top=e.top)
         if e.rel == ".codex/config.toml":
             try:
                 tomllib.loads(new)
@@ -419,11 +606,14 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
                 plan.problems.append(f"{e.rel}: adding the hallgoose block would make it invalid TOML ({exc}); "
                                      "remove your own default_permissions or sandbox_mode and try again")
                 return
-        if new.encode() != (cur or b""):
-            plan.put(e.rel, new.encode("utf-8"), "update" if cur is not None else "add")
+        data = encode_text(bom, new)
+        if data != (cur or b""):
+            plan.put(e.rel, data, "update" if cur is not None else "add")
         if rec is None:
             rec = files[e.rel] = {"owner": e.owner, "sections": {}, "created": cur is None}
-        rec["sections"][e.section] = text_checksum(e.text)
+        prev = rec["sections"].get(e.section)
+        keep_pad = sec_pad(prev) if prev is not None else None
+        rec["sections"][e.section] = {"sha256": body_checksum(e.text), "pad": pad if pad is not None else (keep_pad or ["", ""])}
         return
 
     # merged
@@ -441,12 +631,18 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
             base = json_unmerge(base, old)
         new = json_merge(base, e.fragment)
     except InstallError as exc:
-        plan.problems.append(f"{e.rel}: {exc}")
+        plan.problems.append(f"{e.rel}: {exc}" if not str(exc).startswith(e.rel) else str(exc))
         return
-    data = dump_json(new)
+    bom = decode_text(cur, e.rel)[0] if cur is not None else ""
+    data = bom.encode("utf-8") + dump_json(new)
     if cur is None or _load_json(cur, e.rel) != new:
         plan.put(e.rel, data, "merge" if cur is not None else "add")
-    files[e.rel] = {"owner": e.owner, "merged": e.fragment, "created": cur is None if rec is None else rec.get("created", False)}
+    out = {"owner": e.owner, "merged": e.fragment, "created": cur is None if rec is None else rec.get("created", False)}
+    if rec is None and cur is not None:
+        out["original"] = decode_text(cur, e.rel)[1]     # your file as it was, restored exactly on removal
+    elif rec is not None and "original" in rec:
+        out["original"] = rec["original"]
+    files[e.rel] = out
 
 
 def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
@@ -463,26 +659,36 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
         if cur is None:
             del sections[pkg]
         else:
-            text = cur.decode("utf-8", "replace")
             style = "hash" if rel in (".gitattributes", ".codex/config.toml") else "md"
             try:
+                bom, text = decode_text(cur, rel)
                 old = section_body(text, pkg, style)
             except InstallError as exc:
-                plan.problems.append(f"{rel}: {exc}")
+                plan.problems.append(f"{rel}: {exc}" if not str(exc).startswith(rel) else str(exc))
                 return
-            if old is not None and text_checksum(old) != sections[pkg] and not force:
+            if old is not None and body_checksum(old) != sec_sha(sections[pkg]) and not force:
                 plan.problems.append(f"{rel}: the hallgoose:{pkg} block was edited by hand; pass --force to remove it anyway")
                 return
-            new = set_section(text, pkg, style, None) if old is not None else text
+            new = drop_section(text, pkg, style, sec_pad(sections[pkg])) if old is not None else text
             del sections[pkg]
-            if not sections and rec.get("created") and not new.strip():
+            if not sections and rec.get("created") and not (bom + new).strip():
                 plan.put(rel, None, "delete")
             elif new != text:
-                plan.put(rel, new.encode("utf-8"), "update")
+                plan.put(rel, encode_text(bom, new), "update")
         if not sections:
             del files[rel]
         return
     if rec.get("owner") != pkg:
+        return
+    if is_seed(rel):
+        rec = seed_record(rec)
+        if cur is not None:
+            if checksum(cur) == rec.get("default"):
+                plan.put(rel, None, "delete")
+            else:
+                plan.kept.append(rel)
+                plan.notes.append(f"{'keep':9} {rel} (customised policy is yours)")
+        del files[rel]
         return
     if "merged" in rec:
         if cur is not None:
@@ -495,10 +701,21 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
                 plan.problems.append(f"{rel}: the hallgoose entries were changed by hand; pass --force to remove what is left of them")
                 return
             rest = json_unmerge(base, rec["merged"])
+            original = rec.get("original")
+            restored = None
+            if isinstance(original, str):
+                try:
+                    if json.loads(original) == rest:
+                        restored = encode_text(decode_text(cur, rel)[0], original)
+                except ValueError:
+                    restored = None
             if not rest and rec.get("created"):
                 plan.put(rel, None, "delete")
+            elif restored is not None:
+                if restored != cur:
+                    plan.put(rel, restored, "unmerge")
             else:
-                plan.put(rel, dump_json(rest), "unmerge")
+                plan.put(rel, decode_text(cur, rel)[0].encode("utf-8") + dump_json(rest), "unmerge")
         del files[rel]
         return
     if cur is not None:
@@ -511,8 +728,9 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool) -> None:
 
 # ---------------------------------------------------------------- applying
 
-def _apply(plan: Plan) -> None:
-    """Writes every planned change, or none: a failed write puts back everything already written."""
+def _apply(plan: Plan) -> list:
+    """Writes every planned change, or none: a failed write puts back everything already written.
+    Returns what was written, so a later failing step can roll it back with _rollback."""
     done: list[tuple[Path, bytes | None]] = []
     try:
         for rel, data in plan.writes.items():
@@ -536,18 +754,23 @@ def _apply(plan: Plan) -> None:
                 Path(tmp).unlink(missing_ok=True)
                 raise
     except OSError as e:
-        for f, old in reversed(done):
-            try:
-                if old is None:
-                    if f.is_file():
-                        f.unlink()
-                    _prune(f.parent, plan.root)
-                else:
-                    f.parent.mkdir(parents=True, exist_ok=True)
-                    f.write_bytes(old)
-            except OSError:
-                pass
+        _rollback(done, plan.root)
         raise InstallError(f"writing {e.filename or 'a file'} failed ({e.strerror or e}); every change was rolled back") from e
+    return done
+
+
+def _rollback(done: list, root: Path) -> None:
+    for f, old in reversed(done):
+        try:
+            if old is None:
+                if f.is_file():
+                    f.unlink()
+                _prune(f.parent, root)
+            else:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(old)
+        except OSError:
+            pass
 
 
 def _umask() -> int:
@@ -583,38 +806,222 @@ def _prune(d: Path, root: Path) -> None:
         d = d.parent
 
 
+# ---------------------------------------------------------------- policy validation
+
+def policy_errors(plan: Plan) -> list[str]:
+    """Loads the policy the plan would leave behind, with this (the new) engine.
+
+    Only the policy files are copied to a scratch folder; roles.local.toml is personal and stays
+    out, so a person's local models never decide whether an upgrade goes ahead."""
+    from .policy import PolicyError, load_policy, load_roles
+    src = plan.root / ".hallgoose"
+    with tempfile.TemporaryDirectory(prefix="hallgoose-check-") as tmp:
+        pd = Path(tmp) / ".hallgoose"
+        pd.mkdir()
+        names = set()
+        if src.is_dir():
+            names |= {f.name for f in src.iterdir() if f.is_file() and f.name not in STATE_FILES}
+            if (src / "scopes").is_dir():
+                names |= {f"scopes/{f.name}" for f in (src / "scopes").iterdir() if f.is_file()}
+        names |= {rel[len(".hallgoose/"):] for rel in plan.writes
+                  if rel.startswith(".hallgoose/") and (rel.count("/") == 1 or rel.startswith(".hallgoose/scopes/"))}
+        for n in sorted(names):
+            if n.rsplit("/", 1)[-1] in STATE_FILES:
+                continue
+            data = plan.current(f".hallgoose/{n}")
+            if data is None:
+                continue
+            (pd / n).parent.mkdir(parents=True, exist_ok=True)
+            (pd / n).write_bytes(data)
+        pol = load_policy(pd)
+        errors = list(pol.errors)
+        errors += load_roles(pd, tmp)[2]
+        if (pd / "scopes").is_dir():
+            for f in sorted((pd / "scopes").glob("*.txt")):
+                try:
+                    pol.load_scope(f.stem)
+                except PolicyError as e:
+                    errors.append(str(e))
+    return [e.replace(str(pd), ".hallgoose") for e in errors]
+
+
 # ---------------------------------------------------------------- git
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, env=env, timeout=60)
+def _git(root: Path, *args: str) -> tuple[int, str, str]:
+    return gitutil.run(str(root), *args)
 
 
 def project_root(path: str | None) -> Path:
     p = Path(path or os.getcwd()).resolve()
-    r = _git(p, "rev-parse", "--show-toplevel")
-    if r.returncode != 0:
+    rc, out, err = _git(p, "rev-parse", "--show-toplevel")
+    if rc != 0:
         raise InstallError(f"{p} is not inside a git repository; hallgoose installs into the top of a git work tree")
-    top = Path(r.stdout.strip()).resolve()
+    top = Path(out.strip()).resolve()
     if top != p:
         raise InstallError(f"run this at the top of the work tree ({top}), not in {p}")
     return top
 
 
-def _hooks_path(root: Path, enable: bool) -> str:
-    cur = _git(root, "config", "--local", "--get", "core.hooksPath").stdout.strip()
+def _config_get(root: Path, *args: str) -> str | None:
+    """A git config value, None when unset. Raises when git cannot read the config."""
+    rc, out, err = _git(root, "config", *args)
+    if rc == 0:
+        return out.strip()
+    if rc == 1 and not err:
+        return None
+    raise InstallError(f"git cannot read this clone's config ({err or f'exit {rc}'})")
+
+
+def _config_set(root: Path, *args: str) -> None:
+    rc, _, err = _git(root, "config", *args)
+    if rc != 0 and not (rc == 5 and "--unset" in args):     # 5: unsetting a key that is not set
+        raise InstallError(f"git config {' '.join(args)} failed ({err or f'exit {rc}'})")
+
+
+def other_installs(root: Path) -> list[str]:
+    """Other worktrees of this clone that have hallgoose installed (they share its config)."""
+    rc, out, _ = _git(root, "worktree", "list", "--porcelain")
+    if rc != 0:
+        return []
+    here = os.path.normcase(str(root.resolve()))
+    found = []
+    for line in out.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        wt = Path(line[len("worktree "):].strip())
+        try:
+            same = os.path.normcase(str(wt.resolve())) == here
+        except OSError:
+            continue
+        if not same and (wt / MANIFEST).is_file():
+            found.append(str(wt))
+    return found
+
+
+@dataclass
+class HooksStep:
+    """What the installer does to core.hooksPath, worked out before anything is written."""
+    action: str = ""             # "", "set" or "unset"
+    note: str = ""
+
+
+def plan_hooks_path(root: Path, enable: bool) -> HooksStep:
+    local = _config_get(root, "--local", "--get", "core.hooksPath")
+    effective = _config_get(root, "--get", "core.hooksPath")
+    owned = (_config_get(root, "--local", "--get", HOOKS_OWNER_KEY) or "").lower() == "true"
     if enable:
-        if not cur:
+        if local == HOOKS_PATH or (local is None and effective == HOOKS_PATH):
+            return HooksStep()
+        if local is not None or effective is not None:
+            where = "this clone's config" if local is not None else "your global or system git config"
+            return HooksStep("", f"WARNING: core.hooksPath is '{local if local is not None else effective}' in {where}, so the "
+                                 f"hallgoose pre-commit in {HOOKS_PATH}/ does not run; hallgoose leaves it as it is. Point it at "
+                                 f"{HOOKS_PATH}, or call {HOOKS_PATH}/pre-commit and {HOOKS_PATH}/commit-msg from your own hooks")
+        return HooksStep("set", f"set core.hooksPath to {HOOKS_PATH} in this clone (each clone runs 'git config core.hooksPath {HOOKS_PATH}' once)")
+    if not owned:
+        if local == HOOKS_PATH:
+            return HooksStep("", f"left core.hooksPath = {HOOKS_PATH}: hallgoose did not set it in this clone")
+        return HooksStep()
+    others = other_installs(root)
+    if others:
+        return HooksStep("", f"left core.hooksPath = {HOOKS_PATH}: hallgoose is still installed in "
+                             f"{len(others)} other worktree(s) of this clone ({', '.join(others[:3])})")
+    if local == HOOKS_PATH:
+        return HooksStep("unset", "unset core.hooksPath in this clone (hallgoose had set it)")
+    return HooksStep("unset-owner", "")
+
+
+def apply_hooks_path(root: Path, step: HooksStep) -> None:
+    """Changes the clone's config; on any failure, puts back what it changed and raises."""
+    if step.action == "set":
+        _config_set(root, "--local", "core.hooksPath", HOOKS_PATH)
+        try:
+            _config_set(root, "--local", HOOKS_OWNER_KEY, "true")
+        except InstallError:
+            _git(root, "config", "--local", "--unset", "core.hooksPath")
+            raise
+    elif step.action == "unset":
+        _config_set(root, "--local", "--unset", "core.hooksPath")
+        try:
+            _config_set(root, "--local", "--unset", HOOKS_OWNER_KEY)
+        except InstallError:
             _git(root, "config", "--local", "core.hooksPath", HOOKS_PATH)
-            return f"set core.hooksPath to {HOOKS_PATH} in this clone (each clone runs 'git config core.hooksPath {HOOKS_PATH}' once)"
-        if cur != HOOKS_PATH:
-            return (f"WARNING: core.hooksPath is '{cur}', so the hallgoose pre-commit in {HOOKS_PATH}/ does not run; "
-                    f"point it at {HOOKS_PATH} or call {HOOKS_PATH}/pre-commit from your own hook")
+            raise
+    elif step.action == "unset-owner":
+        _config_set(root, "--local", "--unset", HOOKS_OWNER_KEY)
+
+
+def executables(manifest: dict) -> list[str]:
+    return sorted(rel for rel, rec in manifest["files"].items() if rec.get("executable"))
+
+
+def index_modes(root: Path, rels: list[str]) -> dict[str, str]:
+    """rel -> mode in git's index, for the tracked ones."""
+    if not rels:
+        return {}
+    rc, out, _ = _git(root, "ls-files", "-s", "-z", "--", *rels)
+    modes = {}
+    if rc == 0:
+        for item in out.split("\0"):
+            if "\t" in item:
+                meta, path = item.split("\t", 1)
+                modes[path] = meta.split()[0]
+    return modes
+
+
+def record_exec_bits(root: Path, manifest: dict) -> str:
+    """Makes git record hallgoose's scripts as executable (100755) where the file system cannot.
+
+    With core.fileMode false (the default on Windows), git adds every new file as 100644, and a
+    Linux or macOS clone then skips the hooks. Untracked scripts are marked 'intent to add' with
+    the bit (nothing is staged, the content stays yours to commit); tracked ones with the wrong
+    mode get the bit in the index. Returns a note, or a warning when git refused."""
+    rc, out, _ = _git(root, "config", "--type=bool", "--get", "core.fileMode")
+    if (rc == 0 and out.strip() == "true") or rc == 1:      # unset means true
         return ""
-    if cur == HOOKS_PATH:
-        _git(root, "config", "--local", "--unset", "core.hooksPath")
-        return "unset core.hooksPath in this clone"
+    rels = [r for r in executables(manifest) if (root / r).is_file()]
+    modes = index_modes(root, rels)
+    new = [r for r in rels if r not in modes]
+    wrong = [r for r in rels if r in modes and modes[r] != "100755"]
+    failed = []
+    if new:
+        rc, _, err = _git(root, "add", "--intent-to-add", "--chmod=+x", "--", *new)
+        if rc != 0:
+            failed.append(err)
+    if wrong:
+        rc, _, err = _git(root, "update-index", "--chmod=+x", "--", *wrong)
+        if rc != 0:
+            failed.append(err)
+    if failed:
+        return (f"WARNING: git could not record the executable bit for hallgoose's scripts ({'; '.join(failed)}); run "
+                f"'git add --chmod=+x -- {' '.join(new + wrong)}' before committing, or a Linux or macOS clone skips the hooks")
+    if new or wrong:
+        return (f"recorded {len(new) + len(wrong)} hallgoose script(s) as executable in git's index (this file system "
+                "does not keep the bit); commit them as they are")
     return ""
+
+
+EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+
+
+def drop_intents(root: Path, rels: list[str]) -> None:
+    """Takes the intent-to-add entries record_exec_bits made out of the index again for files
+    that are now deleted, so a remove or uninstall leaves git status as it was. An entry whose
+    content someone staged, or one that is in HEAD, is left alone."""
+    gone = [r for r in rels if not (root / r).exists()]
+    if not gone:
+        return
+    rc, out, _ = _git(root, "ls-files", "-s", "-z", "--", *gone)
+    if rc != 0:
+        return
+    ita = []
+    for item in out.split("\0"):
+        if "\t" in item:
+            meta, path = item.split("\t", 1)
+            if meta.split()[1] == EMPTY_BLOB and _git(root, "cat-file", "-e", f"HEAD:{path}")[0] != 0:
+                ita.append(path)
+    if ita:
+        _git(root, "rm", "--cached", "-q", "--", *ita)
 
 
 # ---------------------------------------------------------------- commands
@@ -634,10 +1041,15 @@ def _new_manifest(version: str) -> dict:
     return {"hallgoose_version": version, "packages": [], "files": {}}
 
 
-def _finish(plan: Plan, manifest: dict, dry_run: bool, out) -> int:
+def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | None = None, validate: bool = True) -> int:
     for d in plan.diffs:
         if d:
             out(d.rstrip("\n"))
+    if not plan.problems and validate:
+        errors = policy_errors(plan)
+        if errors:
+            plan.problems += [f"the policy would not load with hallgoose {manifest.get('hallgoose_version', '?')}: {e}" for e in errors]
+            plan.problems.append("fix your policy files (or check them against .hallgoose/defaults/) and run this again")
     if plan.problems:
         for p in plan.problems:
             out(f"ERROR: {p}")
@@ -652,10 +1064,23 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out) -> int:
             plan.put(MANIFEST, None, "delete")
     for n in plan.notes:
         out(f"  {n}")
+    for rel, diff in plan.reports:
+        out(f"hallgoose: {rel} is customised, so the kit's change to it was NOT applied. It stays pending until you "
+            f"apply what you want and run 'hallgoose policy acknowledge {rel}':")
+        if diff:
+            out(diff.rstrip("\n"))
+    if hooks is not None and hooks.action and hooks.note:
+        out(f"  {'git':9} {hooks.note}")
     if dry_run:
         out("hallgoose: dry run, nothing was changed.")
         return 0
-    _apply(plan)
+    done = _apply(plan)
+    if hooks is not None and hooks.action:
+        try:
+            apply_hooks_path(plan.root, hooks)
+        except InstallError as e:
+            _rollback(done, plan.root)
+            raise InstallError(f"{e}; every file change was rolled back") from e
     if manifest is not None:
         _set_modes(plan.root, manifest, [r for r, d in plan.writes.items() if d is not None])
     return 0
@@ -666,14 +1091,17 @@ def install(kit: Path, root: Path, harnesses: list[str], adopt: bool = False, dr
     if read_manifest(root) is not None:
         raise InstallError(f"hallgoose is already installed here ({MANIFEST}); use 'add', 'remove' or 'upgrade'")
     manifest = _new_manifest(kit_version(kit))
+    hooks = plan_hooks_path(root, True)
     plan = Plan(root)
     for pkg in ("core", *harnesses):
         for e in kit_entries(kit, pkg):
             _place(plan, manifest, e, adopt, upgrade=False)
         manifest["packages"].append(pkg)
-    rc = _finish(plan, manifest, dry_run, out)
+    rc = _finish(plan, manifest, dry_run, out, hooks)
     if rc == 0 and not dry_run:
-        note = _hooks_path(root, True)
+        if hooks.note and not hooks.action:
+            out(f"hallgoose: {hooks.note}")
+        note = record_exec_bits(root, manifest)
         if note:
             out(f"hallgoose: {note}")
         out(f"hallgoose {manifest['hallgoose_version']} installed: core{''.join(', ' + h for h in harnesses)}. "
@@ -698,6 +1126,9 @@ def add(kit: Path, root: Path, harnesses: list[str], adopt: bool = False, dry_ru
         manifest["packages"].append(h)
     rc = _finish(plan, manifest, dry_run, out)
     if rc == 0 and not dry_run:
+        note = record_exec_bits(root, manifest)
+        if note:
+            out(f"hallgoose: {note}")
         out(f"hallgoose: added {', '.join(harnesses)}.")
     return rc
 
@@ -715,6 +1146,7 @@ def remove(root: Path, harnesses: list[str], force: bool = False, dry_run: bool 
         manifest["packages"].remove(h)
     rc = _finish(plan, manifest, dry_run, out)
     if rc == 0 and not dry_run:
+        drop_intents(root, [r for r, d in plan.writes.items() if d is None])
         out(f"hallgoose: removed {', '.join(harnesses)}.")
     return rc
 
@@ -723,22 +1155,36 @@ def uninstall(root: Path, force: bool = False, dry_run: bool = False, out=print)
     manifest = read_manifest(root)
     if manifest is None:
         raise InstallError("hallgoose is not installed here (no manifest)")
+    hooks = plan_hooks_path(root, False)
     plan = Plan(root)
     for pkg in reversed([p for p in PACKAGES if p in manifest["packages"]]):
         for rel in list(manifest["files"]):
             _drop(plan, manifest, rel, pkg, force)
         manifest["packages"].remove(pkg)
     # Per-worktree state hallgoose wrote itself goes too; your roles.local.toml stays.
-    for name in ("scope-active.txt", "role-active.txt", ".canary"):
-        if (root / ".hallgoose" / name).is_file():
+    hg = root / ".hallgoose"
+    names = ["scope-active.txt", "role-active.txt", ".canary"]
+    if hg.is_dir():
+        names += sorted(f.name for f in hg.glob(".canary.*") if f.is_file())
+    for name in names:
+        if (hg / name).is_file():
             plan.put(f".hallgoose/{name}", None, "delete")
-    rc = _finish(plan, manifest, dry_run, out)
+    rc = _finish(plan, manifest, dry_run, out, hooks, validate=False)
     if rc == 0 and not dry_run:
-        note = _hooks_path(root, False)
-        if note:
-            out(f"hallgoose: {note}")
-        left = root / ".hallgoose" / "roles.local.toml"
-        out("hallgoose: uninstalled." + (" Your .hallgoose/roles.local.toml was kept." if left.is_file() else ""))
+        drop_intents(root, [r for r, d in plan.writes.items() if d is None])
+        if hooks.note and hooks.action != "unset":
+            out(f"hallgoose: {hooks.note}")
+        kept = list(plan.kept)
+        if (hg / "scopes").is_dir():
+            kept += sorted(f".hallgoose/scopes/{f.name}" for f in (hg / "scopes").iterdir()
+                           if f.is_file() and f".hallgoose/scopes/{f.name}" not in kept)
+        left = hg / "roles.local.toml"
+        msg = "hallgoose: uninstalled."
+        if kept:
+            msg += f" Kept your policy: {', '.join(kept)}."
+        if left.is_file():
+            msg += " Your .hallgoose/roles.local.toml was kept."
+        out(msg)
     return rc
 
 
@@ -765,19 +1211,104 @@ def upgrade(kit: Path, root: Path, adopt: bool = False, dry_run: bool = False, o
     manifest["hallgoose_version"] = kit_version(kit)
     rc = _finish(plan, manifest, dry_run, out)
     if rc == 0 and not dry_run:
-        changed = [n for n in plan.notes if not n.startswith("record")]
+        drop_intents(root, [r for r, d in plan.writes.items() if d is None])
+        note = record_exec_bits(root, manifest)
+        if note:
+            out(f"hallgoose: {note}")
+        changed = [n for n in plan.notes if not n.startswith(("record", "keep"))]
         out(f"hallgoose: upgraded {old_version} -> {manifest['hallgoose_version']} "
             f"({len(changed)} file(s) changed)." + (" Re-trust the Codex hooks in /hooks." if "codex" in manifest["packages"]
                                                    and any(".codex/" in n for n in changed) else ""))
     return rc
 
 
+# ---------------------------------------------------------------- policy customisation
+
+def policy_state(root: Path, manifest: dict) -> list[dict]:
+    """Each seeded policy file: {'rel', 'state': untouched|customised|deleted, 'pending': bool}."""
+    out = []
+    for rel, rec in sorted(manifest["files"].items()):
+        if not is_seed(rel):
+            continue
+        rec = seed_record(rec)
+        f = root / rel
+        if not f.is_file():
+            st = "deleted"
+        elif checksum(f.read_bytes()) == rec.get("default"):
+            st = "untouched"
+        else:
+            st = "customised"
+        out.append({"rel": rel, "state": st, "pending": isinstance(rec.get("pending"), dict),
+                    "since": (rec.get("pending") or {}).get("since", "") if isinstance(rec.get("pending"), dict) else ""})
+    return out
+
+
+def _seed_arg(rel: str) -> str:
+    rel = rel.replace("\\", "/").removeprefix("./")
+    return rel if rel.startswith(".hallgoose/") else f".hallgoose/{rel}"
+
+
+def policy_command(root: Path, action: str, files: list[str], out=print) -> int:
+    """hallgoose policy status | diff [FILE...] | acknowledge FILE... | --all"""
+    manifest = read_manifest(root)
+    if manifest is None:
+        raise InstallError("hallgoose is not installed here (no manifest)")
+    states = policy_state(root, manifest)
+    if action == "status":
+        for s in states:
+            extra = f"; kit changes since {s['since']} pending ('hallgoose policy diff {s['rel']}')" if s["pending"] else ""
+            out(f"  {s['state']:<10} {s['rel']}{extra}")
+        n = sum(s["pending"] for s in states)
+        out(f"hallgoose: {n} policy file(s) with kit changes you have not acknowledged." if n else
+            "hallgoose: no pending kit changes.")
+        return 0
+    wanted = {_seed_arg(f) for f in files}
+    known = {s["rel"] for s in states}
+    unknown = sorted(w for w in wanted if w != ".hallgoose/--all" and w not in known)
+    if unknown:
+        raise InstallError(f"not a policy file hallgoose seeds: {', '.join(unknown)}")
+    if action == "diff":
+        pick = [s for s in states if not wanted or s["rel"] in wanted]
+        for s in pick:
+            rec = seed_record(manifest["files"][s["rel"]])
+            default = (root / default_of(s["rel"])).read_bytes() if (root / default_of(s["rel"])).is_file() else None
+            if s["pending"]:
+                out(f"== {s['rel']}: kit changes not applied yet")
+                out(pending_diff(s["rel"], rec, default, limit=400).rstrip("\n") or "(no difference)")
+            if s["state"] == "customised" and default is not None:
+                out(f"== {s['rel']}: your customisation (kit default -> yours)")
+                out(_diff(s["rel"], default, (root / s["rel"]).read_bytes(), 400, ("kit default", "yours")).rstrip("\n"))
+        return 0
+    # acknowledge
+    if not wanted:
+        raise InstallError("name the policy files to acknowledge, or pass --all")
+    every = ".hallgoose/--all" in wanted
+    plan = Plan(root)
+    done = []
+    for s in states:
+        if (every or s["rel"] in wanted) and s["pending"]:
+            rec = seed_record(manifest["files"][s["rel"]])
+            rec.pop("pending", None)
+            manifest["files"][s["rel"]] = rec
+            done.append(s["rel"])
+    if not done:
+        out("hallgoose: nothing pending to acknowledge.")
+        return 0
+    plan.put(MANIFEST, manifest_bytes(manifest), "record")
+    _apply(plan)
+    out(f"hallgoose: acknowledged the kit's changes to {', '.join(done)}; they no longer show as pending.")
+    return 0
+
+
 # ---------------------------------------------------------------- integrity (used by doctor)
 
 def integrity(root: Path, manifest: dict) -> list[str]:
-    """Every installed file that is missing or was edited by hand."""
+    """Every installed file that is missing or was edited by hand. A customised policy file is
+    not damage: policy_state reports it."""
     problems = []
     for rel, rec in sorted(manifest["files"].items()):
+        if is_seed(rel):
+            continue
         f = root / rel
         if not f.is_file():
             problems.append(f"{rel} is missing")
@@ -785,7 +1316,11 @@ def integrity(root: Path, manifest: dict) -> list[str]:
         data = f.read_bytes()
         if "sections" in rec:
             style = "hash" if rel in (".gitattributes", ".codex/config.toml") else "md"
-            text = data.decode("utf-8", "replace")
+            try:
+                text = decode_text(data, rel)[1]
+            except InstallError as e:
+                problems.append(str(e))
+                continue
             for name, h in rec["sections"].items():
                 try:
                     body = section_body(text, name, style)
@@ -794,7 +1329,7 @@ def integrity(root: Path, manifest: dict) -> list[str]:
                     continue
                 if body is None:
                     problems.append(f"{rel}: the hallgoose:{name} block is missing")
-                elif text_checksum(body) != h:
+                elif body_checksum(body) != sec_sha(h):
                     problems.append(f"{rel}: the hallgoose:{name} block was edited")
         elif "merged" in rec:
             try:
@@ -836,8 +1371,13 @@ def add_arguments(sub, from_kit: bool) -> None:
     common(r, adopt=False, force=True)
     u = sub.add_parser("upgrade", help="update every installed package; a hand-edited file stops the upgrade")
     common(u)
-    x = sub.add_parser("uninstall", help="remove hallgoose completely; leaves only what you wrote")
+    x = sub.add_parser("uninstall", help="remove hallgoose completely; leaves only what you wrote (and your customised policy)")
     common(x, adopt=False, force=True)
+    pp = sub.add_parser("policy", help="your policy files against the kit's defaults: status, diff, acknowledge")
+    pp.add_argument("action", choices=("status", "diff", "acknowledge"))
+    pp.add_argument("files", nargs="*", metavar="FILE", help="policy files (e.g. config.toml or scopes/tooling.txt)")
+    pp.add_argument("--all", action="store_true", help="acknowledge every pending kit change")
+    pp.add_argument("--project", help="the project's top folder (default: the current directory)")
 
 
 def run(a, kit: Path | None, out=print) -> int:
@@ -853,6 +1393,8 @@ def run(a, kit: Path | None, out=print) -> int:
             return upgrade(Path(a.kit) if kit is None else kit, root, a.adopt, a.dry_run, out)
         if a.cmd == "uninstall":
             return uninstall(root, a.force, a.dry_run, out)
+        if a.cmd == "policy":
+            return policy_command(root, a.action, list(a.files) + (["--all"] if a.all else []), out)
     except InstallError as e:
         out(f"ERROR: {e}")
         out("hallgoose: nothing was changed.")

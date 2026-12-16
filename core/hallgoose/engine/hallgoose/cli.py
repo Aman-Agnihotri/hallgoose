@@ -191,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--json", action="store_true", help="the same result as JSON")
     d.add_argument("--remote", action="store_true", help="also check branch protection and code-owner review on GitHub")
     d.add_argument("--canary", action="store_true", help="print the canary prompt for each harness and its receipts")
+    d.add_argument("--cockpit", default="", metavar="NAME",
+                   help="the cockpit you will paste the canary prompt into (terminal, t3code, vscode...); implies --canary")
     d.add_argument("--ascii", action="store_true", help="plain-text markers (+ ? ! -) instead of symbols")
     d.add_argument("--no-hook-run", action="store_true", help="do not run the installed hook commands")
 
@@ -200,10 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "doctor":
         from . import doctor
-        return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run)
+        return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run, a.cockpit)
     if a.cmd in ("add", "upgrade"):
         return _from_kit(a, argv if argv is not None else sys.argv[1:])
-    if a.cmd in ("remove", "uninstall"):
+    if a.cmd in ("remove", "uninstall", "policy"):
         from . import install
         return install.run(a, None)
     if a.cmd == "guard":

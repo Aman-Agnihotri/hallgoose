@@ -42,6 +42,14 @@ def find_bash() -> str | None:
 BASH = find_bash()
 
 
+def bash_first_env() -> dict:
+    """PATH with the tests' bash in front: on Windows a harness (and doctor) runs whatever 'bash'
+    PATH finds first, and a machine with WSL's bash ahead of Git Bash must not fail the tests."""
+    if os.name != "nt" or not BASH:
+        return {}
+    return {"PATH": os.path.dirname(BASH) + os.pathsep + os.environ.get("PATH", "")}
+
+
 def rmtree(path):
     """Removes a tree, including git's read-only object files on Windows."""
     def onerr(func, p, _exc):
@@ -137,15 +145,16 @@ def tree(root) -> dict:
 class InstalledProject(Project):
     """A git project with hallgoose installed by the shipped installer, exactly as a person runs it."""
 
-    def __init__(self, harnesses=(), install=True):
+    def __init__(self, harnesses=(), install=True, name="project", config=()):
         self.tmp = tempfile.mkdtemp(prefix="hallgoose-install-")
-        self.root = os.path.join(self.tmp, "project")
+        self.root = os.path.join(self.tmp, name)
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(os.path.join(self.root, "docs"))
         Path(self.root, "README.md").write_text("readme\n", encoding="utf-8")
         Path(self.root, "docs", "a.md").write_text("hello\n", encoding="utf-8")
         git(self.root, "init", "-q", "-b", "main")
-        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
+                     *config):
             git(self.root, "config", k, v)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "init")

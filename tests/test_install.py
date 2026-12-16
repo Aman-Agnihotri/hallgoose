@@ -262,7 +262,7 @@ class ExistingFiles(unittest.TestCase):
         self.assertIn("Stop", got["hooks"])
         r = self.p.bin("uninstall")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertEqual(json.loads((Path(self.p.root) / ".claude" / "settings.json").read_text(encoding="utf-8")), mine)
+        self.assertEqual((Path(self.p.root) / ".claude" / "settings.json").read_bytes(), text.encode("utf-8"))   # byte for byte
 
     def test_existing_agents_md_keeps_your_text(self):
         self.put("AGENTS.md", "# Our project\n\nUse tabs.\n")
@@ -327,17 +327,33 @@ class Sections(unittest.TestCase):
             I.find_section("<!-- /hallgoose:core -->\n<!-- hallgoose:core -->\n", "core", "md")
 
     def test_order_follows_packages(self):
-        t = I.set_section("", "core", "md", "a\n")
-        t = I.set_section(t, "antigravity", "md", "c\n")
-        t = I.set_section(t, "claude", "md", "b\n")
-        names = [ln for ln in t.splitlines() if ln.startswith("<!-- hallgoose:")]
+        t, _ = I.put_section("", "core", "md", "a\n")
+        t, _ = I.put_section(t, "antigravity", "md", "c\n")
+        with_claude, pad = I.put_section(t, "claude", "md", "b\n")
+        names = [ln for ln in with_claude.splitlines() if ln.startswith("<!-- hallgoose:")]
         self.assertEqual(names, ["<!-- hallgoose:core -->", "<!-- hallgoose:claude -->", "<!-- hallgoose:antigravity -->"])
-        self.assertEqual(I.set_section(I.set_section(t, "claude", "md", None), "claude", "md", "b\n"), t)
+        self.assertEqual(I.drop_section(with_claude, "claude", "md", pad), t)
+        self.assertEqual(I.put_section(t, "claude", "md", "b\n")[0], with_claude)
 
     def test_crlf_files_stay_crlf(self):
-        t = I.set_section("mine\r\n", "core", "md", "a\n")
+        t, pad = I.put_section("mine\r\n", "core", "md", "a\n")
         self.assertEqual(t, "mine\r\n\r\n<!-- hallgoose:core -->\r\na\r\n<!-- /hallgoose:core -->\r\n")
-        self.assertEqual(I.set_section(t, "core", "md", None), "mine\r\n")
+        self.assertEqual(I.drop_section(t, "core", "md", pad), "mine\r\n")
+
+    def test_user_text_round_trips_byte_for_byte(self):
+        # Trailing blank lines, a missing final newline, CRLF and no newline at all all come back exactly.
+        for mine in ("mine\n\n\n", "mine", "mine\r\n\r\n", "", "a\n\nb  \n\t\n", "x\r\ny"):
+            for top in (False, True):
+                t, pad = I.put_section(mine, "core", "md", "a\n", top=top)
+                t2, pad2 = I.put_section(t, "claude", "md", "b\n")
+                self.assertEqual(I.drop_section(I.drop_section(t2, "claude", "md", pad2), "core", "md", pad), mine, repr((mine, top)))
+                self.assertEqual(I.put_section(t, "core", "md", "new\n")[0].replace("new", "a"), t)
+
+    def test_non_utf8_text_is_refused(self):
+        for data in ("mine\n".encode("utf-16"), b"caf\xe9\n", "x".encode("utf-16-be")):
+            with self.assertRaises(I.InstallError):
+                I.decode_text(data, "AGENTS.md")
+        self.assertEqual(I.decode_text(b"\xef\xbb\xbfmine\n", "AGENTS.md"), ("\ufeff", "mine\n"))
 
     def test_json_merge_round_trip(self):
         base = {"a": 1, "hooks": {"Stop": [{"x": 1}]}}
@@ -347,6 +363,332 @@ class Sections(unittest.TestCase):
         self.assertEqual(I.json_unmerge(merged, frag), base)
         with self.assertRaises(I.InstallError):
             I.json_merge({"a": 1}, {"a": 2})
+
+
+class KitCopy:
+    """A writable copy of the kit, to play a newer release."""
+
+    def make_kit(self):
+        self.kit = Path(tempfile.mkdtemp(prefix="hallgoose-kit-"))
+        self.addCleanup(rmtree, self.kit)
+        for part in ("core", "adapters", "installer"):
+            shutil.copytree(KIT / part, self.kit / part, ignore=shutil.ignore_patterns("__pycache__"))
+
+    def edit_kit(self, rel, text):
+        f = self.kit / rel
+        f.write_bytes(f.read_bytes() + text.encode("utf-8"))
+
+
+class PolicyUpgrades(InstallTest, KitCopy):
+    """Option B (Aman, 2026-12-16): untouched policy upgrades itself; customised policy is kept
+    byte for byte, and the kit's change to it stays pending until someone acknowledges it."""
+    harnesses = ("claude",)
+
+    def setUp(self):
+        super().setUp()
+        self.p.commit_all()
+        self.make_kit()
+        self.config = self.p.hg / "config.toml"
+        # Aman's case: enable Explore through the supported setting, with CRLF and trailing blanks.
+        text = self.config.read_bytes().replace(b'[subagents.claude]\nallowed = []', b'[subagents.claude]\nallowed = ["Explore"]')
+        self.assertNotEqual(text, self.config.read_bytes())
+        self.mine = text.replace(b"\n", b"\r\n") + b"\r\n\r\n"
+        self.config.write_bytes(self.mine)
+
+    def upgrade(self, *extra):
+        return self.cli("upgrade", "--from", str(self.kit), *extra)
+
+    def test_customised_policy_is_kept_and_the_kit_change_is_shown(self):
+        self.edit_kit("core/hallgoose/config.toml", "\n# kit change one\n")
+        self.edit_kit("core/hallgoose/roles.toml", "\n# roles change\n")        # untouched here: upgrades itself
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 0, u.stdout + u.stderr)
+        self.assertEqual(self.config.read_bytes(), self.mine)
+        self.assertIn("+# kit change one", u.stdout)
+        self.assertIn("NOT applied", u.stdout)
+        self.assertIn("# roles change", (self.p.hg / "roles.toml").read_text(encoding="utf-8"))
+        self.assertEqual((self.p.hg / "defaults" / "config.toml").read_bytes(), (self.kit / "core/hallgoose/config.toml").read_bytes())
+        files = self.manifest()["files"]
+        self.assertIn("pending", files[".hallgoose/config.toml"])
+        self.assertNotIn("pending", files[".hallgoose/roles.toml"])
+        self.assertNotIn(".hallgoose/roles.local.toml", files)
+
+        # A second release: the first change is still pending, and the second joins it.
+        self.edit_kit("core/hallgoose/config.toml", "# kit change two\n")
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 0, u.stdout + u.stderr)
+        self.assertEqual(self.config.read_bytes(), self.mine)
+        self.assertIn("+# kit change one", u.stdout)
+        self.assertIn("+# kit change two", u.stdout)
+        status = self.cli("policy", "status")
+        self.assertIn("customised .hallgoose/config.toml; kit changes", status.stdout)
+        diff = self.cli("policy", "diff", "config.toml")
+        self.assertIn("+# kit change one", diff.stdout)
+        self.assertIn('+allowed = ["Explore"]', diff.stdout)             # and the customisation itself
+
+        # A same-kit upgrade never drops it either; only acknowledging does.
+        self.assertEqual(self.upgrade().returncode, 0)
+        self.assertIn("pending", self.manifest()["files"][".hallgoose/config.toml"])
+        a = self.cli("policy", "acknowledge", "config.toml")
+        self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
+        self.assertNotIn("pending", self.manifest()["files"][".hallgoose/config.toml"])
+        self.assertEqual(self.config.read_bytes(), self.mine)
+        u = self.upgrade()
+        self.assertNotIn("NOT applied", u.stdout)
+
+    def test_reverting_to_the_default_makes_it_upgrade_again(self):
+        self.edit_kit("core/hallgoose/config.toml", "\n# kit change\n")
+        self.assertEqual(self.upgrade().returncode, 0)
+        self.config.write_bytes((self.p.hg / "defaults" / "config.toml").read_bytes())
+        self.edit_kit("core/hallgoose/config.toml", "# another\n")
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertIn("# another", self.config.read_text(encoding="utf-8"))
+        self.assertNotIn("pending", self.manifest()["files"][".hallgoose/config.toml"])
+
+    def test_policy_the_new_engine_rejects_aborts_the_upgrade(self):
+        policy_py = self.kit / "core/hallgoose/engine/hallgoose/policy.py"
+        text = policy_py.read_text(encoding="utf-8")
+        hook = '    cfg_file = pd / "config.toml"\n'
+        self.assertIn(hook, text)
+        policy_py.write_text(text.replace(hook, hook + '    if cfg_file.is_file() and "Explore" in cfg_file.read_text(encoding="utf-8"):\n'
+                                                       '        errors.append("[subagents.claude] Explore is no longer supported")\n', 1),
+                             encoding="utf-8")
+        before = tree(self.p.root)
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 1, u.stdout)
+        self.assertIn("Explore is no longer supported", u.stdout)
+        self.assertIn("nothing was changed", u.stdout)
+        self.assertEqual(tree(self.p.root), before)
+
+    def test_roles_local_is_outside_the_mechanism(self):
+        local = self.p.hg / "roles.local.toml"
+        local.write_bytes(b'[enforcement]\nmode = "audit"\n')          # not allowed there, and still not the upgrade's business
+        self.edit_kit("core/hallgoose/config.toml", "\n# kit change\n")
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertEqual(local.read_bytes(), b'[enforcement]\nmode = "audit"\n')
+        self.assertFalse((self.p.hg / "defaults" / "roles.local.toml").exists())
+        self.assertNotIn(".hallgoose/roles.local.toml", self.manifest()["files"])
+
+    def test_deleted_scope_stays_deleted(self):
+        (self.p.hg / "scopes" / "example.txt").unlink()
+        self.edit_kit("core/hallgoose/scopes/example.txt", "# changed\n")
+        u = self.upgrade()
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertFalse((self.p.hg / "scopes" / "example.txt").exists())
+        self.assertIn("deleted by you", u.stdout)
+
+    def test_uninstall_keeps_customised_policy_and_your_scopes(self):
+        (self.p.hg / "scopes" / "mine.txt").write_bytes(b"# hallgoose scope: mine\nsrc/**\n")
+        u = self.cli("uninstall")
+        self.assertEqual(u.returncode, 0, u.stdout)
+        self.assertIn("Kept your policy", u.stdout)
+        left = tree(self.p.root)
+        self.assertEqual(left.pop(".hallgoose/config.toml"), self.mine)
+        self.assertEqual(left.pop(".hallgoose/scopes/mine.txt"), b"# hallgoose scope: mine\nsrc/**\n")
+        self.assertEqual(left, self.p.before)         # untouched policy, the defaults and the rest are gone
+
+    def test_doctor_tells_customisation_from_damage(self):
+        r = json.loads(self.cli("doctor", "--json", "--no-hook-run").stdout)
+        rows = {x["id"]: x for x in r["general"]}
+        self.assertEqual(rows["install"]["status"], "ok")
+        self.assertEqual(rows["policy-files"]["status"], "ok")
+        self.assertIn("customised by this project: config.toml", rows["policy-files"]["detail"])
+        self.edit_kit("core/hallgoose/config.toml", "\n# kit change\n")
+        self.assertEqual(self.upgrade().returncode, 0)
+        r = json.loads(self.cli("doctor", "--json", "--no-hook-run").stdout)
+        rows = {x["id"]: x for x in r["general"]}
+        self.assertEqual((rows["policy-files"]["status"], rows["policy-files"]["attention"]), ("gap", True))
+        self.assertIn("kit changes not applied yet: config.toml", rows["policy-files"]["detail"])
+        # Damage is still damage: an edited default or engine file is not a customisation.
+        d = self.p.hg / "defaults" / "config.toml"
+        d.write_bytes(d.read_bytes() + b"# tampered\n")
+        r = json.loads(self.cli("doctor", "--json", "--no-hook-run").stdout)
+        rows = {x["id"]: x for x in r["general"]}
+        self.assertEqual(rows["install"]["status"], "gap")
+        self.assertIn(".hallgoose/defaults/config.toml was edited", rows["install"]["detail"])
+        self.assertNotIn(".hallgoose/config.toml", rows["install"]["detail"])
+
+    def test_existing_policy_is_adopted_as_yours(self):
+        q = InstalledProject(install=False)
+        self.addCleanup(q.close)
+        q.write(".hallgoose/deny-commands.txt", "# ours\n")
+        r = q.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("pass --adopt to keep it", r.stdout)
+        r = q.installer("install", "--harness", "claude", "--adopt")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((q.hg / "deny-commands.txt").read_bytes(), b"# ours\n")
+        self.assertIn("pending", json.loads((q.hg / "manifest.json").read_text(encoding="utf-8"))["files"][".hallgoose/deny-commands.txt"])
+
+
+class GitConfig(unittest.TestCase):
+    """core.hooksPath: checked, rolled back with the files, and only unset when hallgoose set it
+    and no other worktree of the clone still uses it."""
+
+    def setUp(self):
+        self.p = InstalledProject(install=False)
+        self.addCleanup(self.p.close)
+
+    def hooks_path(self, root=None):
+        return git(root or self.p.root, "config", "--get", "core.hooksPath", check=False).stdout.strip()
+
+    def test_a_locked_config_fails_the_install_and_rolls_back(self):
+        lock = Path(self.p.root) / ".git" / "config.lock"
+        lock.write_text("", encoding="utf-8")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        before = tree(self.p.root)
+        r = self.p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("rolled back", r.stdout)
+        self.assertEqual(tree(self.p.root), before)
+        lock.unlink()
+        self.assertEqual(self.hooks_path(), "")
+
+    def test_a_hooks_path_the_project_set_is_left_alone(self):
+        git(self.p.root, "config", "core.hooksPath", ".githooks")
+        self.assertEqual(self.p.installer("install", "--harness", "claude").returncode, 0)
+        r = self.p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.hooks_path(), ".githooks")
+        self.assertIn("hallgoose did not set it", r.stdout)
+
+    def test_another_hooks_path_is_not_overridden(self):
+        cfg = Path(self.p.tmp) / "global.gitconfig"
+        cfg.write_text("[core]\n\thooksPath = /company/hooks\n", encoding="utf-8")
+        env = {"GIT_CONFIG_GLOBAL": str(cfg)}
+        r = self.p.installer("install", "--harness", "claude", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("WARNING: core.hooksPath is '/company/hooks'", r.stdout)
+        self.assertEqual(git(self.p.root, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip(), "")
+
+    def test_uninstall_in_one_worktree_keeps_hooks_for_another(self):
+        self.assertEqual(self.p.installer("install", "--harness", "claude").returncode, 0)
+        self.p.commit_all()
+        wt = os.path.join(self.p.tmp, "second")
+        git(self.p.root, "worktree", "add", "-q", "-b", "other", wt)
+        r = run([sys.executable, "-I", str(Path(wt) / ".hallgoose" / "bin" / "hallgoose"), "uninstall"], wt, env=self.p.env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("still installed in 1 other worktree", r.stdout)
+        self.assertEqual(self.hooks_path(), ".githooks")
+        self.assertEqual(self.hooks_path(wt), ".githooks")
+        # The last install to go takes the setting with it.
+        r = self.p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.hooks_path(), "")
+        self.assertEqual(git(self.p.root, "config", "--get", I.HOOKS_OWNER_KEY, check=False).stdout.strip(), "")
+
+
+class ExecutableBits(unittest.TestCase):
+    """A Windows install (core.fileMode false) must still commit the hooks as 100755."""
+
+    def setUp(self):
+        self.p = InstalledProject(("claude", "codex"), config=(("core.fileMode", "false"),))
+        self.addCleanup(self.p.close)
+
+    def modes(self, root, *paths):
+        out = git(root, "ls-files", "-s", "--", *paths).stdout
+        return {ln.split("\t")[1]: ln.split()[0] for ln in out.splitlines()}
+
+    def test_hooks_reach_a_linux_clone_executable(self):
+        self.p.commit_all()
+        scripts = [".githooks/pre-commit", ".githooks/commit-msg", ".hallgoose/bin/hallgoose", ".claude/hooks/hallgoose-hook.sh",
+                   ".codex/hooks/hallgoose-hook.sh", "scripts/checks/run.sh"]
+        self.assertEqual(set(self.modes(self.p.root, *scripts).values()), {"100755"})
+        clone = os.path.join(self.p.tmp, "clone")
+        git(self.p.tmp, "clone", "-q", "-c", "core.fileMode=true", self.p.root, clone)
+        self.assertEqual(set(self.modes(clone, *scripts).values()), {"100755"})
+        if os.name != "nt":
+            for rel in scripts:
+                self.assertTrue(os.access(Path(clone) / rel, os.X_OK), rel)
+
+    def test_marking_stages_nothing_and_uninstall_leaves_the_index_as_it_was(self):
+        status = self.p.status()
+        self.assertIn(" A .githooks/pre-commit", status)                 # intent to add, nothing staged
+        self.assertEqual(git(self.p.root, "diff", "--cached", "--name-only").stdout, "")
+        self.assertEqual(self.p.bin("remove", "codex").returncode, 0)
+        self.assertNotIn(".codex/", self.p.status())
+        self.assertEqual(self.p.bin("uninstall").returncode, 0)
+        self.assertEqual(self.p.status(), "")
+
+    @unittest.skipUnless(BASH, "the git hooks need bash")
+    def test_pre_commit_refuses_a_hook_without_its_bit(self):
+        self.assertEqual(self.p.bin("set-scope", "tooling", "--branch").returncode, 0)
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "update-index", "--chmod=-x", ".githooks/pre-commit")
+        c = run(["git", "commit", "-q", "-m", "chore: install hallgoose"], self.p.root, env=self.p.env())
+        self.assertEqual(c.returncode, 1, c.stdout + c.stderr)
+        self.assertIn(".githooks/pre-commit would be committed without the executable bit", c.stdout + c.stderr)
+        r = json.loads(self.p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in r["general"] if x["id"] == "pre-commit")
+        self.assertEqual(row["status"], "gap")
+        self.assertIn("git update-index --chmod=+x -- .githooks/pre-commit", row["fix"])
+        # upgrade repairs the index, and then the commit goes through
+        u = self.p.bin("upgrade", "--from", str(KIT))
+        self.assertEqual(u.returncode, 0, u.stdout + u.stderr)
+        c = run(["git", "commit", "-q", "-m", "chore: install hallgoose"], self.p.root, env=self.p.env())
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+
+class Encodings(unittest.TestCase):
+    def setUp(self):
+        self.p = InstalledProject(install=False)
+        self.addCleanup(self.p.close)
+
+    def put(self, rel, data: bytes):
+        f = Path(self.p.root) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "-m", f"add {rel}")
+
+    def test_a_utf16_agents_md_is_refused_untouched(self):
+        data = "# Ours\r\n\r\nUse tabs.\r\n".encode("utf-16")
+        self.put("AGENTS.md", data)
+        before = tree(self.p.root)
+        r = self.p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("AGENTS.md is not UTF-8 text", r.stdout)
+        self.assertEqual(tree(self.p.root), before)
+
+    def test_your_bytes_survive_install_and_uninstall(self):
+        cases = {"AGENTS.md": b"# Ours\n\nUse tabs.\n\n\n", "CLAUDE.md": b"\xef\xbb\xbfno final newline",
+                 ".gitattributes": b"*.png binary\r\n*.sh text eol=lf\r\n"}
+        for rel, data in cases.items():
+            self.put(rel, data)
+        r = self.p.installer("install", "--harness", "claude,codex")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue((Path(self.p.root) / "CLAUDE.md").read_bytes().startswith(b"\xef\xbb\xbfno final newline"))
+        self.assertEqual(self.p.bin("remove", "codex").returncode, 0)
+        self.assertEqual(self.p.installer("add", "codex").returncode, 0)
+        r = self.p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        for rel, data in cases.items():
+            self.assertEqual((Path(self.p.root) / rel).read_bytes(), data, rel)
+        self.assertEqual(tree(self.p.root), self.p.before | cases)
+
+
+class UnicodeFolder(unittest.TestCase):
+    """A project folder named café (git prints it as UTF-8; Windows' locale is not UTF-8)."""
+
+    def test_install_doctor_and_uninstall(self):
+        p = InstalledProject(("claude",), name="café नमस्ते")
+        self.addCleanup(p.close)
+        self.assertTrue((p.hg / "manifest.json").is_file())
+        d = p.bin("doctor", "--json", "--no-hook-run")
+        report = json.loads(d.stdout)
+        self.assertEqual(os.path.normcase(report["root"]), os.path.normcase(os.path.abspath(p.root)))
+        self.assertEqual(next(r for r in report["general"] if r["id"] == "install")["status"], "ok")
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(tree(p.root), p.before)
+
+    def test_no_locale_decoding_of_git_output(self):
+        """Every git call in the installer, doctor and remote goes through the UTF-8 helpers."""
+        engine = KIT / "core" / "hallgoose" / "engine" / "hallgoose"
+        for name in ("install.py", "doctor.py", "remote.py"):
+            text = (engine / name).read_text(encoding="utf-8")
+            self.assertNotIn("text=True", text, name)
 
 
 if __name__ == "__main__":

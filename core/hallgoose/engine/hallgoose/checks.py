@@ -12,6 +12,7 @@ Exit codes: 0 pass, 1 blocked, 2 usage or internal error.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -95,6 +96,33 @@ def _project_rules(rep: Reporter, checks_dir: Path, args: list[str], root: str):
         rep.block("project rules failed (scripts/checks/project-rules.sh).", "project rules")
 
 
+def _executables(*manifests: str) -> set[str]:
+    """The scripts hallgoose's manifest marks executable (git hooks, wrappers, bin/hallgoose)."""
+    out = set()
+    for text in manifests:
+        try:
+            files = json.loads(text).get("files", {})
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(files, dict):
+            out |= {rel for rel, rec in files.items() if isinstance(rec, dict) and rec.get("executable")}
+    return out
+
+
+def _modes(rep: Reporter, listing: str, execs: set[str], where: str):
+    """Blocks a hallgoose script recorded as 100644: a Linux or macOS clone would skip the hook."""
+    bad = []
+    for item in G.z_list(listing):
+        if "\t" not in item:
+            continue
+        meta, path = item.split("\t", 1)
+        if path in execs and meta.split()[0] != "100755":
+            bad.append(path)
+    if bad:
+        rep.block(f"{where}: {', '.join(sorted(bad))} would be committed without the executable bit (mode 100644), so a Linux "
+                  f"or macOS clone skips the hook; run 'git add --chmod=+x -- {' '.join(sorted(bad))}'", "file mode")
+
+
 def pre_commit(repo: str | None = None) -> int:
     rep = Reporter()
     root = _toplevel(repo)
@@ -124,6 +152,11 @@ def pre_commit(repo: str | None = None) -> int:
     present = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT"))
     added = G.added_lines(G.git(root, "diff", "--cached", "--no-color", "-U0", "--no-renames"))
     _secret_scan(rep, policy, added, present, root)
+    mf = Path(root) / ".hallgoose" / "manifest.json"
+    execs = _executables(mf.read_text(encoding="utf-8", errors="replace") if mf.is_file() else "")
+    staged_execs = [p for p in present if p in execs]
+    if staged_execs:
+        _modes(rep, G.git(root, "ls-files", "-s", "-z", "--", *staged_execs), execs, "staged")
     _project_rules(rep, Path(root) / "scripts" / "checks", ["--staged"], root)
     if rep.blocked:
         print("Commit blocked. Fix the findings above. People may bypass with 'git commit --no-verify'; agents never may.")
@@ -187,6 +220,15 @@ def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: s
     present = G.z_list(G.git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT", b, h))
     added = G.added_lines(G.git(root, "diff", "--no-color", "-U0", "--no-renames", b, h))
     _secret_scan(rep, policy, added, present, root)
+    base_mf = pd / "manifest.json"
+    try:
+        head_mf = G.git(root, "show", f"{h}:.hallgoose/manifest.json")
+    except G.GitError:
+        head_mf = ""
+    execs = _executables(base_mf.read_text(encoding="utf-8", errors="replace") if base_mf.is_file() else "", head_mf)
+    changed_execs = [p for p in present if p in execs]
+    if changed_execs:
+        _modes(rep, G.git(root, "ls-tree", "-z", h, "--", *changed_execs), execs, "changed")
     if policy.forbid_attribution:
         msgs = G.git(root, "log", "--format=%h %B", f"{b}..{h}")
         am = ATTRIBUTION.search(msgs)

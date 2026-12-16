@@ -28,6 +28,25 @@ def git(root: str, *args: str, check: bool = True, text: bool = True, env: dict 
     return out.decode("utf-8", "replace") if text else out
 
 
+def run(root: str, *args: str, env: dict | None = None, timeout: int = 60) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of one git command, decoded as UTF-8 whatever the locale.
+
+    git prints paths and config values as UTF-8 bytes; decoding them with the Windows locale
+    turns a folder named cafe-with-an-accent into mojibake. Never raises: a git that cannot
+    start gives code 127.
+    """
+    e = os.environ.copy()
+    for k in ("GIT_DIR", "GIT_WORK_TREE"):
+        e.pop(k, None)
+    if env:
+        e.update(env)
+    try:
+        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=e, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 127, "", str(exc)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace").strip()
+
+
 def ok(root: str, *args: str) -> bool:
     try:
         git(root, *args)
