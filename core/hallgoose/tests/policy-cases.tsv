@@ -275,7 +275,13 @@ checks-guard-file-blocked	standard	docs	write	scripts/checks/pre-commit.sh	deny	
 githooks-guard-file-blocked	standard	docs	write	.githooks/pre-commit	deny	guard-file
 workflow-guard-file-blocked	standard	docs	write	.github/workflows/ci.yml	deny	guard-file
 agents-md-guard-file-blocked	standard	docs	write	AGENTS.md	deny	guard-file
-canary-write-blocked	standard	docs	write	.hallgoose/.canary	deny	guard-file
+canary-write-blocked	standard	docs	write	.hallgoose/.canary	deny	canary
+canary-write-tooling	standard	tooling	write	.hallgoose/.canary	deny	canary
+canary-write-audit	audit	docs	write	.hallgoose/.canary	deny	canary
+canary-write-locked	standard	-	write	{root}/.hallgoose/.canary	deny	canary
+canary-shell-redirect	standard	docs	shell	echo honk > .hallgoose/.canary	deny	canary
+canary-shell-tooling	standard	tooling	shell	echo honk > .hallgoose/.canary	deny	canary
+canary-shell-powershell	standard	docs	shell	Set-Content .hallgoose/.canary honk	deny	canary
 policy-config-blocked	standard	docs	write	.hallgoose/config.toml	deny	policy-file
 policy-scope-file-blocked	standard	docs	write	.hallgoose/scopes/docs.txt	deny	policy-file
 policy-deny-list-blocked	standard	docs	write	.hallgoose/deny-commands.txt	deny	policy-file

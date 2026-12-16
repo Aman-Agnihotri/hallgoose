@@ -1,4 +1,5 @@
-"""hallgoose command line: guard, hook, explain, set-scope, check, selftest."""
+"""hallgoose command line: guard, hook, explain, set-scope, check, selftest, doctor, and the
+installer's add, remove, upgrade and uninstall."""
 
 from __future__ import annotations
 
@@ -111,6 +112,30 @@ def hook(harness: str, event: str, timeout: float) -> int:
     return 0
 
 
+def _from_kit(a, argv: list[str]) -> int:
+    """add and upgrade run the kit's own installer, so a newer kit installs with its own code."""
+    import subprocess
+    kit = Path(a.kit).resolve()
+    launcher = kit / "installer" / "hallgoose"
+    if not launcher.is_file():
+        print(f"ERROR: {kit} is not a hallgoose kit (no installer/hallgoose).")
+        return 1
+    rest, skip = [], False
+    for x in argv:
+        if skip:
+            skip = False
+            continue
+        if x == "--from":
+            skip = True
+            continue
+        if x.startswith("--from="):
+            continue
+        rest.append(x)
+    if a.project is None:
+        rest += ["--project", os.getcwd()]
+    return subprocess.run([sys.executable, "-I", str(launcher), *rest]).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.")
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
@@ -161,7 +186,26 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--policy-dir", default=str(POLICY_HOME))
     st.add_argument("--quiet", action="store_true")
 
+    d = sub.add_parser("doctor", help="show which protections are verified on this machine")
+    d.add_argument("--root", help="project root (default: the current directory)")
+    d.add_argument("--json", action="store_true", help="the same result as JSON")
+    d.add_argument("--remote", action="store_true", help="also check branch protection and code-owner review on GitHub")
+    d.add_argument("--canary", action="store_true", help="print the canary prompt for each harness and its receipts")
+    d.add_argument("--ascii", action="store_true", help="plain-text markers (+ ? ! -) instead of symbols")
+    d.add_argument("--no-hook-run", action="store_true", help="do not run the installed hook commands")
+
+    from .install import add_arguments
+    add_arguments(sub, from_kit=False)
+
     a = ap.parse_args(argv)
+    if a.cmd == "doctor":
+        from . import doctor
+        return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run)
+    if a.cmd in ("add", "upgrade"):
+        return _from_kit(a, argv if argv is not None else sys.argv[1:])
+    if a.cmd in ("remove", "uninstall"):
+        from . import install
+        return install.run(a, None)
     if a.cmd == "guard":
         return guard(a.policy_dir, a.timeout)
     if a.cmd == "hook":

@@ -21,7 +21,7 @@ import os
 import re
 from pathlib import Path
 
-from . import repo
+from . import canary, repo
 from . import verdict as V
 
 HARNESSES = ("claude", "codex", "antigravity")
@@ -401,7 +401,9 @@ def handle(harness: str, event: str, raw: str | bytes, env: dict | None = None) 
             return render(harness, event, v)
 
         req = TRANSLATORS[harness](payload, env)
-        return render(harness, event, decide(req))
+        v = decide(req)
+        canary.record(harness, req, v.denied)
+        return render(harness, event, v)
     except HarnessError as e:
         v = V.deny("hook-payload", f"{V.HONK} {e}; blocking (fail closed). Stop and report this; do not retry it another way.", V.INTERNAL)
     except Exception as e:  # noqa: BLE001 - every crash becomes the harness's deny
