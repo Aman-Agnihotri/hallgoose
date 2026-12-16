@@ -133,6 +133,9 @@ def codex_request(payload: dict, env: dict) -> dict:
     req = _base("codex", root, cwd)
     if tool == "Bash":
         req.update(kind="shell", command=_str(ti.get("command")))
+    elif tool in ("spawn_agent", "Agent"):
+        # Codex has no stable role/permission contract for this input yet.
+        req.update(kind="subagent", action="unverified-spawn", types=[])
     elif tool in ("apply_patch", "Edit", "Write"):
         patch = _str(ti.get("command")) or _str(ti.get("patch")) or _str(ti.get("input"))
         req.update(kind="write", paths=patch_paths(patch))
@@ -166,6 +169,8 @@ def _ag_subagents(args: dict) -> tuple[str, list]:
     flat, listed = "TypeName" in args, "Subagents" in args
     if flat == listed:
         return UNKNOWN_SHAPE, []
+    if listed and "Workspace" in args:
+        return UNKNOWN_SHAPE, []
     specs = [args] if flat else args["Subagents"]
     if not isinstance(specs, list) or not specs:
         return UNKNOWN_SHAPE, []
@@ -183,8 +188,6 @@ def _ag_subagents(args: dict) -> tuple[str, list]:
                 return UNKNOWN_SHAPE, []
             if w.strip():
                 elsewhere = True
-    # A subagent in another workspace runs with that workspace's permissions, which this hook
-    # cannot verify yet (phase 4), so that shape is denied as unknown too.
     return ("invoke-in-workspace" if elsewhere else "invoke"), types
 
 
@@ -206,6 +209,8 @@ def antigravity_request(payload: dict, env: dict) -> dict:
     elif tool == "invoke_subagent":
         action, types = _ag_subagents(args)
         req.update(kind="subagent", action=action, types=types)
+        if action == "invoke-in-workspace":
+            req["workspaces"] = [s.get("Workspace", "") for s in args.get("Subagents", [args])]
     elif tool == "call_mcp_tool":
         server, name = _str(args.get("ServerName")).strip(), _str(args.get("ToolName")).strip()
         req.update(kind="mcp", tool=f"mcp__{server}__{name}" if server and name else "",
@@ -369,7 +374,8 @@ def handle(harness: str, event: str, raw: str | bytes, env: dict | None = None) 
             root = _root(([env.get("CLAUDE_PROJECT_DIR", "")] if harness == "claude" else []) + [cwd], env)
             pol = load_policy(Path(root) / ".hallgoose")
             problems = list(pol.errors) + list(load_state(root).errors)
-            if pol.mode == "strict" and not problems:
+            from .engine import strict_session
+            if pol.mode == "strict" and not problems and not strict_session(root, load_state(root), harness):
                 problems.append("enforcement mode is strict and no sandbox is verified for this harness, so every tool call will be denied")
             if not problems:
                 return render(harness, event, V.allow())

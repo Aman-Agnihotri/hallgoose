@@ -17,7 +17,7 @@ session_start = true    # warns when the policy or the worktree state is broken
 
 [enforcement]
 deny_format = "hookSpecificOutput.permissionDecision = deny, exit 0; the wrapper also exits 2 on its own failures"
-agent_identity = "available"   # agent_id / agent_type in hook payloads inside subagents (used from phase 4)
+agent_identity = "available"   # informational only. Role permissions come from the worktree.
 sandbox = "unverified"         # strict mode stays refused until a sandbox is verified live
 
 [failure]

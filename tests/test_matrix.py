@@ -74,6 +74,15 @@ class MatrixBase(unittest.TestCase):
                 self.assertEqual(rows["wrapper"]["status"], "ok", f"{h}: {rows['wrapper']['detail']}")
 
         # Personal preferences never change git status.
+        self.assertEqual(p.bin("orchestration", "enable").returncode, 0)
+        p.commit_all("enable orchestration")
+        self.assertEqual(p.bin("set-roles", "architect=codex:test").returncode, 0)
+        self.assertEqual(p.status(), "")
+        for h in combo:
+            ext = "toml" if h == "codex" else "md"
+            self.assertTrue((root / ADAPTER_DIRS[h] / "agents" / f"architect.{ext}").is_file())
+        self.assertEqual(p.bin("orchestration", "disable").returncode, 0)
+        p.commit_all("disable orchestration")
         local = root / ".hallgoose" / "roles.local.toml"
         local.write_text('[models]\nimplementer = "codex:gpt-6.2"\norchestrator = "antigravity:gemini-4-carbon"\n', encoding="utf-8")
         self.assertEqual(p.status(), "")

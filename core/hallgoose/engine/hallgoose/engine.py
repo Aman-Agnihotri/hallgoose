@@ -17,7 +17,7 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, globs, mcp_actions, repo
+from . import audit, exchange, globs, mcp_actions, repo
 from . import verdict as V
 from .paths import Resolver
 from .policy import TOOLING_SCOPE, is_canary, Policy, WorktreeState, load_policy, load_state
@@ -36,6 +36,12 @@ class Context:
         self.state = state
         self.resolver = Resolver(request["project_root"], request.get("cwd") or None)
         self.root = self.resolver.root
+        self.orchestration = exchange.enabled(self.root)
+        if self.orchestration:
+            self.resolver.exchange = exchange.directory(self.root).as_posix()
+            self.resolver.personal = repo.hallgoose_home().resolve().as_posix()
+            from .profiles import home
+            self.resolver.codex_home = home().as_posix()
 
     def resolve(self, raw: str):
         return self.resolver.resolve(raw)
@@ -43,6 +49,13 @@ class Context:
     def check_target(self, label: str, raw: str) -> V.Verdict | None:
         """None when the write may go ahead, else the deny."""
         r = self.resolve(raw)
+        if r.kind == "exchange":
+            if self.policy.category(r.rel)[0] == "secret":
+                return V.deny("secret-file", "exchange files may not hold secrets.", V.SECRET)
+            if exchange.permitted(self.root, self.state, r.rel):
+                return None
+            return V.deny("exchange-rights", f"{self.state.role or 'unassigned'} cannot write '{r.rel}' in the exchange.",
+                          V.GUARD, ".hallgoose/role-active.txt", [r.abs])
         if r.kind == "tmp":
             return None
         if r.kind == "outside":
@@ -74,11 +87,11 @@ class Context:
                           V.POLICY if cat == "policy" else V.GUARD, src, [rel])
         if st.locked:
             return V.deny("locked-worktree", f"this worktree is locked (no active scope), so '{rel}' cannot be written here.",
-                          V.SCOPE, ".hallgoose/scope-active.txt (missing)", [rel])
+                          V.GUARD if self.orchestration else V.SCOPE, ".hallgoose/scope-active.txt (missing)", [rel])
         if globs.match_any(st.globs, rel):
             return None
         return V.deny("outside-scope", f"{label} target '{rel}' is outside the write scope '{st.scope}'.",
-                      V.SCOPE, f".hallgoose/scopes/{st.scope}.txt", [rel])
+                      V.GUARD if self.orchestration and st.role else V.SCOPE, f".hallgoose/scopes/{st.scope}.txt", [rel])
 
 
     def check_commit_branch(self) -> V.Verdict | None:
@@ -140,16 +153,27 @@ def _check_subagent(ctx: Context) -> V.Verdict:
     if action == "define":
         return V.deny("subagent-define", "defining new subagents is disabled; use the kit's roles.", V.SUBAGENT)
     types = ctx.request.get("types")
-    if action != "invoke" or not isinstance(types, list) or not types:
+    targets = ctx.request.get("workspaces")
+    override = (action == "invoke-in-workspace" and ctx.orchestration and ctx.state.role
+                and ctx.request.get("harness") == "antigravity" and isinstance(targets, list)
+                and isinstance(types, list) and len(targets) == len(types))
+    if (action != "invoke" and not override) or not isinstance(types, list) or not types:
         return V.deny("subagent-shape", "the subagent request has an unknown shape; it is denied until the adapter knows it.", V.SUBAGENT)
     harness = ctx.request.get("harness")
     allowed = ctx.policy.subagents_for(harness)
-    for t in types:
-        if not isinstance(t, str) or t.strip() not in allowed:
+    for index, t in enumerate(types):
+        if not isinstance(t, str) or t.strip() not in allowed or (ctx.orchestration and t != t.strip()):
             where = f"[subagents] allowed, or [subagents.{harness}] allowed for this harness only" if harness in ("claude", "codex", "antigravity") else "[subagents] allowed"
             return V.deny("subagent-type", f"subagent type '{t or '<missing>'}' is not permitted (allowed: {', '.join(allowed)}). "
                           f"A person can add it to {where} in .hallgoose/config.toml.",
                           V.SUBAGENT, ".hallgoose/config.toml")
+        if ctx.orchestration:
+            target = targets[index] if override else ""
+            if target:
+                if not isinstance(target, str) or not exchange.verified_workspace(ctx.root, target, t):
+                    return V.deny("subagent-workspace", "the requested role worktree could not be verified.", V.SUBAGENT)
+            elif not ctx.state.role or (t in exchange.AREAS and t != ctx.state.role):
+                return V.deny("subagent-role", "use the role's own worktree for a different role.", V.SUBAGENT)
     return V.allow()
 
 
@@ -181,14 +205,12 @@ def decide(request: dict, policy_dir: str | None = None) -> V.Verdict:
     if pol.errors:
         return _finalize(request, None, V.deny("policy-error", "hallgoose policy has errors, so every call is blocked until a person fixes them: "
                                                + "; ".join(pol.errors[:3]), V.INTERNAL))
-    if pol.mode == "strict":
-        # Strict mode needs a sandbox verified for this harness on this OS. No adapter can
-        # verify one yet, so the harness is refused, never silently run as standard.
+    state = load_state(root)
+    if pol.mode == "strict" and not strict_session(root, state, request.get("harness")):
         return V.deny("strict-unavailable", f"enforcement mode is strict, but no sandbox has been verified for harness "
                       f"'{request.get('harness') or 'unknown'}' on this machine, so hallgoose refuses every call instead of "
                       "falling back to standard. A person can set enforcement.mode = \"standard\" in .hallgoose/config.toml.",
                       V.INTERNAL, ".hallgoose/config.toml")
-    state = load_state(root)
     if state.errors:
         return _finalize(request, pol, V.deny("state-error", "this worktree's hallgoose state is invalid: " + "; ".join(state.errors)
                                               + ". Ask a person to run hallgoose set-scope again.", V.INTERNAL))
@@ -208,3 +230,9 @@ def decide(request: dict, policy_dir: str | None = None) -> V.Verdict:
     else:
         v = _check_subagent(ctx)
     return _finalize(request, pol, v)
+
+
+def strict_session(root, state, harness):
+    from . import profiles
+    return (harness == "codex" and state.role and exchange.enabled(root)
+            and profiles.verified(root, state, session=True))

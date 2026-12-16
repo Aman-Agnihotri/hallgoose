@@ -47,7 +47,7 @@ POLICY_GLOBS = [".hallgoose/config.toml", ".hallgoose/roles.toml", ".hallgoose/d
                 "docs/CODEOWNERS", ".gitlab/CODEOWNERS"]
 GUARD_GLOBS = [".hallgoose/**", ".claude/**", ".codex/**", ".agents/**", ".agent/**",
                "scripts/checks/**", ".githooks/**", ".github/workflows/**", "AGENTS.md", "CLAUDE.md",
-               ".gitattributes"]
+               ".gitattributes", "docs/work/_template.md"]
 
 
 class PolicyError(ValueError):
@@ -342,6 +342,7 @@ class WorktreeState:
     globs: list[str]           # the active scope's patterns
     role: str | None           # orchestration role of this worktree, if any
     errors: list[str] = field(default_factory=list)
+    packet: str | None = None
 
     @property
     def locked(self) -> bool:
@@ -378,10 +379,30 @@ def load_state(project_root: str | Path) -> WorktreeState:
             errors.append(f"scope-active.txt: {e}")
             scope, pats = "invalid", []
     rf = hg / "role-active.txt"
+    packet = None
     if rf.is_file():
-        r = rf.read_text(encoding="utf-8", errors="replace").strip()
+        r, _, packet_id = rf.read_text(encoding="utf-8", errors="replace").strip().partition(" ")
+        if packet_id:
+            if r != "implementer" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", packet_id):
+                errors.append("role-active.txt has an invalid packet assignment")
+            packet = packet_id
         if r in ROLES:
             role = r
         else:
             errors.append(f"role-active.txt names unknown role '{r}'")
-    return WorktreeState(scope, pats, role, errors)
+    if scope and not role:
+        from .exchange import enabled
+        if enabled(project_root):
+            errors.append("only an implementer can activate a scope. Run hallgoose worktree adopt")
+    if role and role != "implementer" and scope:
+        errors.append(f"{role} requires a locked worktree")
+    if role == "implementer" and scope:
+        from .repo import current_branch
+        if current_branch(str(project_root)) != f"work/{scope}":
+            errors.append(f"implementer requires branch work/{scope}")
+        try:
+            if load_policy(hg).load_scope(scope) != pats:
+                errors.append("the active scope changed. Re-adopt this worktree")
+        except PolicyError as e:
+            errors.append(str(e))
+    return WorktreeState(scope, pats, role, errors, packet)

@@ -8,7 +8,7 @@ Hallgoose is defence in depth against agent mistakes, not a security boundary. H
 
 ## Status
 
-Phase 3 of 6: **installer and doctor**. Phases 1 (core and engine) and 2 (adapters) are done. Orchestration (phase 4) and the Kos Minar migration (phase 5) come next.
+Phase 4 of 6 adds **optional orchestration**. A normal install still gives you the guardrails alone.
 
 | Part | Where |
 | --- | --- |
@@ -66,6 +66,51 @@ In a new worktree or after pulling updated hooks, run `.hallgoose/bin/hallgoose 
 - **Private file deleted.** Restore a backup that includes the installed hooks, or run `remove claude` followed by `add claude --from <kit>` to recreate just the hooks. If Hallgoose saved your original settings at installation, removal prints the archive path. To recover those settings too, recreate the `.claude` directory if necessary, copy the archive to `.claude/settings.json` with its private permissions, then run `add claude --from <kit> --adopt`. The archive contains the original settings and excludes later edits.
 
 **Ownership.** `.hallgoose/manifest.json` (committed) records the owner of every file. A plain file is recorded with its checksum (line endings don't count), so a hand edit is never overwritten. Four files have marked blocks instead, one per package, and the text outside the markers is yours: `AGENTS.md` and `CLAUDE.md` (`<!-- hallgoose:codex -->` ... `<!-- /hallgoose:codex -->`), `.gitattributes` and `.codex/config.toml` (`# hallgoose:codex` ... `# /hallgoose:codex`). Hook configs are JSON, so hallgoose owns only the entries it added (an identical entry you already had stays yours) in `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json`, and removing an adapter takes out exactly those. Text outside a block is kept byte for byte: the installer records the blank lines it adds around a block and takes exactly those out again, so trailing blank lines and a missing final newline survive an install and uninstall. It edits only UTF-8 files (a UTF-8 BOM is kept); a UTF-16 or otherwise non-UTF-8 file is refused before anything is written. A JSON file you had before is restored exactly when you uninstall, if your own entries did not change: its original bytes are kept in this worktree's git folder (`.git/hallgoose/originals/`), never in the repo, because a settings file can hold private values. Without that copy (another clone), only the keys hallgoose added are taken out, so a container you had, such as an empty `"hooks": {}`, stays. A file that exists and is not in the manifest is refused unless you pass `--adopt`, which replaces a plain file (the diff is shown), keeps an existing policy file as your own (with the kit's default pending review), or merges the hooks into a JSON file and the block into `.codex/config.toml`. `AGENTS.md`, `CLAUDE.md` and `.gitattributes` take a block without `--adopt`, because nothing of yours changes. A `.codex/config.toml` that already sets `default_permissions` is refused: two values would be invalid TOML.
+
+## Optional orchestration
+
+Run these commands as a person. Here `hallgoose` stands for `python -I .hallgoose/bin/hallgoose` at the root of the current worktree.
+
+```sh
+hallgoose set-scope tooling --branch
+hallgoose orchestration enable --dry-run
+hallgoose orchestration enable
+```
+
+Review and commit the generated role instructions, harness agents, handoff template and manifest. Include your scope definition on the base branch before creating worktrees. For example, `.hallgoose/scopes/pay.txt` could contain `src/pay/**` and `docs/work/pay.md` on separate lines. If upgrading a customised tooling scope, include `docs/work/_template.md` in it. Start from the integrated base commit for the following steps.
+
+```sh
+hallgoose set-roles orchestrator=claude:sonnet architect=codex:MODEL implementer=antigravity:pro
+hallgoose roles
+hallgoose worktree new orchestrator
+hallgoose worktree new architect
+hallgoose exchange
+```
+
+Choose installed harnesses and replace the sample models, including `MODEL`, with ones available to you. The reviewer starts off. Set `reviewer=claude:sonnet` to enable it. New worktrees copy your ignored `roles.local.toml` once. Later personal changes affect main sessions in the current worktree only. Use `set-roles --project` for a reviewed change to defaults and generated agent files.
+
+In each new directory, check `hallgoose doctor`, review project and hook trust, then use `hallgoose launch` to start the interactive CLI. People start each provider separately. The orchestrator writes plans and packets, the architect writes packets and memory, and the reviewer writes reviews. These roles have no project write access. All worktrees of this clone share the directory printed by `exchange`.
+
+For example, start `packets/p1.md` with these three lines.
+
+```text
+id: p1
+scope: pay
+implementer: work/pay
+```
+
+Add the base commit, paths, steps, checks and acceptance criteria. Then create the implementer's worktree from the same base.
+
+```sh
+hallgoose worktree new implementer --scope pay --packet p1
+hallgoose worktree list
+```
+
+The implementer works on `work/pay`. It can write the scope and, while the packet header matches, `reports/p1/`. Keep the durable handoff in `docs/work/pay.md` with the change. Omitting `--packet` uses the scope name. For an existing checkout on `work/pay`, run `hallgoose worktree adopt --packet p1` there. For a locked role, use `hallgoose worktree adopt architect`. Re-adopt with the same arguments after changing assignments or repairing stale profiles.
+
+**Codex sandbox.** New and adopted worktrees with Codex installed get a generated profile outside Git. Standard mode grants the containing directory for a single file or a pattern like `src/*.py`. Doctor reports that difference and hooks check the exact paths. Strict mode requires an exact profile and a successful `hallgoose doctor --verify-sandbox` in that worktree. The check reads Codex's effective write roots, tests allowed writes and checks that writes to the project, policy and exchange roots fail. Write targets must exist. After switching to strict mode, re-adopt to generate exact file roots. Some Codex versions report a file as writable but cannot mount it. In that case strict mode refuses the launch. Use `hallgoose launch` after verification. Changes to the profile, assignment, CLI or configuration can require another check. Other harnesses and unverified launches stay blocked in strict mode. Run the hook canary separately in each cockpit.
+
+`hallgoose orchestration disable` removes managed role files and clears the current role and scope. Keep personal settings, exchange data and external profiles private. They remain on disk. Activate the tooling scope again to commit the removal. The guardrails stay installed.
 
 ## Doctor
 
@@ -140,31 +185,29 @@ Notes for this phase:
 - **Only exact answers are forwarded.** The engine writes compact, ASCII-only JSON in a few fixed shapes per harness and event (`OUTPUT_SHAPES` in `harness.py`). Both wrappers check the whole answer against those shapes and deny on anything else, because a harness that cannot parse a hook's output lets the call through.
 - **Payloads are read as UTF-8 bytes**, never through Python's text layer, which on Windows decodes in the code page even with `PYTHONIOENCODING` set (isolated mode ignores it). The wrappers also run Python with `-X utf8`.
 - **Stop steps never trap an agent.** If the checker itself breaks during a stop or session start, the hook shows a message and lets the agent stop. A failing check sends the agent back at most 5 times, then lets it stop with a warning (`stop-attempt-cap`). The cap holds whatever the cause, a broken policy included, and if the attempt counter cannot be read or saved the agent stops with a warning (`stop-attempt-store`) instead of looping. A locked worktree has nothing to hand back, so its stop step always passes.
-- **Session start** warns when the policy or the worktree state is broken, or when strict mode is set, because every tool call would then be denied. Antigravity has a SessionStart event too, but this adapter does not hook it yet.
+- **Session start** warns when the policy or the worktree state is broken, or when a strict session lacks a verified profile. Antigravity has a SessionStart event too, but this adapter does not hook it yet.
 - **Codex on Windows** runs `hallgoose-hook.ps1` through `commandWindows`, as `powershell -Command "& ...; exit $LASTEXITCODE"`: without the trailing `exit`, `-Command` turns the wrapper's exit 2 (Codex's block) into 1. The script sets the global `$OutputEncoding` to UTF-8, because a script-scope one does not reach the pipe into Python under Windows PowerShell 5.1. Kit tests run this exact line. Codex trusts each hook by its hash, so re-trust the hooks after copying or changing them.
-- **Antigravity** hooks run from `.agents/`, so the commands are `bash hooks/hallgoose-hook.sh`. `define_subagent` is denied, and `invoke_subagent` allows only the names in `[subagents] allowed` in `config.toml`. Its payload must be exactly one known shape (the documented `Subagents` array or the flat `TypeName` shape): both at once, a malformed entry, a `Workspace` that is not a string, or one that points elsewhere is denied (`subagent-shape`). Never use the Antigravity CLI's `/hooks` toggle: it rewrites `hooks.json` and drops entries.
+- **Antigravity** hooks run from `.agents/`, so the commands are `bash hooks/hallgoose-hook.sh`. `define_subagent` is denied, and `invoke_subagent` allows only the names in `[subagents] allowed` in `config.toml`. Its payload must be exactly one known shape (the documented `Subagents` array or the flat `TypeName` shape): both at once, a malformed entry, a `Workspace` that is not a string, or an unverified workspace is denied. A workspace override requires a provisioned linked worktree for the requested role in the same clone. Never use the Antigravity CLI's `/hooks` toggle: it rewrites `hooks.json` and drops entries.
 - **WSL is refused** for a repo on a Windows drive (`/mnt/c/...`), because Linux Python there resolves paths differently from the harness. Use Git Bash, or set `HALLGOOSE_ALLOW_WSL=1` if the repo lives inside WSL's own file system.
-- **`capabilities.toml`** lists what each adapter intercepts and how it fails. Every gap is listed as either `not_implemented` (the harness offers it, the adapter does not use it yet: Codex's `spawn_agent` in PreToolUse, Antigravity's SessionStart) or `unsupported` (the harness has no way to do it). Kit CI feeds every shared policy case through each adapter's real wrapper in that harness's payload shape, and the verdict must match the engine's. `doctor` checks the claims on each machine.
+- **`capabilities.toml`** lists what each adapter intercepts and how it fails. Every gap is listed as either `not_implemented` (the harness offers it, the adapter does not use it yet: Antigravity's SessionStart) or `unsupported` (the harness has no way to do it). Kit CI feeds each applicable shared policy case through each adapter's real wrapper in that harness's payload shape, and the verdict must match the engine's. `doctor` checks the claims on each machine.
 - **Built-in subagents are denied by default.** `[subagents] allowed` in `config.toml` lists the types allowed in every harness; `[subagents.claude] allowed = ["Explore"]` (or `"Plan"`) opts one harness in. A name is not a permission (a custom agent can take a built-in's name), and `general-purpose` can do implementation work outside the roles, so none are on by default.
-- **Not in this phase:** rendering roles into `agents/` files (phase 4), the Codex permission profiles compiled from each worktree's scope (phase 4: generated outside tracked files so the committed `.codex/config.toml` stays static, then checked by `doctor`), and a verified sandbox for any harness, so strict mode still refuses.
+- **Role changes** require separate worktrees. Hallgoose denies Codex `spawn_agent` and `Agent` calls because it cannot verify their role permissions. Start another thread using `hallgoose roles`.
 
 ## Notes for phase 3
 
 - **The 14-job matrix.** Kit CI installs each of the 7 combinations of harnesses with the shipped installer, on Linux and Windows. Each job feeds every shared case through each installed wrapper, checks that doctor sees exactly those harnesses and that their hook commands run, that changing `roles.local.toml` and removing and re-adding each adapter leave `git status` unchanged, and that uninstalling leaves only what you wrote.
 - **Live checks.** Claude Code was the only harness CLI on the build machine, and it was not signed in, so no live canary has passed yet. That run still showed that Claude Code ignores a project's hooks in a folder that is not trusted, which doctor now checks. Run `doctor --canary --cockpit <name>` in each harness and cockpit pair before trusting it.
 - **Codex hook trust** is checked from the user config's `[hooks.state]` entries for this project's `.codex/hooks.json`. Codex hashes each hook itself, and that hash is not documented, so a recorded trust stays unverified until the canary passes.
-- **Not in this phase:** orchestration (phase 4), with the scope-compiled Codex profiles that would let strict mode turn on, and checking a built-in subagent's actual tools.
 - **The kit's own source passes the project's secret scan** once installed (a dict in `policy.py` looked like a credential assignment to it); a test checks every installed file.
 
 ## Notes for phase 1
 
 - **Scope globs are segment-aware.** `*` stays inside one folder and `**` crosses folders (`src/**`, or `src/` for short). The old kits let `*` cross `/`, so their scopes need `**` when they move over.
-- **Locked worktrees replace read-only roles.** With no active scope, a worktree is read-only: tests, `git status` and reads work, writes and mutating commands do not. Roles and their exchange areas arrive with orchestration in phase 4.
-- **Audit mode** logs and allows scope and MCP denials only. Guard files, policy, secrets, human-only actions, writes outside the repository and commands that hide what they do (nested shells, eval, dynamic invocation) are still denied, because audit cannot see what they would have done. A call with several targets (a multi-file write, a command with several redirects, `tee` or `sed -i` files) is judged on every target, and the strongest deny wins, so audit relaxes a call only when nothing in it touches a protected path.
+- **Locked worktrees** permit tests, `git status` and reads. With orchestration enabled, each role keeps its exchange rights while project writes stay locked.
+- **Audit mode** logs and allows scope and MCP denials only. Guard files, policy, secrets, human-only actions, writes outside the repository and commands that hide what they do (nested shells, eval, dynamic invocation) are still denied, because audit cannot see what they would have done. A call with several targets (a multi-file write, a command with several redirects, `tee` or `sed -i` files) is judged on every target, and the strongest deny wins, so audit relaxes a call only when nothing in it touches a protected path. Orchestration keeps role and exchange restrictions in force during audit.
 - **Human-only actions win everywhere.** `git merge`, `git pull`, push, release and the like are denied in every worktree and every mode. For MCP, the engine has built-in human-only actions (merging, pushing or writing files on a git host, deploying, releasing, deleting or transferring repositories, branch protection). They are recognised by the words of the tool name in any order, so `merge_pull_request` (GitHub), `pull_request_merge` (T3 Code) and `mergeMergeRequest` are all covered, while GitLab's noun "merge request" (`save_merge_request_review`, `create_merge_request`) is not taken for a merge, and they are checked before every `mcp-policy.txt` rule, so no allow line can unlock them. `human-only` lines in `mcp-policy.txt` add to them. Hosting CLIs (`vercel` on its own, `vercel --prod`, `netlify deploy`, `fly deploy`, `gcloud ... deploy`, ...) are human-only in the shell too.
 - **MCP is an explicit allowlist.** Read-shaped tools (`get_`, `list_`, `search_`, ...) are allowed for every role; anything else needs its own `allow` line in `mcp-policy.txt`. There is no blanket allow for implementers.
 - **Agents commit only on `work/<scope>`, in every mode.** `set-scope --branch` switches the branch first and only then reads the scope, the mode and the protected paths, from the destination branch; the scope file is written atomically afterwards. If anything fails, the worktree goes back to its previous branch and scope. A commit off the matching work branch, or in a locked worktree, is denied by the guard and by pre-commit, audit mode included.
-- **Strict mode refuses.** No harness has a verified sandbox yet, so in strict mode every guard call is denied (`strict-unavailable`) and `set-scope` refuses. It never falls back to standard.
 - **CI** takes its checker and policy from the pull request's base branch as it is now (the base SHA), and uses the merge base only to work out which changes the pull request makes.
 
 MIT licensed.

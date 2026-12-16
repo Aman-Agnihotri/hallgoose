@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^Bash$|^apply_patch$|^mcp__.*",
+        "matcher": "^Bash$|^apply_patch$|^spawn_agent$|^Agent$|^mcp__.*",
         "hooks": [
           {
             "type": "command",

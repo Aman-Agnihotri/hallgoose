@@ -10,7 +10,7 @@ write_multi_path = false  # see [unsupported]
 mcp = true              # call_mcp_tool (ServerName, ToolName, Arguments) and eager mcp_<server>_<tool>
 subagent = true         # define_subagent is denied; invoke_subagent accepts exactly one of the documented Subagents[]
                         # and the flat TypeName shape seen live in CLI 1.5.30, and denies both at once, any other or
-                        # malformed shape, and a Workspace override
+                        # malformed shape, and any unverified Workspace override
 stop = true             # Stop runs the stop step; "continue" sends the agent back
 session_start = false   # see [not_implemented]
 

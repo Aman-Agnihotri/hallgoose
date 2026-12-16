@@ -13,10 +13,10 @@ import os
 import re
 from pathlib import Path
 
-from . import globs
+from . import exchange, globs, profiles
 from . import gitutil as G
 from .engine import decide
-from .policy import SCOPE_HEADER, PolicyError, load_policy
+from .policy import SCOPE_HEADER, PolicyError, load_policy, load_state
 
 
 def _self_test(name: str, pats: list[str], root: str, pol) -> list[str]:
@@ -64,10 +64,9 @@ def _load(hg: Path, name: str):
     pol = load_policy(hg)
     if pol.errors:
         raise _Refused([f"ERROR: {e}" for e in pol.errors], 2)
-    if pol.mode == "strict":
-        raise _Refused(["ERROR: enforcement mode is strict, and no sandbox has been verified for any harness yet "
-                        "(that arrives with the adapters). Strict mode refuses instead of running as standard; "
-                        "set enforcement.mode = \"standard\" to use this scope now."], 2)
+    if pol.mode == "strict" and not (exchange.enabled(hg.parent) and (hg / "adapters/codex.toml").is_file()):
+        raise _Refused(["ERROR: strict mode requires orchestration, Codex and a verified worktree profile. "
+                        "A person can set enforcement.mode = \"standard\" to use this scope now."], 2)
     try:
         return pol, pol.load_scope(name)
     except PolicyError as e:
@@ -138,7 +137,7 @@ class _Transaction:
         return f"Scope not changed; the worktree is back to its previous state{where}."
 
 
-def set_scope(name: str | None, root: str | None = None, branch: bool = False, clear: bool = False) -> int:
+def set_scope(name: str | None, root: str | None = None, branch: bool = False, clear: bool = False, provision: bool = False) -> int:
     root = root or os.getcwd()
     hg = Path(root) / ".hallgoose"
     active = hg / "scope-active.txt"
@@ -169,16 +168,28 @@ def set_scope(name: str | None, root: str | None = None, branch: bool = False, c
     # interrupt) goes through the same rollback.
     try:
         pol, pats = _load(hg, name)
+        role = load_state(root).role
+        if not role and exchange.enabled(root):
+            raise _Refused(["ERROR: switch to work/<scope> and run hallgoose worktree adopt first"], 2)
+        if role and role != "implementer":
+            raise _Refused([f"ERROR: {role} requires a locked worktree"], 2)
+        if role and G.current_branch(root) != want:
+            raise _Refused([f"ERROR: implementer requires {want}"], 2)
+        if pol.mode == "strict" and role != "implementer":
+            raise _Refused(["ERROR: adopt an implementer worktree to prepare a strict profile"], 2)
         if not pats:
             print(f"WARNING: scope '{name}' has no globs, so every project write stays denied.")
         body = (f"{SCOPE_HEADER} {name}\n"
                 f"# Copied from .hallgoose/scopes/{name}.txt on {G.current_branch(root) or 'a detached HEAD'} by 'hallgoose set-scope'. Untracked; do not edit.\n"
                 + "".join(p + "\n" for p in pats))
         _atomic_write(active, body)
-        failures = _self_test(name, pats, root, pol)
+        # Strict mode cannot run the live guard until doctor verifies the candidate profile.
+        failures = _self_test(name, pats, root, pol) if pol.mode != "strict" else []
         if failures:
             raise _Refused([f"SELF-TEST FAILED: {f}" for f in failures]
                            + [f"Scope '{name}' not activated. Report this as a hallgoose bug."], 1)
+        if not provision and role and (hg / "adapters/codex.toml").is_file():
+            profiles.generate(root, load_state(root), pol.mode == "strict")
     except _Refused as r:
         for line in r.lines:
             print(line)
@@ -191,7 +202,8 @@ def set_scope(name: str | None, root: str | None = None, branch: bool = False, c
             raise
         return 1
 
-    print(f"Scope '{name}' active in {root} ({len(pats)} glob(s)); path self-test passed.")
+    status = "path self-test passed" if pol.mode != "strict" else "strict calls refused until doctor verifies the profile"
+    print(f"Scope '{name}' active in {root} ({len(pats)} glob(s)); {status}.")
     cur = G.current_branch(root)
     if cur == want:
         print(f"On branch {want}.")

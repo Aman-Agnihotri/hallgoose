@@ -2,7 +2,7 @@
 
 This project uses [hallgoose](https://github.com/Aman-Agnihotri/hallgoose) guardrails. They apply to every coding agent, whichever harness runs it.
 
-- **Stay in the active scope.** Write only to paths in `.hallgoose/scope-active.txt`. With no active scope the worktree is locked: read, test and report, but do not write.
+- **Stay in the active scope.** Project writes require a matching path in `.hallgoose/scope-active.txt`. A locked worktree permits reads and tests. With orchestration enabled, follow the assigned role in `.hallgoose/roles/` and use only its exchange areas. A person runs `worktree`, `set-roles` and `launch`.
 - **When a guard blocks you, stop and report.** A hallgoose message starts with `HONK.`. Never retry the same action another way (another spelling, another tool, a script).
 - **People own the irreversible steps.** Never push, merge, force, rebase shared branches, change remotes, deploy, release or bypass pre-commit (`--no-verify`).
 - **Commit only on the matching branch.** Commits go on the `work/<scope>` branch of the active scope, nowhere else.
