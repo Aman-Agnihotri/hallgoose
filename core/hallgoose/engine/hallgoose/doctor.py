@@ -317,6 +317,12 @@ def pre_commit_row(root: str, manifest: dict | None) -> Row:
                    f"git records {', '.join(wrong[:3])}{' and more' if len(wrong) > 3 else ''} without the executable bit (mode 100644), "
                    "so a Linux or macOS clone skips the hooks",
                    f"run 'git update-index --chmod=+x -- {' '.join(wrong)}' and commit")
+    untracked = [r for r in scripts if r not in modes and (Path(root) / r).is_file()]
+    if untracked and not I.file_mode_kept(Path(root)):
+        return Row("pre-commit", "Pre-commit", GAP,
+                   f"core.fileMode is false and git has no entry for {', '.join(untracked[:3])}{' and more' if len(untracked) > 3 else ''}, "
+                   "so 'git add' would record it as 100644 and a Linux or macOS clone skips the hooks",
+                   f"run 'git add --intent-to-add --chmod=+x -- {' '.join(untracked)}'")
     tracked = "" if modes else "; not committed yet"
     return Row("pre-commit", "Pre-commit", OK, f"core.hooksPath = {hp}, hooks executable{tracked}")
 

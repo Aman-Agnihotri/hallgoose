@@ -848,5 +848,138 @@ class RoundTwo(unittest.TestCase):
         self.assertEqual(scope.read_bytes(), mine)
 
 
+class RoundThree(RoundTwo):
+    """Aman's third review of PR 6 (at f9bfe1d): git state, permissions and backups belong to
+    the same transaction as the file contents."""
+
+    @unittest.skipIf(os.name == "nt", "Unix permission bits")
+    def test_private_settings_stay_private(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/settings.json\n")
+        f = Path(p.root) / ".claude" / "settings.json"
+        f.parent.mkdir()
+        f.write_bytes(b'{"env": {"MY_PRIVATE_TOKEN": "dummy"}}\n')
+        f.chmod(0o600)
+        self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        d = I.backup_dir(Path(p.root))
+        self.assertEqual([x.stat().st_mode & 0o777 for x in d.iterdir()], [0o600])
+        self.assertEqual(d.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(d.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(f.read_bytes(), b'{"env": {"MY_PRIVATE_TOKEN": "dummy"}}\n')
+
+    def test_an_unresolved_conflict_stops_the_change(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        hook = ".claude/hooks/hallgoose-hook.sh"
+        p.commit_all()
+        git(p.root, "update-index", "--chmod=-x", hook)
+        git(p.root, "commit", "-q", "--no-verify", "-m", "hook as 100644")
+        git(p.root, "checkout", "-q", "-b", "theirs")
+        f = Path(p.root) / hook
+        base = f.read_bytes()
+        f.write_bytes(base + b"# theirs\n")
+        git(p.root, "commit", "-q", "--no-verify", "-am", "theirs")
+        git(p.root, "checkout", "-q", "main")
+        f.write_bytes(base + b"# ours\n")
+        git(p.root, "commit", "-q", "--no-verify", "-am", "ours")
+        self.assertNotEqual(git(p.root, "merge", "-q", "theirs", check=False).returncode, 0)
+        conflict = git(p.root, "ls-files", "-u", "--", hook).stdout
+        self.assertTrue(conflict)
+        before = tree(p.root)
+        r = p.installer("add", "codex")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("unresolved merge conflict", r.stdout)
+        self.assertEqual(git(p.root, "ls-files", "-u", "--", hook).stdout, conflict)     # still unresolved
+        self.assertEqual(tree(p.root), before)
+
+    def test_a_moved_worktree_keeps_its_hooks(self):
+        p = self.project(("claude",))
+        p.commit_all()
+        wt = os.path.join(p.tmp, "second")
+        git(p.root, "worktree", "add", "-q", "-b", "other", wt)
+        moved = wt + "-away"
+        os.rename(wt, moved)
+        self.assertIn("prunable", git(p.root, "worktree", "list", "--porcelain").stdout)
+        r = p.bin("uninstall")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("registered but missing", r.stdout)
+        os.rename(moved, wt)
+        self.assertEqual(git(wt, "config", "--get", "core.hooksPath").stdout.strip(), ".githooks")
+
+    def test_a_locked_index_fails_the_install(self):
+        p = self.project(install=False, config=(("core.fileMode", "false"),))
+        lock = Path(p.root) / ".git" / "index.lock"
+        lock.write_text("", encoding="utf-8")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        before = tree(p.root)
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("git refused to update the index", r.stdout)
+        self.assertIn("rolled back", r.stdout)
+        self.assertEqual(tree(p.root), before)
+        self.assertEqual(git(p.root, "config", "--get", "core.hooksPath", check=False).stdout.strip(), "")
+        lock.unlink()
+        self.assertEqual(p.status(), "")
+
+    def test_doctor_sees_scripts_git_would_add_without_the_bit(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        git(p.root, "rm", "-q", "--cached", ".githooks/pre-commit")      # the intent-to-add entry is gone
+        r = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in r["general"] if x["id"] == "pre-commit")
+        self.assertEqual((row["status"], row["attention"]), ("gap", True))
+        self.assertIn("--intent-to-add --chmod=+x -- .githooks/pre-commit", row["fix"])
+
+    def test_a_backup_that_cannot_be_deleted_is_only_a_warning(self):
+        p = self.project(install=False)
+        mine = b'{"permissions": {"allow": ["Bash(npm test)"]}}\n'
+        self.commit(p, ".claude/settings.json", mine)
+        self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+        b = next(I.backup_dir(Path(p.root)).iterdir())
+        b.unlink()
+        b.mkdir()                                   # something unlink cannot remove, root or not
+        (b / "x").write_text("x", encoding="utf-8")
+        r = p.bin("uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("could not delete the saved original", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(json.loads((Path(p.root) / ".claude" / "settings.json").read_bytes()), json.loads(mine))
+        self.assertFalse((p.hg / "manifest.json").exists())
+
+    def test_your_identical_hook_entry_stays_yours(self):
+        p = self.project(install=False)
+        frag = json.loads((KIT / "adapters" / "claude" / "settings.json").read_text(encoding="utf-8"))
+        mine = {"hooks": {"PreToolUse": [frag["hooks"]["PreToolUse"][0]]}, "model": "x"}
+        self.commit(p, ".claude/settings.json", json.dumps(mine).encode())
+        self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+        rmtree(I.backup_dir(Path(p.root)))          # judged by ownership alone, not by the saved copy
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(json.loads((Path(p.root) / ".claude" / "settings.json").read_bytes()), mine)
+
+    def test_a_staged_empty_file_is_not_an_intent(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        canary = p.hg / ".canary"
+        canary.write_bytes(b"")
+        git(p.root, "add", "-f", ".hallgoose/.canary")             # someone really staged it
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertIn(".hallgoose/.canary", git(p.root, "diff", "--cached", "--name-only").stdout)
+
+    def test_policy_diff_explains_a_removed_adopted_scope(self):
+        p = self.project(install=False)
+        self.commit(p, ".hallgoose/scopes/example.txt", b"# hallgoose scope: example\nsrc/**\n")
+        self.assertEqual(p.installer("install", "--harness", "claude", "--adopt").returncode, 0)
+        p.commit_all()
+        kit = Path(tempfile.mkdtemp(prefix="hallgoose-kit-"))
+        self.addCleanup(rmtree, kit)
+        for part in ("core", "adapters", "installer"):
+            shutil.copytree(KIT / part, kit / part, ignore=shutil.ignore_patterns("__pycache__"))
+        (kit / "core/hallgoose/scopes/example.txt").unlink()
+        self.assertEqual(p.bin("upgrade", "--from", str(kit)).returncode, 0)
+        d = p.bin("policy", "diff", "scopes/example.txt")
+        self.assertIn("no longer ships .hallgoose/scopes/example.txt", d.stdout)
+        self.assertNotIn("(no difference)", d.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
