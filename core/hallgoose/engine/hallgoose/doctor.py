@@ -332,6 +332,16 @@ def pre_commit_row(root: str, manifest: dict | None) -> Row:
             return Row("pre-commit", "Pre-commit", GAP, f"{', '.join(dead)} is not executable, so git skips it",
                        f"run 'chmod +x {' '.join(dead)}'")
     scripts = I.executables(manifest) if manifest else hooks
+    try:
+        conflicts = I.unresolved(Path(root), scripts)
+    except I.InstallError as e:
+        return Row("pre-commit", "Pre-commit", UNVERIFIED, str(e))
+    if conflicts:
+        # No mode repair here: setting the mode of a conflicted path would resolve the conflict.
+        return Row("pre-commit", "Pre-commit", GAP,
+                   f"{', '.join(conflicts[:3])}{' and more' if len(conflicts) > 3 else ''} has an unresolved merge conflict, "
+                   "so its committed mode cannot be checked yet",
+                   "resolve the conflict and 'git add' the result, then run doctor again")
     entries = I.index_entries(Path(root), scripts)
     modes = {r: m for r, (m, _) in entries.items()}
     wrong = sorted(r for r, m in modes.items() if m != "100755")

@@ -1192,11 +1192,11 @@ def file_mode_kept(root: Path) -> bool:
     return not (rc == 0 and out.strip() == "false")        # unset means true
 
 
-def unresolved(root: Path, rels: list[str]) -> list[str]:
-    """Paths with unmerged (conflict) entries in git's index."""
+def unresolved(root: Path, rels: list[str], env: dict | None = None) -> list[str]:
+    """Paths with unmerged (conflict) entries in git's index (or the index env names)."""
     if not rels:
         return []
-    rc, out, err = _git(root, "ls-files", "-u", "-z", "--", *rels)
+    rc, out, err = gitutil.run(str(root), "ls-files", "-u", "-z", "--", *rels, env=env)
     if rc != 0:
         raise InstallError(f"git cannot read the index ({err or f'exit {rc}'}); nothing was changed")
     return sorted({item.split("\t", 1)[1] for item in out.split("\0") if "\t" in item})
@@ -1284,7 +1284,10 @@ def ignore_rules(root: Path, rels: list[str]) -> dict[str, str]:
     if rc not in (0, 1):
         raise InstallError(f"git cannot check its ignore rules ({err or f'exit {rc}'}); nothing was changed")
     f = out.split("\0")
-    return {f[i + 3]: f"{f[i]}:{f[i + 1]}: {f[i + 2]}" for i in range(0, len(f) - 3, 4) if f[i + 3]}
+    # -v also reports a path whose last matching pattern is a negation ('!.claude/settings.json'):
+    # git does NOT ignore that path, so it is left out.
+    return {f[i + 3]: f"{f[i]}:{f[i + 1]}: {f[i + 2]}" for i in range(0, len(f) - 3, 4)
+            if f[i + 3] and not f[i + 2].startswith("!")}
 
 
 def ignored(root: Path, rels: list[str]) -> list[str]:
@@ -1425,6 +1428,12 @@ def _index_ops(root: Path, step: IndexStep, env: dict) -> list[tuple]:
     """The git commands for step, judged by what the (temporary) index holds now, not by what it
     held when the plan was made: a blob someone staged since is the one that gets the bit."""
     targets = sorted(set(step.intents) | set(step.modes))
+    # A conflict can appear after the plan (a merge started meanwhile); fixing a mode then would
+    # resolve it, so this checks again, on the index as it is now, under the lock.
+    conflicts = unresolved(root, sorted(set(targets) | set(step.drops)), env)
+    if conflicts:
+        raise InstallError(f"{', '.join(conflicts[:5])} {'has' if len(conflicts) == 1 else 'have'} an unresolved merge conflict "
+                           "in git's index; resolve it (and 'git add' the result) before hallgoose changes these files")
     entries = index_entries(root, targets, env)
     intents_now = set(intent_entries(root, sorted(entries), env))
     add, ops = [], []

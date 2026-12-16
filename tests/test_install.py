@@ -1336,5 +1336,99 @@ class RoundFive(unittest.TestCase):
             self.assertEqual(real.read_bytes(), saved, args)
 
 
+
+class RoundSix(unittest.TestCase):
+    """Aman's sixth review of PR 6 (at 3107b01): gitignore negations, and conflicts that appear
+    after the plan or that doctor would resolve."""
+
+    project, commit, scripts = RoundFive.project, RoundFive.commit, RoundFive.scripts
+
+    def test_a_re_included_settings_file_is_not_private(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/*.json\n!.claude/settings.json\n")
+        self.assertEqual(I.ignore_rules(Path(p.root), [".claude/settings.json", ".claude/other.json"]),
+                         {".claude/other.json": ".gitignore:1: .claude/*.json"})
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("private", r.stdout)
+        d = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in d["general"] if x["id"] == "committed")
+        self.assertEqual(row["status"], "ok", row)
+        git(p.root, "add", "-A")
+        self.assertIn(".claude/settings.json", git(p.root, "diff", "--cached", "--name-only").stdout)   # as git sees it
+
+    def test_re_included_scripts_are_not_refused(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b"*.sh\n!.claude/hooks/*.sh\n!scripts/checks/*.sh\n.claude/*\n!.claude/hooks/\n")
+        self.assertEqual(I.ignore_rules(Path(p.root), [".claude/hooks/hallgoose-hook.sh", "scripts/checks/run.sh", "x.sh"]),
+                         {"x.sh": ".gitignore:1: *.sh"})
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("is ignored by git", r.stdout)
+        self.assertIn("private   .claude/settings.json: ignored by git (.gitignore:4: .claude/*)", r.stdout)
+        git(p.root, "add", "-A")
+        self.assertIn(".claude/hooks/hallgoose-hook.sh", git(p.root, "diff", "--cached", "--name-only").stdout)
+
+    def _conflict(self, p, rel):
+        """A real merge conflict on rel, committed as 100644 on both sides."""
+        f = Path(p.root) / rel
+        base = f.read_bytes()
+        git(p.root, "checkout", "-q", "-b", "theirs")
+        f.write_bytes(base + b"# theirs\n")
+        git(p.root, "commit", "-q", "--no-verify", "-am", "theirs")
+        git(p.root, "checkout", "-q", "main")
+        f.write_bytes(base + b"# ours\n")
+        git(p.root, "commit", "-q", "--no-verify", "-am", "ours")
+        self.assertNotEqual(git(p.root, "merge", "-q", "theirs", check=False).returncode, 0)
+        conflict = git(p.root, "ls-files", "-u", "--", rel).stdout
+        self.assertTrue(conflict)
+        return conflict
+
+    def test_a_conflict_after_the_plan_stops_the_index_step(self):
+        p = self.project(install=False, config=(("core.fileMode", "false"),))
+        self.commit(p, "kept/b.sh", b"#!/bin/sh\n")
+        blob = git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[1]
+        step = I.IndexStep(modes={"kept/b.sh": blob})          # planned while there was no conflict
+        conflict = self._conflict(p, "kept/b.sh")
+        with self.assertRaises(I.InstallError) as e:
+            I.apply_index(Path(p.root), step)
+        self.assertIn("unresolved merge conflict", str(e.exception))
+        self.assertEqual(git(p.root, "ls-files", "-u", "--", "kept/b.sh").stdout, conflict)
+        self.assertFalse((Path(p.root) / ".git" / "index.lock").exists())
+
+    def test_doctor_gives_no_mode_repair_for_a_conflict(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        hook = ".claude/hooks/hallgoose-hook.sh"
+        p.commit_all()
+        blob = git(p.root, "ls-files", "-s", "--", hook).stdout.split()[1]
+        git(p.root, "update-index", "--cacheinfo", f"100644,{blob},{hook}")
+        git(p.root, "commit", "-q", "--no-verify", "-m", "hook as 100644")
+        conflict = self._conflict(p, hook)
+        d = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in d["general"] if x["id"] == "pre-commit")
+        self.assertEqual((row["status"], row["attention"]), ("gap", True))
+        self.assertIn("unresolved merge conflict", row["detail"])
+        self.assertNotIn("cacheinfo", row["fix"])
+        self.assertNotIn("chmod", row["fix"])
+        self.assertEqual(git(p.root, "ls-files", "-u", "--", hook).stdout, conflict)
+
+
+    def test_a_fresh_clone_with_private_settings_recovers_as_documented(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/settings.json\n")
+        self.assertEqual(p.installer("install", "--harness", "claude").returncode, 0)
+        p.commit_all()
+        clone = os.path.join(p.tmp, "clone")
+        git(p.tmp, "clone", "-q", p.root, clone)
+        hg = [sys.executable, "-I", os.path.join(clone, ".hallgoose", "bin", "hallgoose")]
+        env = p.env()
+        self.assertEqual(run([*hg, "upgrade", "--from", str(KIT)], clone, env=env).returncode, 1)   # the private file is missing
+        r = run([*hg, "remove", "claude"], clone, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run([*hg, "add", "claude", "--from", str(KIT)], clone, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((Path(clone) / ".claude" / "settings.json").is_file())
+        self.assertEqual(git(clone, "status", "--porcelain").stdout, "")
+
 if __name__ == "__main__":
     unittest.main()
