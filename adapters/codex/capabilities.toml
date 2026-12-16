@@ -1,0 +1,34 @@
+# What the Codex adapter claims, and how it is checked (see adapters/claude/capabilities.toml).
+harness = "codex"
+install_dir = ".codex"
+hook_config = ".codex/hooks.json"
+
+[intercept]
+shell = true            # Bash: tool_input.command
+write = true            # apply_patch (also matched as Edit / Write): every Add/Update/Delete/Move path in the patch
+write_multi_path = true # one patch can touch several files; every path is judged
+mcp = true              # mcp__<server>__<tool>, tool_input as the arguments
+subagent = false        # not implemented yet: see [not_implemented]
+stop = true             # Stop and SubagentStop run the stop step; "block" sends the agent back
+session_start = true
+
+[enforcement]
+deny_format = "hookSpecificOutput.permissionDecision = deny, exit 0; the wrapper also exits 2 on its own failures"
+agent_identity = "subagent-events-only"  # agent_type in SubagentStart/SubagentStop, not in PreToolUse
+sandbox = "partial"     # default_permissions = :workspace keeps .git, .agents, .codex read-only; scope compilation comes with strict mode
+trust = "per-hash"      # project hooks load only in trusted projects; a changed hook is skipped until re-trusted
+windows = "commandWindows runs hooks/hallgoose-hook.ps1 with PowerShell"
+
+[failure]
+engine_crash = "deny"
+engine_timeout = "deny"
+python_missing = "deny"
+hook_not_started = "fails-open"   # also an untrusted or changed hook: doctor checks trust
+unsupported_output = "fails-open" # Codex lets a call through on unsupported output fields; the engine prints only supported ones,
+                                  # and the wrapper forwards only the exact shapes the engine writes
+
+# Every intercept flag that is false is listed in exactly one of the two tables below.
+[not_implemented]   # the harness offers it; this adapter does not use it yet
+subagent = "PreToolUse can match spawn_agent (alias Agent), but its tool_input is not documented, so the adapter does not judge it yet"
+
+[unsupported]       # the harness offers no way to do it

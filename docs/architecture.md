@@ -42,6 +42,7 @@ The kit is called **hallgoose**: the GitHub repo, the `hallgoose` CLI and the `.
 11. **When a guard blocks, the agent stops and reports.** It never retries a different spelling of the same action. This rule appears in every role prompt.
 12. **Humans own the irreversible steps.** Implementers may commit on `work/<scope>`. Only people push, merge, force, change remotes, edit guardrails outside the tooling scope, or bypass pre-commit.
 13. **Cockpit-agnostic by construction.** If a feature only works when the CLI is started from one cockpit, it does not go in the core.
+14. **Hallgoose owns the delegation policy.** Which subagents may run, and where, is decided by `.hallgoose/config.toml`. A harness never widens it on its own: not through a built-in subagent, not through a subagent that picks its own workspace, and not through a name, because a name alone proves nothing about permissions.
 
 ## Layout
 
@@ -231,11 +232,13 @@ Codex permission profiles are the expected strict-mode provider. Claude Code's a
 
 | Harness | Command field | Write tools | Working directory | Deny format |
 | --- | --- | --- | --- | --- |
-| Claude Code | `tool_input.command` | Write, Edit, NotebookEdit | project root (`$CLAUDE_PROJECT_DIR`) | exit 2 with the reason on stderr |
-| Codex | Bash `tool_input.command` | apply\_patch (matched as apply\_patch, Edit or Write), plus the permission profile | from `git rev-parse --show-toplevel` | JSON with permissionDecision deny, or exit 2 |
-| Antigravity | `toolCall.args.CommandLine` | write\_file, edit\_file | `.agents/`; root from the payload's `cwd` | JSON `{"decision":"deny"}` on stdout, exit 0 |
+| Claude Code | Bash and PowerShell `tool_input.command` | Write, Edit, MultiEdit (`file_path`), NotebookEdit (`notebook_path`) | project root (`$CLAUDE_PROJECT_DIR`) | JSON with permissionDecision deny, exit 0; the wrapper exits 2 on its own failures |
+| Codex | Bash `tool_input.command` | apply\_patch (matched as apply\_patch, Edit or Write; every file in the patch), plus the permission profile | from `git rev-parse --show-toplevel` | JSON with permissionDecision deny, exit 0; the wrapper exits 2 on its own failures |
+| Antigravity | `toolCall.args.CommandLine` | write\_file, edit\_file (`Path`) | `.agents/`; root from the payload's `cwd` | JSON `{"decision":"deny"}` on stdout, exit 0 |
 
-The Antigravity format is the one rev 6.1 uses and was verified live. The Codex format is from its current hooks docs.
+The Antigravity format is the one rev 6.1 uses and was verified live. The Claude Code and Codex formats are from their current hooks docs (checked 2026-12-16). Stop steps that fail send the agent back with `{"decision":"block"}` (Claude Code, Codex) or `{"decision":"continue"}` (Antigravity); if the checker itself breaks during a stop, the hook shows a message and lets the agent stop, so no agent is trapped in a loop.
+
+The shared translation lives in the engine (`hallgoose hook <harness> <event>`), so the three wrappers are one identical file and the payload rules are tested once. The engine prints compact ASCII JSON in a fixed set of shapes per harness and event, and the wrappers forward only an answer that matches one of them exactly. The stop step's retry cap is kept by the hook itself, so it holds even when the policy cannot load, and a counter that cannot be read or saved lets the agent stop with a warning.
 
 **Wrapper rules**
 
@@ -252,23 +255,25 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 
 **Claude Code** (`.claude/`, `CLAUDE.md`)
 
-- `settings.json` hooks: PreToolUse on `Write|Edit|NotebookEdit`, `Bash` and `mcp__.*`; SubagentStop on `implementer` runs the verify step; SessionStart runs a quick selftest.
+- `settings.json` hooks: PreToolUse on `Bash|PowerShell`, `Write|Edit|MultiEdit|NotebookEdit`, `Task|Agent` and `mcp__.*`; Stop and SubagentStop run the verify step; SessionStart checks that the policy and the worktree state load.
 - `agents/*.md` rendered from `.hallgoose/roles/`, with the model from the roles map.
 - `CLAUDE.md` is one line, `@AGENTS.md`.
 
 **Codex** (`.codex/`)
 
-- `config.toml` with a read-only profile for orchestrator, architect and reviewer, and an implementer profile compiled from the active scope.
+- The committed `config.toml` is static: `default_permissions = ":workspace"` and hooks on. Changing scope or role never edits it, so it never dirties the working tree.
+- **Decision (phase 2 review): scope-compiled permission profiles are generated outside tracked files.** Each worktree's profile (read-only for orchestrator, architect and reviewer; the active scope plus the role's exchange areas for an implementer) is written by Hallgoose outside the repo, under `~/.hallgoose/` or Codex's user-level config, and reached through the start command that `hallgoose roles` prints. `doctor` reads back the effective permissions and compares them with the scope. Strict mode is refused for Codex until that check passes, and whenever the scope cannot be represented exactly. The exact Codex mechanism is checked live when this is built (phase 4, with the worktree commands).
 - `agents/*.toml` rendered from `.hallgoose/roles/`.
-- `hooks.json`: PreToolUse on Bash, apply\_patch and MCP, SubagentStart and SubagentStop for memory and verification, with `commandWindows` variants.
+- `hooks.json`: PreToolUse on Bash, apply\_patch and MCP, Stop and SubagentStop for verification, SessionStart, with `commandWindows` variants. PreToolUse can also match `spawn_agent`; the adapter does not judge it yet (its input is undocumented), and SubagentStart for memory comes with orchestration.
 - Hooks only load in trusted projects, and each hook is trusted by its hash, so a changed hook is skipped until it is re-trusted. That makes `hallgoose doctor` check trust after every install and upgrade. Codex's sandbox protects `.git/`, so Codex asks before each commit even in agent commit mode.
 - The base Codex kit's "agents never commit" rule is replaced by the core commit mode. Its leftover `mankahi-phase-*` scopes are dropped.
 
 **Antigravity** (`.agents/`)
 
-- `hooks.json` in the shape verified live: named entries, PreToolUse with matchers, Stop and SessionStart handlers directly under the event. Commands are `bash hooks/<name>.sh`, because hooks run from `.agents/`.
+- `hooks.json` in the shape verified live: named entries, PreToolUse with matchers, the Stop handler directly under the event. Antigravity also has a SessionStart event (output: `injectSteps` only); the adapter does not hook it yet. Commands are `bash hooks/<name>.sh`, because hooks run from `.agents/`.
 - `agents/*.md` with `tools` lists. The CLI enforces read-only roles through those lists; the VS Code extension does not, which is why roles are also enforced by worktree.
-- A subagent guard denies `define_subagent` and only allows the kit's role names in `invoke_subagent`. It accepts the two known payload shapes (the documented `Subagents` array and the flat shape seen live in CLI 1.5.30) and denies any other shape. The shape is re-checked live on each Antigravity release.
+- A subagent guard denies `define_subagent` and only allows the names in `[subagents]` in `invoke_subagent`. It accepts exactly one of the two known payload shapes (the documented `Subagents` array and the flat shape seen live in CLI 1.5.30) and denies both at once, any other shape and any malformed entry or `Workspace`. The shape is re-checked live on each Antigravity release.
+- **Decision (phase 2 review): every `Workspace` override is denied.** A subagent that picks another workspace could run under a different scope, policy or set of hooks. Phase 4 may allow a workspace that Hallgoose provisioned and verified for that role; until then, none.
 - Templates for user settings: `autoAcceptOnChat: false`, so the permission prompt stays as a second layer. The README warns never to use the CLI's `/hooks` toggle, because it rewrites `hooks.json` and drops entries.
 
 **Native subagents versus threads**
@@ -276,6 +281,7 @@ An adapter renders the neutral roles and rules into one harness's format, wires 
 - A subagent may take a **different** role only when the adapter can verify, before it starts, that it runs with that role's permissions: either in that role's own worktree with its scope or lock, or in a harness whose hooks reliably report which agent is calling, so the engine can apply per-role rules. `doctor` shows which harnesses can do either.
 - Without that, native subagents stay within one role (an architect's research helper in the architect's locked worktree, for example), and every role change is a separate thread. This stops an implementer from inheriting a locked worktree, and a reviewer from inheriting an implementer's write access.
 - No adapter ever spawns another provider's CLI. For Antigravity this is also a condition of Google's terms.
+- **Decision (phase 2 review): built-in subagents are denied by default.** `[subagents] allowed` lists the types allowed in every harness (the kit's roles). `[subagents.<harness>] allowed` adds opt-ins for one harness only, for example Claude Code's Explore or Plan as research and planning helpers. The defaults list none: a custom subagent can take a built-in name, so Hallgoose cannot tell a built-in's permissions from its name, and Claude Code's general-purpose agent can do implementation work outside the role structure. The defaults stay conservative until `doctor` can verify what a named subagent may do.
 
 ## Roles and handoff
 
@@ -495,12 +501,12 @@ Each phase ends at a gate, and the next phase starts only once its gate passes. 
    - Gate: the doc is signed off and the repo exists.
 2. **Phase 1: Core and engine.** Port the rev 6.1 parser and git normaliser to the Python engine. Scopes, protected-file categories, deny list, MCP policy, config and roles files, the three modes with audit logging, pre-commit and CI checks (with base-branch trust), `explain`, `policy-cases.tsv` and this doc in `docs/`.
    - Gate: every shared case passes on Linux and Windows, and `explain` gives the expected verdict for each.
-3. **Phase 2: Adapters.** Claude Code and Antigravity first, then Codex (Bash, `apply_patch` and MCP hooks plus its permission profile). Each adapter ships a `capabilities.toml` backed by live checks.
+3. **Phase 2: Adapters.** Claude Code and Antigravity first, then Codex (Bash, `apply_patch` and MCP hooks, with a static permission profile; scope-compiled profiles moved to phase 4). Each adapter ships a `capabilities.toml`; the live checks behind it run in `doctor` (phase 3).
    - Gate: wrappers agree on every case for every capability they claim, and each wrapper denies on internal errors.
-4. **Phase 3: Installer and matrix.** `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote`, and the 14-job CI matrix.
+4. **Phase 3: Installer and matrix.** `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote` (including the effective Codex permissions and which named subagents exist), and the 14-job CI matrix.
    - Gate: all 7 combinations pass on both systems, uninstall leaves nothing behind, and changing `roles.local.toml` leaves `git status` unchanged.
-5. **Phase 4: Orchestration (optional layer).** `orchestration enable`, neutral roles, the roles map with local overrides, the exchange area with per-area rights, worktree commands, and the subagent rule.
-   - Gate: one scope runs end to end with three providers, with no manual fixes, and no role can write outside its own areas.
+5. **Phase 4: Orchestration (optional layer).** `orchestration enable`, neutral roles, the roles map with local overrides, the exchange area with per-area rights, worktree commands, and the subagent rule. Worktree commands generate each worktree's Codex permission profile outside tracked files, and Codex strict mode turns on only once `doctor` verifies that profile matches the scope exactly. Any Antigravity subagent workspace must be one Hallgoose provisioned and verified for the role.
+   - Gate: one scope runs end to end with three providers, with no manual fixes, no role can write outside its own areas, and generating profiles leaves `git status` unchanged.
 6. **Phase 5: Kos Minar migration.** Adopt the install, swap the old guards for the engine, clean up, then run live checks from a terminal and from T3 Code.
    - Gate: in every harness and cockpit pair, all five live checks pass: an authorised write succeeds, an out-of-scope write fails, a human-only action is denied, a locked worktree rejects project writes, and the canary gets the expected HONK denial.
 
@@ -521,7 +527,9 @@ Each phase ends at a gate, and the next phase starts only once its gate passes. 
 - Cross-role native subagents only with a verified worktree or verified agent identity.
 - The exchange area lives at `~/.hallgoose/exchange/<repo-id>/` on every OS, outside the repo and `.git`, with write rights per area. Handoff summaries are committed in `docs/work/`.
 - `hallgoose doctor --remote` (optional) checks branch protection through the GitHub API.
-- Antigravity's subagent guard accepts the two known payload shapes and denies any other.
+- Antigravity's subagent guard accepts exactly one of the two known payload shapes and denies any other, and denies every `Workspace` override until phase 4 can provision and verify one.
+- Hallgoose owns the delegation policy. Built-in subagents (Claude Code's Explore, Plan, general-purpose) are denied by default and allowed only by a per-harness opt-in in `config.toml`.
+- Codex's committed config stays static. Scope-compiled permission profiles are generated outside tracked files, checked by `doctor`, and strict mode is refused until they match the scope exactly.
 - The reviewer role ships in v1, off by default.
 - Python 3.11 or newer, for the built-in `tomllib`.
 - Git Bash is required on Windows for v1.

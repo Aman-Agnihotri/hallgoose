@@ -139,10 +139,13 @@ def _check_subagent(ctx: Context) -> V.Verdict:
     types = ctx.request.get("types")
     if action != "invoke" or not isinstance(types, list) or not types:
         return V.deny("subagent-shape", "the subagent request has an unknown shape; it is denied until the adapter knows it.", V.SUBAGENT)
-    allowed = ctx.policy.allowed_subagents
+    harness = ctx.request.get("harness")
+    allowed = ctx.policy.subagents_for(harness)
     for t in types:
         if not isinstance(t, str) or t.strip() not in allowed:
-            return V.deny("subagent-type", f"subagent type '{t or '<missing>'}' is not permitted (allowed: {', '.join(allowed)}).",
+            where = f"[subagents] allowed, or [subagents.{harness}] allowed for this harness only" if harness in ("claude", "codex", "antigravity") else "[subagents] allowed"
+            return V.deny("subagent-type", f"subagent type '{t or '<missing>'}' is not permitted (allowed: {', '.join(allowed)}). "
+                          f"A person can add it to {where} in .hallgoose/config.toml.",
                           V.SUBAGENT, ".hallgoose/config.toml")
     return V.allow()
 

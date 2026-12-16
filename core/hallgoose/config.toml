@@ -15,4 +15,16 @@ secrets = []        # extra secret globs (never writable)
 policy = []         # extra policy globs (tooling scope plus a human reviewer)
 
 [subagents]
+# Hallgoose owns the delegation policy: a harness never widens it on its own. These types are
+# allowed in every harness.
 allowed = ["architect", "implementer"]
+
+# Per-harness opt-ins, added to the list above for that harness only. A subagent name is not a
+# permission: in Claude Code a custom agent can take a built-in name such as Explore, so the
+# built-ins stay denied until a person lists them here. general-purpose can do implementation
+# work outside the role structure, so think twice before listing it.
+[subagents.claude]
+allowed = []        # opt-in examples: "Explore" (research helper), "Plan" (planning helper)
+
+[subagents.antigravity]
+allowed = []
