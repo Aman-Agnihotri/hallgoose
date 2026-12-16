@@ -204,17 +204,16 @@ def find_bash() -> tuple[str, str]:
     return OK, exe
 
 
-def general(root: str, manifest: dict | None, pol, state, harnesses: list[str]) -> list[Row]:
+def general(root: str, manifest: dict | None, pol, state, harnesses: list[str], problems: list[str]) -> list[Row]:
     rows = []
     if manifest is None:
         rows.append(Row("install", "Install", GAP, "no .hallgoose/manifest.json: these files were not laid out by the installer",
                         "install with 'python -I <kit>/installer/hallgoose install --harness ... --adopt'"))
     else:
         mv = manifest.get("hallgoose_version", "?")
-        problems = I.integrity(Path(root), manifest)
         if problems:
             rows.append(Row("install", "Installed files", GAP, f"{len(problems)} problem(s): " + "; ".join(problems[:4]),
-                            "restore the files with git, or run 'upgrade' to see the diff"))
+                            "run 'upgrade --from <kit> --dry-run' to check what can be updated safely"))
         else:
             rows.append(Row("install", "Installed files", OK,
                             f"hallgoose {mv}: {', '.join(manifest['packages'])}; every file matches the manifest"))
@@ -301,11 +300,16 @@ HOOK_FILES = ("pre-commit", "commit-msg")
 def committed_row(root: str, manifest: dict) -> Row:
     """Installed files git ignores never reach other clones, which then get half an install."""
     files = manifest["files"]
-    present = sorted(r for r in set(files) | {I.MANIFEST} if (Path(root) / r).is_file())
+    present = sorted(r for r in set(files) | {I.MANIFEST} if files.get(r, {}).get("private") or (Path(root) / r).is_file())
     try:
         rules = I.ignore_rules(Path(root), present)
     except I.InstallError as e:
         return Row("committed", "Installed files committable", UNVERIFIED, str(e))
+    exposed = sorted(r for r, rec in files.items() if rec.get("private") and r not in rules)
+    if exposed:
+        return Row("committed", "Installed files committable", GAP,
+                   f"private settings are not ignored here: {', '.join(exposed)}",
+                   "restore the Git ignore rule and ensure private settings stay untracked")
     kit = {r: rule for r, rule in rules.items() if "merged" not in files.get(r, {})}
     private = sorted(r for r in rules if r not in kit)
     if kit:
@@ -681,7 +685,7 @@ def subagent_row(root: str, h: str, pol) -> Row:
                + (f" (opt-ins: {', '.join(opt_ins)})" if opt_ins else "") + "; Workspace overrides denied")
 
 
-def harness_rows(root: str, h: str, manifest: dict | None, pol, state, run_self_test: bool = True) -> list[Row]:
+def harness_rows(root: str, h: str, manifest: dict | None, pol, state, problems: list[str], run_self_test: bool = True) -> list[Row]:
     caps = capabilities(root, h)
     intercept = caps.get("intercept", {})
     not_impl = caps.get("not_implemented", {})
@@ -692,14 +696,14 @@ def harness_rows(root: str, h: str, manifest: dict | None, pol, state, run_self_
     pkg_problems = []
     if manifest is not None:
         mine = {rel for rel, rec in manifest["files"].items() if rec.get("owner") == h}
-        pkg_problems = [p for p in I.integrity(Path(root), manifest) if any(p.startswith(r) for r in mine)]
+        pkg_problems = [p for p in problems if any(p.startswith(r) for r in mine)]
     if not caps:
         pkg_problems.append(f"{I.CAPABILITIES.format(h=h)} is missing")
     fp = canary.fingerprint(root, h)
     if fp is None:
         pkg_problems.append(f"no hallgoose hook entries in {canary.HOOK_FILES[h]['config']}")
     if pkg_problems:
-        rows.append(Row("installed", "Hooks installed", GAP, "; ".join(pkg_problems[:3]), "restore the files, or remove and re-add the adapter"))
+        rows.append(Row("installed", "Hooks installed", GAP, "; ".join(pkg_problems[:3]), "check the installed files and local hook settings"))
     else:
         rows.append(Row("installed", "Hooks installed", OK, f"{canary.HOOK_FILES[h]['config']} and the wrapper match the manifest"))
 
@@ -882,9 +886,10 @@ def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show
     pol = load_policy(Path(root) / ".hallgoose")
     state = load_state(root)
     report = Report(root)
-    report.general = general(root, manifest, pol, state, harnesses)
+    problems = I.integrity(Path(root), manifest) if manifest is not None else []
+    report.general = general(root, manifest, pol, state, harnesses, problems)
     for h in harnesses:
-        report.harnesses[h] = harness_rows(root, h, manifest, pol, state, run_self_test=self_test_hooks)
+        report.harnesses[h] = harness_rows(root, h, manifest, pol, state, problems, run_self_test=self_test_hooks)
     if remote:
         from . import remote as R
         report.remote = R.check(root)

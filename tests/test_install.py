@@ -1448,7 +1448,7 @@ class RoundSix(unittest.TestCase):
         self.assertEqual((again, pad2), (crlf, pad))            # the recorded padding is the same on every OS
 
 
-class RoundSeven(unittest.TestCase):
+class RoundSeven(unittest.TestCase, KitCopy):
     """Aman's seventh review of PR 6 (at 5302d57): what hallgoose added to a private (git-ignored)
     hook config belongs to that worktree, never to the committed manifest."""
 
@@ -1519,6 +1519,153 @@ class RoundSeven(unittest.TestCase):
         r = self.hg(p, b, "uninstall")
         self.assertIn("never changed it in this worktree", r.stdout)
         self.assertEqual(theirs.read_bytes(), b'{"model": "mine"}\n')
+
+    def changed_hooks(self):
+        self.make_kit()
+        template = self.kit / "adapters/claude/settings.json"
+        fragment = json.loads(template.read_bytes())
+        fragment["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+        template.write_bytes(I.dump_json(fragment))
+        return fragment
+
+    def test_private_hook_update_after_pull(self):
+        p, a_file, _, b = self.two_clones(b'{"model":"a"}\n')
+        b_file = Path(b) / ".claude/settings.json"
+        mine = b'{"model":"b","hooks":{"Stop":[]}}\r\n'
+        b_file.write_bytes(mine)
+        self.hg(p, b, "upgrade", "--from", str(KIT))
+        other = Path(p.tmp) / "linked"
+        git(b, "worktree", "add", "-q", "--detach", str(other))
+        self.hg(p, other, "upgrade", "--from", str(KIT))
+        fragment = self.changed_hooks()
+        self.hg(p, p.root, "upgrade", "--from", str(self.kit))
+        p.commit_all("upgrade the shared hooks")
+        git(b, "pull", "-q", "--ff-only")
+        git(other, "merge", "-q", "--ff-only", "main")
+        # Removing the adapter before upgrading must also use the locally installed version.
+        self.hg(p, other, "remove", "claude")
+        self.assertFalse((other / ".claude/settings.json").exists())
+        # The merge brought the new manifest but left B's private settings at the old version.
+        before = b_file.read_bytes()
+        self.assertNotIn(b"99", before)
+        self.assertIn(b"99", a_file.read_bytes())
+        report = json.loads(run([sys.executable, "-I", str(Path(b) / ".hallgoose/bin/hallgoose"),
+                                 "doctor", "--json", "--no-hook-run"], b, env=p.env()).stdout)
+        row = next(r for r in report["general"] if r["id"] == "install")
+        self.assertIn("upgrade", row["detail"])
+        self.assertNotIn("changed", row["detail"])
+        edited = json.loads(before)
+        edited["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 42
+        b_file.write_bytes(I.dump_json(edited))
+        result = run([sys.executable, "-I", str(Path(b) / ".hallgoose/bin/hallgoose"),
+                      "upgrade", "--from", str(self.kit)], b, env=p.env())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("changed by hand", result.stdout)
+        self.assertEqual(json.loads(b_file.read_bytes()), edited)
+        b_file.write_bytes(before)
+        self.hg(p, b, "upgrade", "--from", str(self.kit))
+        self.assertEqual(json.loads(b_file.read_bytes())["hooks"], fragment["hooks"])
+        self.assertEqual(git(b, "status", "--porcelain").stdout, "")
+        self.hg(p, b, "uninstall")
+        self.assertEqual(b_file.read_bytes(), mine)
+
+    def test_failed_upgrade_restores_private_record_and_hooks_together(self):
+        mine = b'{"model":"mine"}\n'
+        p, f, _, _ = self.two_clones(mine)
+        root = Path(p.root)
+        record = I._state_file(root, ".claude/settings.json")
+        # The first private records contained only the ownership delta.
+        legacy = json.loads(record.read_bytes())
+        legacy.pop("merged", None)
+        record.write_bytes(I.dump_json(legacy))
+        before = record.read_bytes(), tree(root)
+        self.changed_hooks()
+        git(root, "config", "core.fileMode", "false")
+        git(root, "update-index", "--chmod=-x", ".githooks/pre-commit")
+        lock = root / ".git/index.lock"
+        lock.write_bytes(b"busy")
+        try:
+            result = p.bin("upgrade", "--from", str(self.kit))
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("rolled back", result.stdout)
+            self.assertEqual((record.read_bytes(), tree(root)), before)
+            self.assertEqual(I.read_backup(root, ".claude/settings.json"), mine)
+        finally:
+            lock.unlink()
+        self.hg(p, root, "upgrade", "--from", str(self.kit))
+        self.hg(p, root, "uninstall")
+        self.assertEqual(f.read_bytes(), mine)
+
+    def test_damaged_private_record_preserves_the_original(self):
+        mine = b'{"model":"mine"}\n'
+        p, f, _, _ = self.two_clones(mine)
+        root = Path(p.root)
+        record = I._state_file(root, ".claude/settings.json")
+        valid = record.read_bytes()
+        before = tree(p.root)
+        for broken in (b'{"created":', b"{}", None, "unreadable"):
+            with self.subTest(broken=broken):
+                record.unlink()
+                if broken == "unreadable":
+                    record.mkdir()  # A real read error, including on Windows and as root.
+                elif broken is not None:
+                    record.write_bytes(broken)
+                d = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+                row = next(r for r in d["general"] if r["id"] == "install")
+                self.assertIn("ownership record", row["detail"])
+                for args in (("upgrade", "--from", str(KIT)), ("uninstall", "--force")):
+                    result = p.bin(*args)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("ownership record", result.stdout)
+                    self.assertEqual(tree(p.root), before)
+                    self.assertEqual(I.read_backup(root, ".claude/settings.json"), mine)
+                if record.is_dir():
+                    record.rmdir()
+                record.write_bytes(valid)
+        self.hg(p, p.root, "uninstall")
+        self.assertEqual(f.read_bytes(), mine)
+
+    def test_local_ignore_cannot_turn_shared_hooks_private(self):
+        p = self.project(install=False)
+        self.assertEqual(p.installer("install", "--harness", "claude").returncode, 0)
+        root = Path(p.root)
+        rel = ".claude/settings.json"
+        (root / ".gitignore").write_text(rel + "\n", encoding="utf-8")
+        before = tree(root)
+        result = p.bin("upgrade", "--from", str(KIT))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("shared in the manifest but ignored", result.stdout)
+        self.assertEqual(tree(root), before)
+        self.assertFalse(I._state_file(root, rel).exists())
+
+    def test_private_config_requires_matching_ignore_rules(self):
+        p = self.project(install=False)
+        rel = ".claude/settings.json"
+        # A local exclude does not travel to the other clone.
+        exclude = Path(p.root) / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text(rel + "\n", encoding="utf-8")
+        self.assertEqual(p.installer("install", "--harness", "claude").returncode, 0)
+        p.commit_all()
+        b = Path(p.tmp) / "clone"
+        git(p.tmp, "clone", "-q", p.root, str(b))
+        mine = b'{"model":"local"}\n'
+        (b / rel).write_bytes(mine)
+        before = tree(b)
+        cli = [sys.executable, "-I", str(b / ".hallgoose/bin/hallgoose")]
+        report = json.loads(run([*cli, "doctor", "--json", "--no-hook-run"], b, env=p.env()).stdout)
+        for row in ("install", "committed"):
+            self.assertIn("not ignored", next(r for r in report["general"] if r["id"] == row)["detail"])
+        result = run([*cli, "upgrade", "--from", str(KIT)], b, env=p.env())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("not ignored", result.stdout)
+        self.assertEqual(tree(b), before)
+        self.assertFalse(I._state_file(b, rel).exists())
+        (b / ".git/info/exclude").write_text(rel + "\n", encoding="utf-8")
+        self.hg(p, b, "upgrade", "--from", str(KIT))
+        self.assertEqual(git(b, "status", "--porcelain").stdout, "")
+        self.hg(p, b, "uninstall")
+        self.assertEqual((b / rel).read_bytes(), mine)
 
 
 if __name__ == "__main__":
