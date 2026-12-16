@@ -1423,9 +1423,17 @@ class RoundSix(unittest.TestCase):
         self.assertIn(b"\r\n", (Path(clone) / "AGENTS.md").read_bytes())
         hg = [sys.executable, "-I", os.path.join(clone, ".hallgoose", "bin", "hallgoose")]
         env = p.env()
-        self.assertEqual(run([*hg, "upgrade", "--from", str(KIT)], clone, env=env).returncode, 1)   # the private file is missing
+        d = json.loads(run([*hg, "doctor", "--json", "--no-hook-run"], clone, env=env).stdout)
+        row = next(x for x in d["general"] if x["id"] == "install")
+        self.assertIn("not set up in this worktree yet", row["detail"])
+        # (round 7) upgrade sets the private file up in this clone; remove and add still work too
+        r = run([*hg, "upgrade", "--from", str(KIT)], clone, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((Path(clone) / ".claude" / "settings.json").is_file())
+        self.assertEqual(git(clone, "status", "--porcelain").stdout, "")
         r = run([*hg, "remove", "claude"], clone, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((Path(clone) / ".claude" / "settings.json").exists())     # created here, so it goes
         r = run([*hg, "add", "claude", "--from", str(KIT)], clone, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((Path(clone) / ".claude" / "settings.json").is_file())
@@ -1438,6 +1446,80 @@ class RoundSix(unittest.TestCase):
         self.assertEqual(I.drop_section(crlf, "claude", "md", pad), "<!-- hallgoose:core -->\r\nx\r\n<!-- /hallgoose:core -->\r\n")
         again, pad2 = I.put_section("<!-- hallgoose:core -->\r\nx\r\n<!-- /hallgoose:core -->\r\n", "claude", "md", "y\n")
         self.assertEqual((again, pad2), (crlf, pad))            # the recorded padding is the same on every OS
+
+
+class RoundSeven(unittest.TestCase):
+    """Aman's seventh review of PR 6 (at 5302d57): what hallgoose added to a private (git-ignored)
+    hook config belongs to that worktree, never to the committed manifest."""
+
+    project, commit = RoundFive.project, RoundFive.commit
+
+    def two_clones(self, mine: bytes):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b".claude/settings.json\n")
+        f = Path(p.root) / ".claude" / "settings.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(mine)
+        r = p.installer("install", "--harness", "claude", "--adopt")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        p.commit_all()
+        manifest = (p.hg / "manifest.json").read_bytes()
+        b = os.path.join(p.tmp, "clone-b")
+        git(p.tmp, "clone", "-q", p.root, b)
+        return p, f, manifest, b
+
+    def hg(self, p, where, *args):
+        r = run([sys.executable, "-I", os.path.join(where, ".hallgoose", "bin", "hallgoose"), *args], where, env=p.env())
+        self.assertEqual(r.returncode, 0, f"{args}: {r.stdout}{r.stderr}")
+        return r
+
+    def check(self, mine: bytes):
+        p, f, manifest, b = self.two_clones(mine)
+        rec = json.loads(manifest)["files"][".claude/settings.json"]
+        self.assertEqual(sorted(rec), ["merged", "owner", "private"])        # nothing clone-specific is committed
+        # clone B recovers as documented; the committed manifest does not change
+        self.hg(p, b, "remove", "claude")
+        self.hg(p, b, "add", "claude", "--from", str(KIT))
+        self.hg(p, b, "upgrade", "--from", str(KIT))
+        self.assertEqual((Path(b) / ".hallgoose" / "manifest.json").read_bytes(), manifest)
+        self.assertEqual(git(b, "status", "--porcelain").stdout, "")
+        # whatever B commits comes back to A: uninstall in A restores A's own file exactly
+        git(b, "commit", "-q", "--allow-empty", "--no-verify", "-m", "from clone b")
+        git(p.root, "pull", "-q", "--no-rebase", "--no-edit", b, "main")
+        self.assertEqual((p.hg / "manifest.json").read_bytes(), manifest)
+        self.hg(p, p.root, "uninstall")
+        self.assertEqual(f.read_bytes(), mine)
+        # and in B, which created its own file, uninstall takes it away again
+        self.hg(p, b, "uninstall")
+        self.assertFalse((Path(b) / ".claude" / "settings.json").exists())
+        return p
+
+    def test_an_adopted_empty_private_file_survives(self):
+        self.check(b"{}\n")
+
+    def test_an_identical_private_hook_entry_survives(self):
+        frag = json.loads((KIT / "adapters" / "claude" / "settings.json").read_text(encoding="utf-8"))
+        mine = json.dumps({"hooks": {"PreToolUse": [frag["hooks"]["PreToolUse"][0]]}, "env": {"MY_TOKEN": "dummy"}}).encode()
+        self.check(mine)
+
+    @unittest.skipIf(os.name == "nt", "Unix permission bits")
+    def test_the_worktree_record_is_private(self):
+        p, f, manifest, b = self.two_clones(b"{}\n")
+        rec = I._state_file(Path(p.root), ".claude/settings.json")
+        self.assertEqual(json.loads(rec.read_bytes())["created"], False)
+        self.assertEqual(rec.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(rec.parent.stat().st_mode & 0o777, 0o700)
+        self.assertNotIn(b"dummy", manifest)
+
+    def test_a_private_file_this_worktree_never_set_up_stays(self):
+        p, f, manifest, b = self.two_clones(b"{}\n")
+        theirs = Path(b) / ".claude" / "settings.json"
+        theirs.parent.mkdir(parents=True, exist_ok=True)
+        theirs.write_bytes(b'{"model": "mine"}\n')
+        r = self.hg(p, b, "uninstall")
+        self.assertIn("never changed it in this worktree", r.stdout)
+        self.assertEqual(theirs.read_bytes(), b'{"model": "mine"}\n')
+
 
 if __name__ == "__main__":
     unittest.main()

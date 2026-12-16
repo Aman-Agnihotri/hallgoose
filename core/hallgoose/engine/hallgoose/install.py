@@ -488,6 +488,8 @@ class Plan:
     backups: dict = field(default_factory=dict)     # rel -> your original bytes, kept outside the repo
     executable: set = field(default_factory=set)    # written files that must be executable
     drop_backups: list = field(default_factory=list)  # backups no longer needed once the plan is applied
+    private: dict = field(default_factory=dict)     # rel -> this worktree's ownership record of a git-ignored file
+    drop_private: list = field(default_factory=list)  # such records no longer needed once the plan is applied
     kept: list = field(default_factory=list)        # customised policy files left in place
 
     def current(self, rel: str) -> bytes | None:
@@ -674,6 +676,15 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
         return
 
     # merged
+    # A hook config git ignores is personal: each clone and worktree has its own file, or none,
+    # so what hallgoose added to it (and whether it created it) is recorded in this worktree's
+    # git folder. The committed manifest records only that the file is private, and so stays
+    # the same in every clone.
+    private = not symlinked(plan.root, [e.rel]) and e.rel in ignore_rules(plan.root, [e.rel])   # a link is refused later
+    state = _merged_state(plan.root, e.rel, rec)
+    if rec is not None and rec.get("private") and state is None:
+        rec = None                  # never set up in this worktree: this is its first setup here
+        adopt = True                # your own private file, kept in the originals as it was
     if rec is None and cur is not None and not adopt:
         plan.problems.append(f"{e.rel} already exists and is not hallgoose's; pass --adopt to merge the hallgoose hooks into it")
         return
@@ -685,7 +696,7 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
                 plan.problems.append(f"{e.rel}: the hallgoose entries were changed by hand; hallgoose will not overwrite them")
                 plan.diffs.append(_diff(e.rel, dump_json(old), dump_json(e.fragment)))
                 return
-            base = json_unmerge(base, rec.get("owned", old), rec.get("added"))
+            base = json_unmerge(base, state.get("owned", old), state.get("added"))
         added = json_added(base, e.fragment)
         owned = json_delta(base, e.fragment)
         new = json_merge(base, e.fragment)
@@ -696,8 +707,14 @@ def _place(plan: Plan, manifest: dict, e: Entry, adopt: bool, upgrade: bool) -> 
     data = bom.encode("utf-8") + dump_json(new)
     if cur is None or _load_json(cur, e.rel) != new:
         plan.put(e.rel, data, "merge" if cur is not None else "add")
-    files[e.rel] = {"owner": e.owner, "merged": e.fragment, "owned": owned, "added": added,
-                    "created": cur is None if rec is None else rec.get("created", False)}
+    local = {"owned": owned, "added": added, "created": cur is None if rec is None else state.get("created", False)}
+    if private:
+        files[e.rel] = {"owner": e.owner, "merged": e.fragment, "private": True}
+        plan.private[e.rel] = local
+    else:
+        files[e.rel] = {"owner": e.owner, "merged": e.fragment, **local}
+        if rec is not None and rec.get("private"):
+            plan.drop_private.append(e.rel)         # no longer ignored: the manifest holds it now
     if rec is None and cur is not None:
         # Your file as it was, to restore exactly on removal. It may hold private settings (a
         # git-ignored settings.json), so it goes into this worktree's git folder, never the repo.
@@ -766,6 +783,14 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: b
         del files[rel]
         return
     if "merged" in rec:
+        state = _merged_state(plan.root, rel, rec)
+        if rec.get("private"):
+            if state is None:
+                if cur is not None:
+                    plan.notes.append(f"{'keep':9} {rel}: private, and hallgoose never changed it in this worktree, so it stays as it is")
+                del files[rel]
+                return
+            plan.drop_private.append(rel)
         if cur is not None:
             try:
                 base = _load_json(cur, rel)
@@ -775,7 +800,7 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: b
             if not json_contains(base, rec["merged"]) and not force:
                 plan.problems.append(f"{rel}: the hallgoose entries were changed by hand; pass --force to remove what is left of them")
                 return
-            rest = json_unmerge(base, rec.get("owned", rec["merged"]), rec.get("added"))
+            rest = json_unmerge(base, state.get("owned", rec["merged"]), state.get("added"))
             restored = None
             original = read_backup(plan.root, rel)
             saved = _backup_file(plan.root, rel)
@@ -787,7 +812,7 @@ def _drop(plan: Plan, manifest: dict, rel: str, pkg: str, force: bool, retire: b
                         restored = original
                 except InstallError:
                     restored = None
-            if not rest and rec.get("created"):
+            if not rest and state.get("created"):
                 plan.put(rel, None, "delete")
             elif restored is not None:
                 if restored != cur:
@@ -824,6 +849,60 @@ def read_backup(root: Path, rel: str) -> bytes | None:
         return f.read_bytes() if f else None
     except OSError:
         return None
+
+
+def _state_file(root: Path, rel: str) -> Path | None:
+    d = backup_dir(root)
+    return d.parent / "private" / (rel.replace("/", "%2F") + ".json") if d else None
+
+
+def _merged_state(root: Path, rel: str, rec: dict | None) -> dict | None:
+    """What hallgoose added to a merged file (owned, added, created): from the manifest, or for a
+    private (git-ignored) file from this worktree's own record; None when there is none here."""
+    if rec is None:
+        return None
+    if not rec.get("private"):
+        return rec
+    f = _state_file(root, rel)
+    try:
+        data = json.loads(f.read_bytes()) if f is not None and f.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    return data if isinstance(data, dict) else None
+
+
+def _write_private(plan: Plan) -> list:
+    """Writes this worktree's records of private files (0600 in a 0700 folder) before the files
+    change; returns what was there before, so a failure can put it back."""
+    done = []
+    try:
+        for rel, st in plan.private.items():
+            f = _state_file(plan.root, rel)
+            if f is None:
+                raise InstallError(f"there is no git folder to keep the record of the private file {rel} in")
+            old = f.read_bytes() if f.is_file() else None
+            _private_dir(f.parent)
+            fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+            done.append((f, old))
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(json.dumps(st, sort_keys=True, indent=2).encode("utf-8") + b"\n")
+            if os.name != "nt":
+                os.chmod(f, 0o600)
+    except OSError as e:
+        _undo_private(done)
+        raise InstallError(f"saving the record of a private file failed ({e.strerror or e}); nothing was changed") from e
+    return done
+
+
+def _undo_private(done: list) -> None:
+    for f, old in reversed(done):
+        try:
+            if old is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_bytes(old)
+        except OSError:
+            pass
 
 
 def _private_dir(d: Path) -> None:
@@ -867,6 +946,15 @@ def _drop_backups(plan: Plan) -> list[str]:
                 f.unlink(missing_ok=True)
         except OSError as e:
             left.append(f"WARNING: could not delete the saved original {f} ({e.strerror or e}); delete it by hand")
+    for rel in plan.drop_private:
+        if rel in plan.private:
+            continue                                # still needed (written again by this plan)
+        f = _state_file(plan.root, rel)
+        try:
+            if f is not None:
+                f.unlink(missing_ok=True)
+        except OSError as e:
+            left.append(f"WARNING: could not delete hallgoose's record {f} ({e.strerror or e}); delete it by hand")
     return left
 
 
@@ -1544,10 +1632,17 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
         return 0
     saved = _write_backups(plan)
     try:
+        records = _write_private(plan)
+    except InstallError:
+        for f in saved:
+            f.unlink(missing_ok=True)
+        raise
+    try:
         done = _apply(plan)
     except RollbackError:
-        raise                                   # the saved originals are still needed
+        raise                                   # the saved originals and records are still needed
     except InstallError:
+        _undo_private(records)
         for f in saved:
             f.unlink(missing_ok=True)
         raise
@@ -1563,6 +1658,7 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
             failed += undo_hooks_path(plan.root, hooks)
         failed += _rollback(done, plan.root)
         if not failed:
+            _undo_private(records)
             for f in saved:
                 f.unlink(missing_ok=True)
         raise _rolled_back(plan, str(e), failed) from e
@@ -1790,8 +1886,10 @@ def integrity(root: Path, manifest: dict) -> list[str]:
         if is_seed(rel):
             continue
         f = root / rel
+        unset = f"{rel} is private (git ignores it) and not set up in this worktree yet; run 'upgrade --from <kit>'"
+        private_unset = rec.get("private") and _merged_state(root, rel, rec) is None
         if not f.is_file():
-            problems.append(f"{rel} is missing")
+            problems.append(unset if private_unset else f"{rel} is missing")
             continue
         data = f.read_bytes()
         if "sections" in rec:
@@ -1818,7 +1916,7 @@ def integrity(root: Path, manifest: dict) -> list[str]:
                 problems.append(str(e))
                 continue
             if not ok:
-                problems.append(f"{rel}: the hallgoose entries were changed")
+                problems.append(unset if private_unset else f"{rel}: the hallgoose entries were changed")
         elif checksum(data) != rec.get("sha256"):
             problems.append(f"{rel} was edited")
     return problems
