@@ -491,6 +491,17 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 - A customised policy file the kit stops shipping keeps its record and its pending change ("removed from the kit") until acknowledged; acknowledging makes it a plain project file.
 - Rollback restores permission bits, and intent-to-add entries are found with the repository's own empty-blob id, so SHA-256 repositories work.
 
+**Decisions from the third review (Aman, 2026-12-16, at f9bfe1d): one transaction for files, git state and permissions**
+
+- Every change the installer makes is planned first and checked before anything is written; the file writes, the git config step and the index step then run as one unit, and a failure in any of them rolls back all of them. A locked or unwritable git index fails the command: the index is saved before the step and restored if git refuses any update.
+- A file the installer overwrites keeps its permission bits (a private `0600` settings file stays `0600`); a new file gets the usual mode from the umask. Saved originals are private: the file is created `0600`, its folder `0700`.
+- If any file the installer would touch in the index has an unresolved merge conflict, it refuses before writing anything, so fixing a mode can never resolve a conflict.
+- A registered worktree whose folder is missing counts as uncertain even when git calls it prunable: uninstall stops until the person repairs it (`git worktree repair`) or prunes it (`git worktree prune`), because it may be on a drive that is not mounted.
+- Deleting saved originals after a successful change is housekeeping: a failure there is a warning naming the file, never an error after the work is done.
+- A hook entry the project already had that is identical to hallgoose's stays the project's: the manifest records only what hallgoose added (`owned`), and removal takes out only that.
+- An intent-to-add entry is told apart from a really staged empty file by `git diff --cached`; only intent-to-add entries are ever dropped.
+- `policy diff` explains a pending change for an adopted scope the kit no longer ships, instead of showing no difference.
+
 **Doctor, as built (phase 3)**
 
 - Doctor only reads. The one thing it runs is each installed hook's own pre-tool command line on a canary write, which proves bash, Python and the engine work together for that harness. That run leaves no receipt.
