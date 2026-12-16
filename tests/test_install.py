@@ -248,6 +248,7 @@ class ExistingFiles(unittest.TestCase):
                 "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-lint"}]}]}}
         text = json.dumps(mine, indent=4) + "\n"
         self.put(".claude/settings.json", text)
+        original = (Path(self.p.root) / ".claude" / "settings.json").read_bytes()     # CRLF on Windows
         snapshot = tree(self.p.root)
         r = self.p.installer("install", "--harness", "claude")
         self.assertEqual(r.returncode, 1)
@@ -262,7 +263,7 @@ class ExistingFiles(unittest.TestCase):
         self.assertIn("Stop", got["hooks"])
         r = self.p.bin("uninstall")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertEqual((Path(self.p.root) / ".claude" / "settings.json").read_bytes(), text.encode("utf-8"))   # byte for byte
+        self.assertEqual((Path(self.p.root) / ".claude" / "settings.json").read_bytes(), original)   # byte for byte
 
     def test_existing_agents_md_keeps_your_text(self):
         self.put("AGENTS.md", "# Our project\n\nUse tabs.\n")
@@ -514,12 +515,13 @@ class PolicyUpgrades(InstallTest, KitCopy):
         q = InstalledProject(install=False)
         self.addCleanup(q.close)
         q.write(".hallgoose/deny-commands.txt", "# ours\n")
+        ours = (q.hg / "deny-commands.txt").read_bytes()
         r = q.installer("install", "--harness", "claude")
         self.assertEqual(r.returncode, 1)
         self.assertIn("pass --adopt to keep it", r.stdout)
         r = q.installer("install", "--harness", "claude", "--adopt")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertEqual((q.hg / "deny-commands.txt").read_bytes(), b"# ours\n")
+        self.assertEqual((q.hg / "deny-commands.txt").read_bytes(), ours)
         self.assertIn("pending", json.loads((q.hg / "manifest.json").read_text(encoding="utf-8"))["files"][".hallgoose/deny-commands.txt"])
 
 
@@ -678,7 +680,7 @@ class UnicodeFolder(unittest.TestCase):
         self.assertTrue((p.hg / "manifest.json").is_file())
         d = p.bin("doctor", "--json", "--no-hook-run")
         report = json.loads(d.stdout)
-        self.assertEqual(os.path.normcase(report["root"]), os.path.normcase(os.path.abspath(p.root)))
+        self.assertEqual(Path(report["root"]).resolve(), Path(p.root).resolve())     # resolve: Windows short names
         self.assertEqual(next(r for r in report["general"] if r["id"] == "install")["status"], "ok")
         self.assertEqual(p.bin("uninstall").returncode, 0)
         self.assertEqual(tree(p.root), p.before)
