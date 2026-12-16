@@ -1756,7 +1756,7 @@ class PrivateHookRecovery(unittest.TestCase):
                 self.assertFalse(record.exists() or saved.exists() or f.exists())
                 if adopt:
                     archive, = saved.parent.glob(saved.name + ".removed-*")
-                    self.assertIn(str(archive), r.stdout)
+                    self.assertIn(archive.name, r.stdout)          # the full path may be an 8.3 short name on Windows
                     self.assertEqual(archive.read_bytes(), self.mine)
                 r = p.bin("add", "claude", "--from", str(KIT))
                 self.assertEqual(r.returncode, 0, r.stdout)
