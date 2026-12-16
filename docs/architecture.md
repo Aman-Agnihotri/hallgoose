@@ -76,8 +76,8 @@ adapters/
   codex/                  -> .codex/ (config.toml, agents/*.toml, hooks.json, wrappers)
   antigravity/            -> .agents/ (hooks.json, agents/, hooks/ wrappers)
   */capabilities.toml     what each harness can enforce, checked by doctor
-installer/                hallgoose install | add | remove | upgrade | doctor
-tests/matrix/             every combination, Linux + Windows
+installer/hallgoose       install | add | remove | upgrade | uninstall, run from a clone of the kit
+tests/test_matrix.py      every combination, Linux + Windows
 ```
 
 **Installed in a project (all three harnesses)**
@@ -452,6 +452,26 @@ It reuses the engine's structured verdicts, so it costs little to build, and it 
 - `.agents/skills/` is owned by core, because both Codex and Antigravity read it.
 - Everything the installer writes is plain files in the repo. The installer is not needed at run time.
 
+**Decisions made while building it (phase 3)**
+
+- Three kinds of owned file. A plain copy is recorded with its checksum, with line endings normalised so a CRLF checkout is not an edit. `AGENTS.md`, `CLAUDE.md`, `.gitattributes` and `.codex/config.toml` hold one marked block per package. The JSON hook configs (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`) are merged: hallgoose owns only its own entries, so a project's own hooks and settings stay, and removing an adapter takes out exactly what it added. Blocks stay in package order, so removing and re-adding an adapter gives the same file.
+- `--adopt` replaces a plain file (showing the diff) and merges into a JSON or TOML file. Blocks in `AGENTS.md`, `CLAUDE.md` and `.gitattributes` need no `--adopt`, since nothing outside them changes. `.codex/config.toml` does, since its block changes Codex's permissions; a file that already sets `default_permissions` is refused.
+- Every command plans first and writes second. Any problem stops the plan with nothing written; a failed write restores every file already written.
+- `add` and `upgrade` from inside a project (`.hallgoose/bin/hallgoose ... --from <kit>`) run the kit's own installer, so a newer kit never depends on an older installed copy of the code. `remove` and `uninstall` need only the manifest.
+- Each adapter's `capabilities.toml` installs as `.hallgoose/adapters/<harness>.toml`, the copy doctor reads.
+- `.gitattributes` keeps the installed scripts LF (and the Codex PowerShell wrapper CRLF), so a Windows clone with `core.autocrlf` cannot break bash.
+- The installer sets `core.hooksPath` to `.githooks` in the clone it runs in, and `uninstall` unsets it. Other clones set it once; doctor checks it.
+- `uninstall` also removes the per-worktree state hallgoose wrote (`scope-active.txt`, `role-active.txt`, `.canary`) and keeps `roles.local.toml`, which is the person's.
+
+**Doctor, as built (phase 3)**
+
+- Doctor only reads. The one thing it runs is each installed hook's own pre-tool command line on a canary write, which proves bash, Python and the engine work together for that harness. That run leaves no receipt.
+- The canary target `.hallgoose/.canary` is denied in every scope and mode, tooling and audit included (rule `canary`). A denied canary call through a real hook leaves a receipt in `~/.hallgoose/canary/<repo-id>/<harness>.json` with a fingerprint of the installed hook (the wrapper scripts plus hallgoose's entries in the hook config). Doctor counts shell and file interception as verified only while that fingerprint matches, so a changed hook needs a new canary run, just as Codex needs it re-trusted.
+- A "!" with a fix is a problem and makes doctor exit 1. A "!" without one is a known gap (Codex's `spawn_agent`, harnesses that fail open on output they cannot parse) and is shown without failing doctor.
+- Claude Code: project hooks run only in a trusted folder. A live run of Claude Code 2.1.348 showed it ignores them in an untrusted folder even in a `-p` session, though its docs say `-p` treats the folder as trusted, so doctor checks the trust in `~/.claude.json`. It also reports `disableAllHooks`, `allowManagedHooksOnly` in managed settings, and custom agents that take a built-in name the config allows.
+- Codex: the project must be trusted and each hallgoose hook must have recorded trust in the user config's `[hooks.state]`. Codex's hook hash is not documented, so doctor cannot recompute it; recorded trust stays unverified until the canary passes. The effective permission profile is worked out from the loaded layers: any `sandbox_mode` makes Codex ignore `default_permissions`, and an untrusted project loads no project layer. Strict mode is refused for Codex, and doctor says whether the active scope could be represented exactly at all (a folder or a single file can; `docs/*.md` cannot).
+- `--remote` reads rulesets and classic branch protection through the GitHub REST API and checks that the `guardrails` check and code-owner review are required on the default branch, and that CODEOWNERS names real owners for `.hallgoose/`.
+
 **Distribution**
 
 The installer is a single Python script. It can run straight from a clone of the kit repo or through `pipx`/`uvx` once a package exists. The kit itself needs no network at run time.
@@ -503,7 +523,7 @@ Each phase ends at a gate, and the next phase starts only once its gate passes. 
    - Gate: every shared case passes on Linux and Windows, and `explain` gives the expected verdict for each.
 3. **Phase 2: Adapters.** Claude Code and Antigravity first, then Codex (Bash, `apply_patch` and MCP hooks, with a static permission profile; scope-compiled profiles moved to phase 4). Each adapter ships a `capabilities.toml`; the live checks behind it run in `doctor` (phase 3).
    - Gate: wrappers agree on every case for every capability they claim, and each wrapper denies on internal errors.
-4. **Phase 3: Installer and matrix.** `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote` (including the effective Codex permissions and which named subagents exist), and the 14-job CI matrix.
+4. **Phase 3: Installer and matrix.** (built; see the decisions above) `install`, `add`, `remove`, `upgrade`, the ownership manifest, `doctor` with the capability matrix and `--remote` (including the effective Codex permissions and which named subagents exist), and the 14-job CI matrix.
    - Gate: all 7 combinations pass on both systems, uninstall leaves nothing behind, and changing `roles.local.toml` leaves `git status` unchanged.
 5. **Phase 4: Orchestration (optional layer).** `orchestration enable`, neutral roles, the roles map with local overrides, the exchange area with per-area rights, worktree commands, and the subagent rule. Worktree commands generate each worktree's Codex permission profile outside tracked files, and Codex strict mode turns on only once `doctor` verifies that profile matches the scope exactly. Any Antigravity subagent workspace must be one Hallgoose provisioned and verified for the role.
    - Gate: one scope runs end to end with three providers, with no manual fixes, no role can write outside its own areas, and generating profiles leaves `git status` unchanged.

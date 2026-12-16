@@ -8,12 +8,14 @@ Hallgoose is defence in depth against agent mistakes, not a security boundary. H
 
 ## Status
 
-Phase 2 of 6: **adapters**. Phase 1 (core and engine) is done. The installer and `doctor` (phase 3), orchestration (phase 4) and the Kos Minar migration (phase 5) come next.
+Phase 3 of 6: **installer and doctor**. Phases 1 (core and engine) and 2 (adapters) are done. Orchestration (phase 4) and the Kos Minar migration (phase 5) come next.
 
 | Part | Where |
 | --- | --- |
 | Guard engine (Python 3.11+, standard library only) | `core/hallgoose/engine/hallgoose/` |
-| Command line: `guard`, `explain`, `set-scope`, `check`, `selftest`, `hook` | `core/hallgoose/bin/hallgoose` |
+| Command line: `guard`, `explain`, `set-scope`, `check`, `selftest`, `hook`, `doctor`, `add`, `remove`, `upgrade`, `uninstall` | `core/hallgoose/bin/hallgoose` |
+| Installer, run from a clone of this kit: `install`, `add`, `remove`, `upgrade`, `uninstall` | `installer/hallgoose` |
+| `AGENTS.md` rules and `.gitattributes` lines the installer adds as marked sections | `core/templates/`, `adapters/*/agents-section.md` |
 | Policy defaults: `config.toml`, `roles.toml`, `deny-commands.txt`, `mcp-policy.txt`, `scopes/` | `core/hallgoose/` |
 | Shared guard cases (seeded from the rev 6.1 probes) | `core/hallgoose/tests/policy-cases.tsv` |
 | Pre-commit and commit-msg hooks, check runner | `core/githooks/`, `core/checks/` |
@@ -23,19 +25,67 @@ Phase 2 of 6: **adapters**. Phase 1 (core and engine) is done. The installer and
 | Codex adapter: `hooks.json` (bash and PowerShell), `config.toml`, wrapper, `capabilities.toml` | `adapters/codex/` |
 | Antigravity adapter: `hooks.json` in the rev 6.1 shape, wrapper, `capabilities.toml` | `adapters/antigravity/` |
 
-`core/hallgoose/` installs as `.hallgoose/`, `core/checks/` as `scripts/checks/`, `core/githooks/` as `.githooks/` and `core/ci/guardrails.yml` as `.github/workflows/guardrails.yml`. The adapters install as `adapters/claude/` to `.claude/`, `adapters/codex/` to `.codex/` and `adapters/antigravity/` to `.agents/`, without their `capabilities.toml`. Until the installer lands, copy them by hand, and merge `settings.json` and `config.toml` into any you already have instead of replacing them.
+## Install
+
+From a clone of this kit, at the top of a project's git work tree:
+
+```sh
+python -I path/to/hallgoose/installer/hallgoose install --harness claude,codex --project .
+python -I .hallgoose/bin/hallgoose doctor
+```
+
+`--harness` takes any of `claude`, `codex` and `antigravity`. The core goes to `.hallgoose/`, `scripts/checks/`, `.githooks/` and `.github/workflows/guardrails.yml`; each adapter goes to its own folder (`.claude/`, `.codex/`, `.agents/`), with its `capabilities.toml` at `.hallgoose/adapters/<harness>.toml` for doctor. The installer also sets `core.hooksPath` to `.githooks` in this clone (each other clone runs `git config core.hooksPath .githooks` once). To commit the install through hallgoose's own pre-commit, activate the tooling scope first: `python -I .hallgoose/bin/hallgoose set-scope tooling --branch`.
+
+| Command | What it does |
+| --- | --- |
+| `installer/hallgoose install --harness <list>` | Installs the core and the listed adapters. Refuses if hallgoose is already installed. |
+| `.hallgoose/bin/hallgoose add <harness> --from <kit>` | Adds adapters. Runs the kit's own installer, so a newer kit installs with its own code. |
+| `.hallgoose/bin/hallgoose remove <harness>` | Removes only that adapter's files, its hook entries and its `AGENTS.md` section. |
+| `.hallgoose/bin/hallgoose upgrade --from <kit>` | Updates every installed package. Stops, changes nothing and shows the diff if any file was edited by hand. |
+| `.hallgoose/bin/hallgoose uninstall` | Removes everything hallgoose wrote and unsets `core.hooksPath`; your `roles.local.toml` is kept. |
+
+Every command takes `--project` and `--dry-run`. All of them are transactional: every check runs before the first write, and a failed write puts back every file already written.
+
+**Ownership.** `.hallgoose/manifest.json` (committed) records the owner of every file. A plain file is recorded with its checksum (line endings don't count), so a hand edit is never overwritten. Four files have marked blocks instead, one per package, and the text outside the markers is yours: `AGENTS.md` and `CLAUDE.md` (`<!-- hallgoose:codex -->` ... `<!-- /hallgoose:codex -->`), `.gitattributes` and `.codex/config.toml` (`# hallgoose:codex` ... `# /hallgoose:codex`). Hook configs are JSON, so hallgoose owns only its own entries in `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json`, and removing an adapter takes out exactly those. A file that exists and is not in the manifest is refused unless you pass `--adopt`, which replaces a plain file (the diff is shown) or merges the hooks into a JSON file and the block into `.codex/config.toml`. `AGENTS.md`, `CLAUDE.md` and `.gitattributes` take a block without `--adopt`, because nothing of yours changes. A `.codex/config.toml` that already sets `default_permissions` is refused: two values would be invalid TOML.
+
+## Doctor
+
+`hallgoose doctor` shows what protection you actually have on this machine, in one matrix:
+
+```text
+                         Claude  Codex   Antigravity
+  CLI                      ✓       ?          ?
+  Hooks installed          ✓       ✓          ✓
+  Hook command runs        ✓       ✓          ✓
+  Hooks enabled            ✓       !          ?
+  Live canary              ✓       ?          ?
+  Shell interception       ✓       !          ?
+  ...
+  HONK. One protection needs your attention.
+```
+
+✓ is verified on this machine, ? is claimed but unverified, ! is a problem (with a fix, and doctor exits 1) or a known gap (shown, but it does not fail doctor), and - is not available. `--ascii` prints `+ ? ! -` instead, and doctor falls back to them when the shell can't show the symbols. `--json` gives the same result for CI. Doctor only reads; the one thing it runs is each installed hook's own command line on a canary write, which proves bash, Python and the engine work together for that harness.
+
+- **General:** installed files match the manifest, the policy and `roles.local.toml` load (a personal file may only set `[models]`), the per-worktree state files are git-ignored, the mode (strict is refused while no sandbox is verified), the active scope and its `work/<scope>` branch, `core.hooksPath`, and on Windows that `bash` is Git Bash, not WSL.
+- **Claude Code:** project hooks run only in a trusted folder (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`). A live run of Claude Code 2.1.348 in an untrusted folder ignored them even in a `-p` session ("This folder is not trusted, so these settings in its .claude files are ignored: hooks"), so doctor checks the trust. It also reports `disableAllHooks` in any settings file, `allowManagedHooksOnly` in managed settings, a broken project settings file, and custom agents that take a built-in name (Explore, Plan, general-purpose): allowing such a name runs the custom agent with its own tools. Server-managed settings are not visible to doctor.
+- **Codex:** the project must be trusted (`[projects."<path>"] trust_level = "trusted"` in `$CODEX_HOME/config.toml`), hooks must not be turned off under `[features]`, and every hallgoose hook needs recorded trust in `[hooks.state]` (none disabled). Codex compares each hook's hash itself, which doctor cannot recompute, so trust stays unverified until the canary passes. Doctor also works out the effective permission profile: a `sandbox_mode` anywhere makes Codex ignore `default_permissions`, and without project trust the project's `:workspace` does not apply. In strict mode it says why strict is refused, including whether the active scope could be represented exactly by a profile at all (`docs/**` and single files can, `docs/*.md` cannot).
+- **Antigravity:** nothing to read offline beyond the hook config; the canary proves the hooks run.
+- **`--remote`:** a CODEOWNERS file with real owners for `.hallgoose/`, and through the GitHub API (token from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`) that a ruleset or branch protection on the default branch requires the `guardrails` check and code-owner review.
+- **`--canary`:** prints one prompt per harness that tries a write to `.hallgoose/.canary` with the file tool and from the shell. That path is denied in every scope and mode (rule `canary`). Each denied call leaves a receipt under `~/.hallgoose/canary/<repo-id>/` with a fingerprint of the installed hook, and doctor shows shell and file interception as verified until the hook changes. Run it once per harness and cockpit pair (terminal, T3 Code, IDE).
 
 ## Try it
 
 ```sh
 python -I core/hallgoose/bin/hallgoose selftest --quiet      # every shared case
 python -m unittest discover -s tests                        # the rest of the gate
+HALLGOOSE_MATRIX=claude+codex python -m unittest tests/test_matrix.py   # one combination, every case through its wrappers
 ```
 
-In a project with `.hallgoose/` in place:
+In a project with hallgoose installed:
 
 ```sh
 hallgoose() { python -I .hallgoose/bin/hallgoose "$@"; }
+hallgoose doctor
 hallgoose set-scope payments --branch          # people only: activates a scope on work/payments
 hallgoose explain --write apps/api/src/auth.ts
 hallgoose explain --command "git push origin main"
@@ -67,7 +117,7 @@ An allowed call gets no opinion from hallgoose (`{}`, or `{"decision": "allow"}`
 
 Notes for this phase:
 
-- **Every failure denies.** No Python, Python older than 3.11, a missing engine, a crash, a timeout, an unknown tool or an unreadable payload all become the harness's deny, with exit 2 for Claude Code and Codex and exit 0 for Antigravity (which lets a non-zero exit through). The one gap no wrapper can close is a hook the harness never starts; `doctor` will check that in phase 3.
+- **Every failure denies.** No Python, Python older than 3.11, a missing engine, a crash, a timeout, an unknown tool or an unreadable payload all become the harness's deny, with exit 2 for Claude Code and Codex and exit 0 for Antigravity (which lets a non-zero exit through). The one gap no wrapper can close is a hook the harness never starts; `doctor` checks what can stop a hook from loading, and its canary proves the hook runs.
 - **Only exact answers are forwarded.** The engine writes compact, ASCII-only JSON in a few fixed shapes per harness and event (`OUTPUT_SHAPES` in `harness.py`). Both wrappers check the whole answer against those shapes and deny on anything else, because a harness that cannot parse a hook's output lets the call through.
 - **Payloads are read as UTF-8 bytes**, never through Python's text layer, which on Windows decodes in the code page even with `PYTHONIOENCODING` set (isolated mode ignores it). The wrappers also run Python with `-X utf8`.
 - **Stop steps never trap an agent.** If the checker itself breaks during a stop or session start, the hook shows a message and lets the agent stop. A failing check sends the agent back at most 5 times, then lets it stop with a warning (`stop-attempt-cap`). The cap holds whatever the cause, a broken policy included, and if the attempt counter cannot be read or saved the agent stops with a warning (`stop-attempt-store`) instead of looping. A locked worktree has nothing to hand back, so its stop step always passes.
@@ -75,9 +125,17 @@ Notes for this phase:
 - **Codex on Windows** runs `hallgoose-hook.ps1` through `commandWindows`, as `powershell -Command "& ...; exit $LASTEXITCODE"`: without the trailing `exit`, `-Command` turns the wrapper's exit 2 (Codex's block) into 1. The script sets the global `$OutputEncoding` to UTF-8, because a script-scope one does not reach the pipe into Python under Windows PowerShell 5.1. Kit tests run this exact line. Codex trusts each hook by its hash, so re-trust the hooks after copying or changing them.
 - **Antigravity** hooks run from `.agents/`, so the commands are `bash hooks/hallgoose-hook.sh`. `define_subagent` is denied, and `invoke_subagent` allows only the names in `[subagents] allowed` in `config.toml`. Its payload must be exactly one known shape (the documented `Subagents` array or the flat `TypeName` shape): both at once, a malformed entry, a `Workspace` that is not a string, or one that points elsewhere is denied (`subagent-shape`). Never use the Antigravity CLI's `/hooks` toggle: it rewrites `hooks.json` and drops entries.
 - **WSL is refused** for a repo on a Windows drive (`/mnt/c/...`), because Linux Python there resolves paths differently from the harness. Use Git Bash, or set `HALLGOOSE_ALLOW_WSL=1` if the repo lives inside WSL's own file system.
-- **`capabilities.toml`** lists what each adapter intercepts and how it fails. Every gap is listed as either `not_implemented` (the harness offers it, the adapter does not use it yet: Codex's `spawn_agent` in PreToolUse, Antigravity's SessionStart) or `unsupported` (the harness has no way to do it). Kit CI feeds every shared policy case through each adapter's real wrapper in that harness's payload shape, and the verdict must match the engine's. The live checks on a real harness come with `doctor` in phase 3.
+- **`capabilities.toml`** lists what each adapter intercepts and how it fails. Every gap is listed as either `not_implemented` (the harness offers it, the adapter does not use it yet: Codex's `spawn_agent` in PreToolUse, Antigravity's SessionStart) or `unsupported` (the harness has no way to do it). Kit CI feeds every shared policy case through each adapter's real wrapper in that harness's payload shape, and the verdict must match the engine's. `doctor` checks the claims on each machine.
 - **Built-in subagents are denied by default.** `[subagents] allowed` in `config.toml` lists the types allowed in every harness; `[subagents.claude] allowed = ["Explore"]` (or `"Plan"`) opts one harness in. A name is not a permission (a custom agent can take a built-in's name), and `general-purpose` can do implementation work outside the roles, so none are on by default.
 - **Not in this phase:** rendering roles into `agents/` files (phase 4), the Codex permission profiles compiled from each worktree's scope (phase 4: generated outside tracked files so the committed `.codex/config.toml` stays static, then checked by `doctor`), and a verified sandbox for any harness, so strict mode still refuses.
+
+## Notes for phase 3
+
+- **The 14-job matrix.** Kit CI installs each of the 7 combinations of harnesses with the shipped installer, on Linux and Windows. Each job feeds every shared case through each installed wrapper, checks that doctor sees exactly those harnesses and that their hook commands run, that changing `roles.local.toml` and removing and re-adding each adapter leave `git status` unchanged, and that uninstalling leaves only what you wrote.
+- **Live checks.** Claude Code was the only harness CLI on the build machine, and it was not signed in, so no live canary has passed yet. That run still showed that Claude Code ignores a project's hooks in a folder that is not trusted, which doctor now checks. Run `doctor --canary` in each harness and cockpit pair before trusting it.
+- **Codex hook trust** is checked from the user config's `[hooks.state]` entries for this project's `.codex/hooks.json`. Codex hashes each hook itself, and that hash is not documented, so a recorded trust stays unverified until the canary passes.
+- **Not in this phase:** orchestration (phase 4), with the scope-compiled Codex profiles that would let strict mode turn on, and checking a built-in subagent's actual tools.
+- **The kit's own source passes the project's secret scan** once installed (a dict in `policy.py` looked like a credential assignment to it); a test checks every installed file.
 
 ## Notes for phase 1
 
