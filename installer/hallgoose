@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""hallgoose installer, run from a clone of the kit:
+
+    python -I installer/hallgoose install --harness claude,codex --project ../my-project
+    python -I installer/hallgoose add antigravity --project ../my-project
+    python -I installer/hallgoose upgrade --project ../my-project
+    python -I installer/hallgoose remove codex --project ../my-project
+    python -I installer/hallgoose uninstall --project ../my-project
+"""
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    print(f"hallgoose needs Python 3.11 or newer (this is {sys.version.split()[0]}).", file=sys.stderr)
+    sys.exit(2)
+
+sys.dont_write_bytecode = True
+KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(KIT, "core", "hallgoose", "engine"))
+from hallgoose.install import kit_main  # noqa: E402
+
+sys.exit(kit_main(sys.argv[1:], KIT))

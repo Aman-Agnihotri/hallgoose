@@ -20,10 +20,14 @@ ROLES = ("orchestrator", "architect", "implementer", "reviewer")
 MODES = ("standard", "strict", "audit")
 COMMIT_MODES = ("agent", "human")
 
+CANARY = ".hallgoose/.canary"   # doctor --canary's target
+
 # ---- Protected path categories (built in; config can only add to them) ----
 
 STATE_FILES = [".hallgoose/scope-active.txt", ".hallgoose/role-active.txt",
-               ".hallgoose/roles.local.toml"]
+               ".hallgoose/roles.local.toml",
+               # doctor's canary target: denied in every scope and mode, so a denied write proves the hook ran
+               CANARY]
 GIT_INTERNALS = [".git", ".git/**"]
 SECRET_GLOBS = ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/id_rsa", "**/id_rsa.*",
                 "**/id_dsa", "**/id_ecdsa", "**/id_ed25519", "**/id_ed25519.*", "**/*.p12",
@@ -127,7 +131,7 @@ class Policy:
         return "project", ""
 
     def category_source(self, cat: str, pattern: str) -> str:
-        builtin = {"secret": SECRET_GLOBS, "policy": POLICY_GLOBS, "guard": GUARD_GLOBS}
+        builtin = dict(zip(("secret", "policy", "guard"), (SECRET_GLOBS, POLICY_GLOBS, GUARD_GLOBS)))
         if pattern and pattern not in builtin.get(cat, []) and pattern not in GIT_INTERNALS + STATE_FILES:
             return ".hallgoose/config.toml [paths]"
         return "built-in protected paths"
