@@ -311,7 +311,14 @@ def put_section(text: str, name: str, style: str, body: str, top: bool = False) 
         else:
             before = ("" if text.endswith("\n") else nl) + nl
         after = ""
-    return text[:pos] + before + block + after + text[pos:], [before, after]
+    # The padding is recorded with LF whatever this checkout uses, so the committed manifest is
+    # the same on every OS; drop_section matches either form.
+    return text[:pos] + before + block + after + text[pos:], [before.replace("\r\n", "\n"), after.replace("\r\n", "\n")]
+
+
+def _pad_forms(pad: str) -> list[str]:
+    lf = pad.replace("\r\n", "\n")
+    return [f for f in dict.fromkeys((lf.replace("\n", "\r\n"), lf)) if f]
 
 
 def drop_section(text: str, name: str, style: str, pad: list | None) -> str:
@@ -325,10 +332,16 @@ def drop_section(text: str, name: str, style: str, pad: list | None) -> str:
     head, tail = text[:start], text[stop:]
     if pad is not None:
         before, after = pad
-        if before and head.endswith(before):
-            head = head[:-len(before)]
-        if after and tail.startswith(after):
-            tail = tail[len(after):]
+        # The padding is recorded with LF; a checkout with CRLF (core.autocrlf) has it as CRLF.
+        # The CRLF form is tried first, so a lone CR is never left behind.
+        for p in _pad_forms(before):
+            if head.endswith(p):
+                head = head[:-len(p)]
+                break
+        for p in _pad_forms(after):
+            if tail.startswith(p):
+                tail = tail[len(p):]
+                break
     else:
         # No record of the padding (a block hallgoose adopted): drop one blank line between neighbours.
         for blank in ("\r\n", "\n"):
@@ -1232,10 +1245,14 @@ class IndexStep:
     intents: list = field(default_factory=list)
     modes: dict = field(default_factory=dict)       # rel -> blob id, to set to 100755
     drops: list = field(default_factory=list)
+    # Tracked files hallgoose rewrites with content git already has (the same text with this
+    # checkout's line endings, say). git would show them as modified only because their size
+    # changed, so their entries get the same mode and blob again, which makes git compare content.
+    refresh: list = field(default_factory=list)
 
     @property
     def needed(self) -> bool:
-        return bool(self.intents or self.modes or self.drops)
+        return bool(self.intents or self.modes or self.drops or self.refresh)
 
     def note(self) -> str:
         n = len(self.intents) + len(self.modes)
@@ -1271,6 +1288,11 @@ def plan_index(plan: Plan, manifest: dict) -> IndexStep:
         step.intents = sorted(new + [r for r in wrong if r in pending])
         step.modes = {r: b for r, b in wrong.items() if r not in pending}
     step.drops = intent_entries(root, deleted)
+    written = index_entries(root, sorted(r for r, d in plan.writes.items() if d is not None))
+    for rel, (mode, blob) in written.items():
+        rc, h, _ = gitutil.run(str(root), "hash-object", "--path", rel, "--stdin", input=plan.writes[rel])
+        if rc == 0 and h.strip() == blob and rel not in step.modes and rel not in step.intents:
+            step.refresh.append(rel)
     return step
 
 
@@ -1448,6 +1470,12 @@ def _index_ops(root: Path, step: IndexStep, env: dict) -> list[tuple]:
     drops = intent_entries(root, step.drops, env) if step.drops else []
     if drops:
         ops.append(("rm", "--cached", "-q", "--", *drops))
+    # Only an entry whose blob is still exactly what the file now holds: anything else (a file
+    # someone changed or staged since) is left as it is.
+    for rel, (mode, blob) in index_entries(root, [r for r in step.refresh if r not in targets], env).items():
+        rc, h, _ = gitutil.run(str(root), "hash-object", "--", rel, env=env)
+        if rc == 0 and h.strip() == blob and rel not in unresolved(root, [rel], env):
+            ops.append(("update-index", "--cacheinfo", f"{mode},{blob},{rel}"))
     return ops
 
 
@@ -1510,7 +1538,7 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
     if hooks is not None and hooks.action and hooks.note:
         out(f"  {'git':9} {hooks.note}")
     if dry_run:
-        if index.needed:
+        if index.note():
             out(f"  {'index':9} {index.note()}")
         out("hallgoose: dry run, nothing was changed.")
         return 0
@@ -1538,7 +1566,7 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
             for f in saved:
                 f.unlink(missing_ok=True)
         raise _rolled_back(plan, str(e), failed) from e
-    if index.needed:
+    if index.note():
         out(f"hallgoose: {index.note()}")
     for warning in _drop_backups(plan):
         out(warning)

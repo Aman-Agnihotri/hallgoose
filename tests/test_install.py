@@ -1419,7 +1419,8 @@ class RoundSix(unittest.TestCase):
         self.assertEqual(p.installer("install", "--harness", "claude").returncode, 0)
         p.commit_all()
         clone = os.path.join(p.tmp, "clone")
-        git(p.tmp, "clone", "-q", p.root, clone)
+        git(p.tmp, "clone", "-q", "-c", "core.autocrlf=true", p.root, clone)     # a CRLF checkout, as on Windows
+        self.assertIn(b"\r\n", (Path(clone) / "AGENTS.md").read_bytes())
         hg = [sys.executable, "-I", os.path.join(clone, ".hallgoose", "bin", "hallgoose")]
         env = p.env()
         self.assertEqual(run([*hg, "upgrade", "--from", str(KIT)], clone, env=env).returncode, 1)   # the private file is missing
@@ -1429,6 +1430,14 @@ class RoundSix(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((Path(clone) / ".claude" / "settings.json").is_file())
         self.assertEqual(git(clone, "status", "--porcelain").stdout, "")
+
+    def test_blocks_come_out_of_a_crlf_checkout_cleanly(self):
+        text, pad = I.put_section("<!-- hallgoose:core -->\nx\n<!-- /hallgoose:core -->\n", "claude", "md", "y\n")
+        self.assertEqual(pad, ["\n", ""])
+        crlf = text.replace("\n", "\r\n")                    # the same file, checked out with core.autocrlf
+        self.assertEqual(I.drop_section(crlf, "claude", "md", pad), "<!-- hallgoose:core -->\r\nx\r\n<!-- /hallgoose:core -->\r\n")
+        again, pad2 = I.put_section("<!-- hallgoose:core -->\r\nx\r\n<!-- /hallgoose:core -->\r\n", "claude", "md", "y\n")
+        self.assertEqual((again, pad2), (crlf, pad))            # the recorded padding is the same on every OS
 
 if __name__ == "__main__":
     unittest.main()
