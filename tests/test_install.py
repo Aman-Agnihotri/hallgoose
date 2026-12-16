@@ -625,7 +625,9 @@ class ExecutableBits(unittest.TestCase):
         r = json.loads(self.p.bin("doctor", "--json", "--no-hook-run").stdout)
         row = next(x for x in r["general"] if x["id"] == "pre-commit")
         self.assertEqual(row["status"], "gap")
-        self.assertIn("git update-index --chmod=+x -- .githooks/pre-commit", row["fix"])
+        self.assertIn("git update-index --cacheinfo 100755,", row["fix"])
+        self.assertIn(",.githooks/pre-commit", row["fix"])
+        self.assertNotIn("--chmod", row["fix"])
         # upgrade repairs the index, and then the commit goes through
         u = self.p.bin("upgrade", "--from", str(KIT))
         self.assertEqual(u.returncode, 0, u.stdout + u.stderr)
@@ -979,6 +981,152 @@ class RoundThree(RoundTwo):
         d = p.bin("policy", "diff", "scopes/example.txt")
         self.assertIn("no longer ships .hallgoose/scopes/example.txt", d.stdout)
         self.assertNotIn("(no difference)", d.stdout)
+
+
+class RoundFour(RoundTwo):
+    """Aman's fourth review of PR 6 (at 8acde72): rollback and git's index must never report
+    success they did not have."""
+
+    def test_an_ignored_adapter_leaves_the_index_alone(self):
+        p = self.project(install=False, config=(("core.fileMode", "false"),))
+        self.commit(p, ".gitignore", b".claude/\n")
+        r = p.installer("install", "--harness", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ignored by git", r.stdout)
+        self.assertEqual(git(p.root, "ls-files", "--", ".claude").stdout, "")
+        self.assertNotIn(" D ", git(p.root, "status", "--porcelain").stdout)
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", ".githooks/pre-commit").stdout.split()[0], "100755")
+        self.assertEqual(p.bin("uninstall").returncode, 0)
+        self.assertEqual(p.status(), "")
+
+    def test_a_failing_git_command_still_restores_the_index(self):
+        p = self.project(install=False)
+        self.commit(p, ".gitignore", b"ignored/\n")
+        for rel in ("ignored/a.sh", "kept/b.sh"):
+            (Path(p.root) / rel).parent.mkdir(parents=True, exist_ok=True)
+            (Path(p.root) / rel).write_bytes(b"#!/bin/sh\n")
+        before = (Path(p.root) / ".git" / "index").read_bytes()
+        # git add takes kept/b.sh, refuses the ignored path and exits 1
+        with self.assertRaises(I.InstallError) as e:
+            I.apply_index(Path(p.root), I.IndexStep(intents=["ignored/a.sh", "kept/b.sh"]))
+        self.assertIn("git refused to update the index", str(e.exception))
+        self.assertEqual(git(p.root, "ls-files", "--", "kept").stdout, "")
+        self.assertEqual((Path(p.root) / ".git" / "index").read_bytes(), before)
+
+    @unittest.skipIf(os.name == "nt", "Unix permission bits (Windows refuses to replace a read-only file at all)")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write a read-only file anyway")
+    def test_rollback_puts_back_read_only_files(self):
+        p = self.project(install=False, config=(("core.fileMode", "false"),))
+        self.commit(p, "AGENTS.md", b"# my agents\n...\n")
+        self.commit(p, ".claude/settings.json", b'{"permissions": {"allow": []}}')
+        files = {rel: (Path(p.root) / rel) for rel in ("AGENTS.md", ".claude/settings.json")}
+        before = {rel: f.read_bytes() for rel, f in files.items()}
+        for f in files.values():
+            f.chmod(0o444)
+        lock = Path(p.root) / ".git" / "index.lock"
+        lock.write_text("", encoding="utf-8")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        r = p.installer("install", "--harness", "claude", "--adopt")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("every change was rolled back", r.stdout)
+        for rel, f in files.items():
+            self.assertEqual(f.read_bytes(), before[rel], rel)
+            self.assertEqual(f.stat().st_mode & 0o777, 0o444, rel)
+        d = I.backup_dir(Path(p.root))
+        self.assertFalse(d.is_dir() and any(d.iterdir()))
+        lock.unlink()
+        self.assertEqual(p.status(), "")
+
+    def test_a_rollback_that_fails_says_so_and_keeps_the_originals(self):
+        from unittest import mock
+        p = self.project(install=False)
+        mine = b'{"permissions": {"allow": []}}'
+        self.commit(p, ".claude/settings.json", mine)
+        settings = Path(p.root) / ".claude" / "settings.json"
+        real = I._replace
+
+        def replace(f, data, mode):
+            if data == mine:                        # putting your file back fails
+                raise PermissionError(13, "Permission denied", str(f))
+            real(f, data, mode)
+
+        def index(root, step):
+            raise I.InstallError("git refused to update the index (test)")
+
+        lines = []
+        with mock.patch.object(I, "_replace", replace), mock.patch.object(I, "apply_index", index):
+            with self.assertRaises(I.RollbackError) as e:
+                I.install(KIT, Path(p.root), ["claude"], adopt=True, out=lines.append)
+        msg = str(e.exception)
+        self.assertIn("the rollback did NOT complete", msg)
+        self.assertIn(".claude/settings.json could not be put back", msg)
+        self.assertNotIn("every change was rolled back", msg)
+        rescue = Path(msg.split("its previous contents are saved in ", 1)[1].splitlines()[0])
+        self.assertEqual(rescue.read_bytes(), mine)
+        self.assertEqual(next(I.backup_dir(Path(p.root)).iterdir()).read_bytes(), mine)     # original kept
+        self.assertNotEqual(settings.read_bytes(), mine)                                       # really not restored
+        self.assertFalse((Path(p.root) / "CLAUDE.md").exists())                                # the rest was
+
+    def test_symlinks_are_refused_before_anything_is_written(self):
+        p = self.project(install=False)
+        self.commit(p, "AGENTS.md", b"# shared instructions\n")
+        link = Path(p.root) / "CLAUDE.md"
+        try:
+            os.symlink("AGENTS.md", link)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symbolic links here")
+        git(p.root, "add", "-A")
+        git(p.root, "commit", "-q", "-m", "CLAUDE.md -> AGENTS.md")
+        before = tree(p.root)
+        r = p.installer("install", "--harness", "claude", "--harness", "codex")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("CLAUDE.md is a symbolic link", r.stdout)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(tree(p.root), before)
+        # a linked folder too, on a later add
+        link.unlink()
+        git(p.root, "commit", "-qam", "plain CLAUDE.md")
+        self.assertEqual(p.installer("install", "--harness", "claude").returncode, 0)
+        p.commit_all()
+        elsewhere = Path(p.tmp) / "codex-config"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, Path(p.root) / ".codex", target_is_directory=True)
+        r = p.installer("add", "codex")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(".codex/hooks.json is a symbolic link (or inside one)", r.stdout)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_an_intent_to_add_entry_keeps_its_intent(self):
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        hook = ".claude/hooks/hallgoose-hook.sh"
+        git(p.root, "rm", "-q", "--cached", hook)
+        git(p.root, "add", "--intent-to-add", hook)                   # recorded as 100644
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", hook).stdout.split()[0], "100644")
+        r = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in r["general"] if x["id"] == "pre-commit")
+        self.assertIn(f"git add --intent-to-add --chmod=+x -- {hook}", row["fix"])
+        self.assertNotIn("--cacheinfo", row["fix"])
+        self.assertEqual(p.bin("upgrade", "--from", str(KIT)).returncode, 0)
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", hook).stdout.split()[0], "100755")
+        self.assertNotIn(hook, git(p.root, "diff", "--cached", "--name-only").stdout)     # nothing staged
+        self.assertEqual(I.intent_entries(Path(p.root), [hook]), [hook])
+
+    def test_doctors_repair_never_stages_your_edits(self):
+        import re
+        p = self.project(("claude",), config=(("core.fileMode", "false"),))
+        hook = ".claude/hooks/hallgoose-hook.sh"
+        p.commit_all()
+        blob = git(p.root, "ls-files", "-s", "--", hook).stdout.split()[1]
+        git(p.root, "update-index", "--cacheinfo", f"100644,{blob},{hook}")
+        git(p.root, "commit", "-q", "--no-verify", "-m", "hook as 100644")
+        f = Path(p.root) / hook
+        f.write_bytes(f.read_bytes() + b"# my unfinished edit\n")
+        r = json.loads(p.bin("doctor", "--json", "--no-hook-run").stdout)
+        row = next(x for x in r["general"] if x["id"] == "pre-commit")
+        for cmd in re.findall(r"'(git [^']+)'", row["fix"]):
+            git(p.root, *cmd.split()[1:])
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", hook).stdout.split()[:2], ["100755", blob])
+        self.assertIn(hook, git(p.root, "diff", "--name-only").stdout)          # the edit is still unstaged
 
 
 if __name__ == "__main__":

@@ -872,43 +872,88 @@ def _apply(plan: Plan) -> list:
                     f.unlink()
                 _prune(f.parent, plan.root)
                 continue
-            f.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".hallgoose-tmp-")
-            try:
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(data)
-                if os.name != "nt":
-                    # A file that exists keeps its own permissions (a 0600 settings file stays
-                    # private); a new one gets the usual mode. mkstemp alone would make 0600.
-                    mode = done[-1][2] if done[-1][2] is not None else 0o666 & ~_UMASK
-                    if rel in plan.executable:
-                        mode |= 0o111 & ~_UMASK
-                    os.chmod(tmp, mode)
-                os.replace(tmp, f)
-            except OSError:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            # A file that exists keeps its own permissions (a 0600 settings file stays private); a
+            # new one gets the usual mode. mkstemp alone would make 0600.
+            mode = done[-1][2] if done[-1][2] is not None else 0o666 & ~_UMASK
+            if rel in plan.executable:
+                mode |= 0o111 & ~_UMASK
+            _replace(f, data, mode)
     except OSError as e:
-        _rollback(done, plan.root)
-        raise InstallError(f"writing {e.filename or 'a file'} failed ({e.strerror or e}); every change was rolled back") from e
+        failed = _rollback(done, plan.root)
+        raise _rolled_back(plan, f"writing {e.filename or 'a file'} failed ({e.strerror or e})", failed) from e
     return done
 
 
-def _rollback(done: list, root: Path) -> None:
-    """Puts back each file as it was, permission bits included (a recreated hook must stay executable)."""
+def _rolled_back(plan: Plan, what: str, failed: list[str]) -> InstallError:
+    """The error for a failed change: rolled back completely, or (loudly) not."""
+    if not failed:
+        return InstallError(f"{what}; every change was rolled back")
+    d = backup_dir(plan.root)
+    lines = [f"{what}; the rollback did NOT complete:"] + [f"  {m}" for m in failed]
+    if plan.backups and d is not None:
+        lines.append(f"  the saved originals of your files are kept in {d}")
+    return RollbackError("\n".join(lines))
+
+
+def _replace(f: Path, data: bytes, mode: int | None) -> None:
+    """Writes data to f atomically: a new file next to it, then a rename over it. A read-only f is
+    replaced too (the folder decides), and gets its own mode back."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".hallgoose-tmp-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if mode is not None and os.name != "nt":
+            os.chmod(tmp, mode)
+        os.replace(tmp, f)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _rollback(done: list, root: Path) -> list[str]:
+    """Puts back each file as it was, permission bits included (a recreated hook must stay
+    executable). Returns what could not be put back: for each such file the old bytes are saved
+    in this worktree's git folder, and the message says where, so nothing is lost silently."""
+    failed = []
     for f, old, mode in reversed(done):
         try:
             if old is None:
-                if f.is_file():
+                if f.is_file() or f.is_symlink():
                     f.unlink()
                 _prune(f.parent, root)
             else:
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_bytes(old)
-                if mode is not None and os.name != "nt":
-                    f.chmod(mode)
-        except OSError:
-            pass
+                _replace(f, old, mode)
+        except OSError as e:
+            rel = f.relative_to(root).as_posix() if f.is_relative_to(root) else str(f)
+            msg = f"{rel} could not be put back ({e.strerror or e})"
+            if old is None:
+                failed.append(f"{msg}; hallgoose created it, so delete it by hand")
+                continue
+            rescue = _rescue(root, rel, old)
+            failed.append(f"{msg}; its previous contents are saved in {rescue}" if rescue
+                          else f"{msg}, and its previous contents could not be saved either")
+    return failed
+
+
+def _rescue(root: Path, rel: str, data: bytes) -> Path | None:
+    """Keeps a file's previous bytes when a rollback cannot put them back (0600, like originals)."""
+    d = backup_dir(root)
+    if d is None:
+        return None
+    f = d.parent / "rescue" / rel.replace("/", "%2F")
+    try:
+        _private_dir(f.parent)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return f
+    except OSError:
+        return None
+
+
+class RollbackError(InstallError):
+    """A step failed and the rollback could not put everything back; keeps the saved originals."""
 
 
 def _umask() -> int:
@@ -1077,34 +1122,41 @@ def plan_hooks_path(root: Path, enable: bool) -> HooksStep:
 
 def apply_hooks_path(root: Path, step: HooksStep) -> None:
     """Changes the clone's config; on any failure, puts back what it changed and raises."""
+    def second(args, undo):
+        try:
+            _config_set(root, "--local", *args)
+        except InstallError as e:
+            rc, _, err = _git(root, "config", "--local", *undo)
+            if rc not in (0, 5):
+                e.unrestored = [f"git config --local {' '.join(undo)} failed ({err or f'exit {rc}'}); run it by hand"]
+            raise
+
     if step.action == "set":
         _config_set(root, "--local", "core.hooksPath", HOOKS_PATH)
-        try:
-            _config_set(root, "--local", HOOKS_OWNER_KEY, "true")
-        except InstallError:
-            _git(root, "config", "--local", "--unset", "core.hooksPath")
-            raise
+        second((HOOKS_OWNER_KEY, "true"), ("--unset", "core.hooksPath"))
     elif step.action == "unset":
         _config_set(root, "--local", "--unset", "core.hooksPath")
-        try:
-            _config_set(root, "--local", "--unset", HOOKS_OWNER_KEY)
-        except InstallError:
-            _git(root, "config", "--local", "core.hooksPath", HOOKS_PATH)
-            raise
+        second(("--unset", HOOKS_OWNER_KEY), ("core.hooksPath", HOOKS_PATH))
     elif step.action == "unset-owner":
         _config_set(root, "--local", "--unset", HOOKS_OWNER_KEY)
 
 
-def undo_hooks_path(root: Path, step: HooksStep) -> None:
-    """Puts the clone's config back after a later step failed (best effort)."""
+def undo_hooks_path(root: Path, step: HooksStep) -> list[str]:
+    """Puts the clone's config back after a later step failed. Returns what git refused."""
     if step.action == "set":
-        _git(root, "config", "--local", "--unset", "core.hooksPath")
-        _git(root, "config", "--local", "--unset", HOOKS_OWNER_KEY)
+        ops = [("--unset", "core.hooksPath"), ("--unset", HOOKS_OWNER_KEY)]
     elif step.action == "unset":
-        _git(root, "config", "--local", "core.hooksPath", HOOKS_PATH)
-        _git(root, "config", "--local", HOOKS_OWNER_KEY, "true")
+        ops = [("core.hooksPath", HOOKS_PATH), (HOOKS_OWNER_KEY, "true")]
     elif step.action == "unset-owner":
-        _git(root, "config", "--local", HOOKS_OWNER_KEY, "true")
+        ops = [(HOOKS_OWNER_KEY, "true")]
+    else:
+        ops = []
+    failed = []
+    for op in ops:
+        rc, _, err = _git(root, "config", "--local", *op)
+        if rc not in (0, 5):                    # 5: --unset of a key that is not there
+            failed.append(f"git config --local {' '.join(op)} failed ({err or f'exit {rc}'}); run it by hand")
+    return failed
 
 
 def executables(manifest: dict) -> list[str]:
@@ -1207,10 +1259,41 @@ def plan_index(plan: Plan, manifest: dict) -> IndexStep:
         return step
     if not file_mode_kept(root):
         entries = index_entries(root, execs)
-        step.intents = [r for r in execs if r not in entries]
-        step.modes = {r: b for r, (m, b) in entries.items() if m != "100755"}
+        new = [r for r in execs if r not in entries]
+        skipped = ignored(root, new)
+        if skipped:
+            plan.notes.append(f"{'skip':9} {', '.join(skipped)}: ignored by git, so not recorded in the index")
+        wrong = {r: b for r, (m, b) in entries.items() if m != "100755"}
+        # An intent-to-add entry gets the bit through 'git add -N' again, which keeps the intent;
+        # --cacheinfo with its empty blob would stage an empty file in its place.
+        pending = set(intent_entries(root, sorted(wrong)))
+        step.intents = sorted([r for r in new if r not in skipped] + [r for r in wrong if r in pending])
+        step.modes = {r: b for r, b in wrong.items() if r not in pending}
     step.drops = intent_entries(root, deleted)
     return step
+
+
+def ignored(root: Path, rels: list[str]) -> list[str]:
+    """The untracked paths among rels that git ignores (git add would refuse them)."""
+    if not rels:
+        return []
+    rc, out, err = gitutil.run(str(root), "check-ignore", "-z", "--stdin", input="\0".join(rels).encode("utf-8") + b"\0")
+    if rc not in (0, 1):
+        raise InstallError(f"git cannot check its ignore rules ({err or f'exit {rc}'}); nothing was changed")
+    return sorted(x for x in out.split("\0") if x)
+
+
+def symlinked(root: Path, rels) -> list[str]:
+    """The paths among rels that are, or lie inside, a symbolic link (or a Windows junction)."""
+    bad = []
+    for rel in sorted(set(rels)):
+        p = root
+        for part in rel.split("/"):
+            p = p / part
+            if p.is_symlink() or getattr(p, "is_junction", lambda: False)():
+                bad.append(rel)
+                break
+    return bad
 
 
 def _index_file(root: Path) -> Path | None:
@@ -1238,20 +1321,33 @@ def apply_index(root: Path, step: IndexStep) -> None:
         ops.append(("update-index", "--cacheinfo", f"100755,{blob},{rel}"))
     if step.drops:
         ops.append(("rm", "--cached", "-q", "--", *step.drops))
-    changed = False
     for op in ops:
         rc, _, err = _git(root, *op)
         if rc != 0:
-            if changed and f is not None:
-                try:
-                    if saved is None:
-                        f.unlink(missing_ok=True)
-                    else:
-                        f.write_bytes(saved)
-                except OSError:
-                    pass
-            raise InstallError(f"git refused to update the index ({err or f'exit {rc}'})")
-        changed = True
+            # A failing git command may still have changed the index (git add takes the paths it
+            # can and fails on the rest), so the index goes back whenever it differs.
+            e = InstallError(f"git refused to update the index ({err or f'exit {rc}'})")
+            problem = _restore_index(root, f, saved) if f is not None else None
+            if problem:
+                e.unrestored = [problem]
+            raise e
+
+
+def _restore_index(root: Path, f: Path, saved: bytes | None) -> str | None:
+    """Puts git's index back to the saved bytes, atomically. Returns what went wrong, if anything."""
+    try:
+        cur = f.read_bytes() if f.is_file() else None
+        if cur == saved:
+            return None
+        if saved is None:
+            f.unlink()
+        else:
+            _replace(f, saved, None)
+        return None
+    except OSError as e:
+        rescue = _rescue(root, "index", saved) if saved is not None else None
+        where = f"; the index as it was is saved in {rescue}: copy it over {f}" if rescue else ""
+        return f"git's index could not be put back ({e.strerror or e}){where}"
 
 
 # ---------------------------------------------------------------- commands
@@ -1275,6 +1371,10 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
     for d in plan.diffs:
         if d:
             out(d.rstrip("\n"))
+    links = symlinked(plan.root, set(plan.writes) | set(executables(manifest) if manifest is not None else []))
+    for rel in links:
+        plan.problems.append(f"{rel} is a symbolic link (or inside one). Hallgoose writes a file by replacing it, which "
+                             "would turn the link into a plain file; replace the link with a regular file and run this again")
     if not plan.problems and validate:
         errors = policy_errors(plan)
         if errors:
@@ -1316,24 +1416,27 @@ def _finish(plan: Plan, manifest: dict, dry_run: bool, out, hooks: HooksStep | N
     saved = _write_backups(plan)
     try:
         done = _apply(plan)
+    except RollbackError:
+        raise                                   # the saved originals are still needed
     except InstallError:
         for f in saved:
             f.unlink(missing_ok=True)
         raise
+    config_done = False
     try:
         if hooks is not None and hooks.action:
             apply_hooks_path(plan.root, hooks)
-        try:
-            apply_index(plan.root, index)
-        except InstallError:
-            if hooks is not None and hooks.action:
-                undo_hooks_path(plan.root, hooks)
-            raise
+            config_done = True
+        apply_index(plan.root, index)
     except InstallError as e:
-        _rollback(done, plan.root)
-        for f in saved:
-            f.unlink(missing_ok=True)
-        raise InstallError(f"{e}; every change was rolled back") from e
+        failed = list(getattr(e, "unrestored", []))
+        if config_done:
+            failed += undo_hooks_path(plan.root, hooks)
+        failed += _rollback(done, plan.root)
+        if not failed:
+            for f in saved:
+                f.unlink(missing_ok=True)
+        raise _rolled_back(plan, str(e), failed) from e
     if index.needed:
         out(f"hallgoose: {index.note()}")
     for warning in _drop_backups(plan):

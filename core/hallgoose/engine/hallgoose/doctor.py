@@ -310,14 +310,24 @@ def pre_commit_row(root: str, manifest: dict | None) -> Row:
             return Row("pre-commit", "Pre-commit", GAP, f"{', '.join(dead)} is not executable, so git skips it",
                        f"run 'chmod +x {' '.join(dead)}'")
     scripts = I.executables(manifest) if manifest else hooks
-    modes = I.index_modes(Path(root), scripts)
+    entries = I.index_entries(Path(root), scripts)
+    modes = {r: m for r, (m, _) in entries.items()}
     wrong = sorted(r for r, m in modes.items() if m != "100755")
     if wrong:
+        # Fixes that change only the mode: 'update-index --chmod' would also stage any unstaged
+        # edit, and --cacheinfo with an intent-to-add entry's empty blob would stage an empty file.
+        intents = I.intent_entries(Path(root), wrong)
+        fixes = [f"git update-index --cacheinfo 100755,{entries[r][1]},{r}" for r in wrong if r not in intents]
+        if intents:
+            fixes.append(f"git add --intent-to-add --chmod=+x -- {' '.join(intents)}")
         return Row("pre-commit", "Pre-commit", GAP,
                    f"git records {', '.join(wrong[:3])}{' and more' if len(wrong) > 3 else ''} without the executable bit (mode 100644), "
                    "so a Linux or macOS clone skips the hooks",
-                   f"run 'git update-index --chmod=+x -- {' '.join(wrong)}' and commit")
+                   f"run {'; '.join(repr(x) for x in fixes)} and commit")
     untracked = [r for r in scripts if r not in modes and (Path(root) / r).is_file()]
+    if untracked:
+        skipped = set(I.ignored(Path(root), untracked))
+        untracked = [r for r in untracked if r not in skipped]
     if untracked and not I.file_mode_kept(Path(root)):
         return Row("pre-commit", "Pre-commit", GAP,
                    f"core.fileMode is false and git has no entry for {', '.join(untracked[:3])}{' and more' if len(untracked) > 3 else ''}, "

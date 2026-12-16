@@ -116,11 +116,17 @@ def _modes(rep: Reporter, listing: str, execs: set[str], where: str):
         if "\t" not in item:
             continue
         meta, path = item.split("\t", 1)
-        if path in execs and meta.split()[0] != "100755":
-            bad.append(path)
+        parts = meta.split()
+        if path in execs and parts[0] != "100755":
+            blob = next((t for t in parts[1:] if len(t) >= 40), None)
+            bad.append((path, blob))
     if bad:
-        rep.block(f"{where}: {', '.join(sorted(bad))} would be committed without the executable bit (mode 100644), so a Linux "
-                  f"or macOS clone skips the hook; run 'git add --chmod=+x -- {' '.join(sorted(bad))}'", "file mode")
+        # The fix changes only the mode, with the blob already recorded: 'git add --chmod' or
+        # 'update-index --chmod' would also stage any edit not staged yet.
+        fixes = "; ".join(f"'git update-index --cacheinfo 100755,{b},{p}'" if b else f"'git add --chmod=+x -- {p}'"
+                          for p, b in sorted(bad))
+        rep.block(f"{where}: {', '.join(p for p, _ in sorted(bad))} would be committed without the executable bit (mode 100644), "
+                  f"so a Linux or macOS clone skips the hook; run {fixes}", "file mode")
 
 
 def pre_commit(repo: str | None = None) -> int:
