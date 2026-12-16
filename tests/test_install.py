@@ -129,7 +129,7 @@ class Lifecycle(InstallTest):
     def test_uninstall_leaves_only_what_you_wrote(self):
         self.p.commit_all()
         (self.p.hg / "scope-active.txt").write_text("# hallgoose scope: docs\ndocs/**\n", encoding="utf-8")   # state goes too
-        (self.p.hg / "roles.local.toml").write_text('[models]\nimplementer = "codex:gpt-6.2"\n', encoding="utf-8")
+        (self.p.hg / "roles.local.toml").write_bytes(b'[models]\nimplementer = "codex:gpt-6.2"\n')
         r = self.cli("uninstall")
         self.assertEqual(r.returncode, 0, r.stdout)
         left = tree(self.p.root)

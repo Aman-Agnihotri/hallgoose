@@ -152,8 +152,8 @@ def wrapper_gate(p, harnesses=HARNESSES) -> tuple[list[str], dict]:
     checked = defaultdict(int)
     failures = []
     head = Path(p.root, ".git", "HEAD")
-    old_head = head.read_text(encoding="utf-8") if head.is_file() else None
-    old_cfg = (p.hg / "config.toml").read_text(encoding="utf-8")
+    old_head = head.read_bytes() if head.is_file() else None
+    old_cfg = (p.hg / "config.toml").read_bytes()      # bytes: write_text would turn LF into CRLF on Windows
 
     def one(h, c):
         pl = payload_for(h, c, p.root)
@@ -186,9 +186,9 @@ def wrapper_gate(p, harnesses=HARNESSES) -> tuple[list[str], dict]:
                         failures.append(f"{h} {c.id} (line {c.line}): got {d}/{rule} exit {proc.returncode}, want {c.expect}/{c.rule}: {json.dumps(out)[:300]}")
     finally:
         (p.hg / "scope-active.txt").unlink(missing_ok=True)
-        (p.hg / "config.toml").write_text(old_cfg, encoding="utf-8")
+        (p.hg / "config.toml").write_bytes(old_cfg)
         if old_head is not None:
-            head.write_text(old_head, encoding="utf-8")
+            head.write_bytes(old_head)
         else:
             head.unlink(missing_ok=True)
     return failures, checked
