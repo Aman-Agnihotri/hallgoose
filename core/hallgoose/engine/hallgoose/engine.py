@@ -206,14 +206,14 @@ def decide(request: dict, policy_dir: str | None = None) -> V.Verdict:
         return _finalize(request, None, V.deny("policy-error", "hallgoose policy has errors, so every call is blocked until a person fixes them: "
                                                + "; ".join(pol.errors[:3]), V.INTERNAL))
     state = load_state(root)
+    if state.errors:
+        return _finalize(request, pol, V.deny("state-error", "this worktree's hallgoose state is invalid: "
+                                              + "; ".join(state.errors), V.INTERNAL))
     if pol.mode == "strict" and not strict_session(root, state, request.get("harness")):
         return V.deny("strict-unavailable", f"enforcement mode is strict, but no sandbox has been verified for harness "
                       f"'{request.get('harness') or 'unknown'}' on this machine, so hallgoose refuses every call instead of "
                       "falling back to standard. A person can set enforcement.mode = \"standard\" in .hallgoose/config.toml.",
                       V.INTERNAL, ".hallgoose/config.toml")
-    if state.errors:
-        return _finalize(request, pol, V.deny("state-error", "this worktree's hallgoose state is invalid: " + "; ".join(state.errors)
-                                              + ". Ask a person to run hallgoose set-scope again.", V.INTERNAL))
     if kind == "stop":
         from . import verify
         return verify.run(request, pol)

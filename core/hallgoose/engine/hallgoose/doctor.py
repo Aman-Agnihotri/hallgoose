@@ -230,10 +230,13 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str], 
         if local:
             detail += " (" + ", ".join(sorted(local)) + ")"
         rows.append(Row("role", "Orchestration", OK, detail))
-        if state.packet and not exchange.assigned(root, state):
+        if state.packet and not state.errors and not exchange.assigned(root, state):
             rows.append(Row("packet", "Report access", GAP, f"packets/{state.packet}.md has no matching assignment",
                             "check the packet header and run worktree adopt again"))
-    errors = list(pol.errors) + role_errors + list(state.errors)
+    if state.errors:
+        rows.append(Row("state", "Worktree state", GAP, "; ".join(state.errors),
+                        "correct this worktree's assignment to restore tool access"))
+    errors = list(pol.errors) + role_errors
     if errors:
         rows.append(Row("policy", "Project policy", GAP, "; ".join(errors[:4]), "fix the policy files; until then every tool call is denied"))
     else:
@@ -267,6 +270,9 @@ def general(root: str, manifest: dict | None, pol, state, harnesses: list[str], 
         want = f"work/{state.scope}"
         if branch == want:
             rows.append(Row("branch", "Branch", OK, branch))
+        elif state.role == "implementer":
+            rows.append(Row("branch", "Branch", GAP, f"on '{branch or 'detached HEAD'}', so guarded tool calls are denied",
+                            "follow the worktree state recovery instructions above"))
         else:
             rows.append(Row("branch", "Branch", GAP, f"on '{branch or 'detached HEAD'}', so agent commits are denied",
                             f"run 'hallgoose set-scope {state.scope} --branch' to switch to {want}"))
@@ -628,6 +634,9 @@ def codex_checks(root: str, pol, state) -> tuple[Row, Row, list[Row]]:
     else:
         sandbox = Row("sandbox", "Sandbox isolation", UNVERIFIED, f"effective profile {effective or '(Codex default)'}; doctor does not verify custom profiles yet")
     if exchange.enabled(root) and state.role:
+        if state.errors:
+            extra.append(Row("profile", "Worktree profile", UNVERIFIED, "check again after restoring the worktree state"))
+            return hooks, sandbox, extra
         try:
             expected, writes, wider = profiles.compile_profile(root, state, pol.mode == "strict")
             dest = profiles.path(root)

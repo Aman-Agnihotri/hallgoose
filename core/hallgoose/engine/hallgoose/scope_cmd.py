@@ -170,7 +170,7 @@ def set_scope(name: str | None, root: str | None = None, branch: bool = False, c
         pol, pats = _load(hg, name)
         role = load_state(root).role
         if not role and exchange.enabled(root):
-            raise _Refused(["ERROR: switch to work/<scope> and run hallgoose worktree adopt first"], 2)
+            raise _Refused([f"ERROR: switch to {want} and run hallgoose worktree adopt first"], 2)
         if role and role != "implementer":
             raise _Refused([f"ERROR: {role} requires a locked worktree"], 2)
         if role and G.current_branch(root) != want:

@@ -156,9 +156,9 @@ protected   = [".hallgoose/**", ".claude/**", ".codex/**", ".agents/**", "script
 ```toml
 # .hallgoose/roles.toml  (committed: role defaults)
 [models]
-orchestrator = "claude:sonnet-5.5"
-architect    = "claude:opus-5.5"
-implementer  = "claude:sonnet-5.5"
+orchestrator = "claude:sonnet"
+architect    = "claude:opus"
+implementer  = "claude:sonnet"
 reviewer     = ""           # empty = reviewer off
 ```
 

@@ -192,7 +192,9 @@ def worktree(root, args):
 
 def launch(root, manifest):
     state = load_state(root)
-    if not state.role or state.errors or (state.role == "implementer" and state.locked):
+    if state.errors:
+        raise I.InstallError("; ".join(state.errors))
+    if not state.role or (state.role == "implementer" and state.locked):
         raise I.InstallError("run worktree adopt with a valid role and scope before launching")
     defaults, local = roles.models(root)
     choice = local.get(state.role, defaults.get(state.role, ""))

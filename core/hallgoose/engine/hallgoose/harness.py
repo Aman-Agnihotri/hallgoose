@@ -373,9 +373,10 @@ def handle(harness: str, event: str, raw: str | bytes, env: dict | None = None) 
             cwd = _str(payload.get("cwd"))
             root = _root(([env.get("CLAUDE_PROJECT_DIR", "")] if harness == "claude" else []) + [cwd], env)
             pol = load_policy(Path(root) / ".hallgoose")
-            problems = list(pol.errors) + list(load_state(root).errors)
+            state = load_state(root)
+            problems = list(pol.errors) + list(state.errors)
             from .engine import strict_session
-            if pol.mode == "strict" and not problems and not strict_session(root, load_state(root), harness):
+            if pol.mode == "strict" and not problems and not strict_session(root, state, harness):
                 problems.append("enforcement mode is strict and no sandbox is verified for this harness, so every tool call will be denied")
             if not problems:
                 return render(harness, event, V.allow())

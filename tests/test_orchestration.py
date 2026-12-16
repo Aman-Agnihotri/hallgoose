@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from helpers import BASH, HARNESSES, KIT, InstalledProject, git, run, tree
 from test_adapters import call, decision
-from hallgoose import engine, exchange, install, orchestration, profiles
+from hallgoose import engine, exchange, install, orchestration, policy, profiles
 from hallgoose.install import InstallError
 from hallgoose.policy import load_state
 
@@ -234,8 +234,49 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.p.guard({"kind": "write", "paths": ["src/x"], "harness": "codex"})["rule"],
                          "strict-unavailable")
 
-    def test_launcher_uses_local_choice_and_worktree_profile(self):
-        self.hg("worktree", "adopt", "architect")
+    def test_custom_handoff_template_needs_tooling(self):
+        config = self.p.hg / "config.toml"
+        config.write_bytes(config.read_bytes().replace(b'"docs/work"', b'"notes/handoff"'))
+        self.hg("orchestration", "enable")
+        template = "notes/handoff/_template.md"
+        self.assertTrue((self.root / template).is_file())
+        (self.p.hg / "scopes/pay.txt").write_bytes(b"notes/handoff/**\n")
+        git(self.root, "switch", "-c", "work/pay")
+        self.hg("worktree", "adopt")
+        self.assertEqual(self.p.guard({"kind": "write", "paths": [template]})["rule"], "guard-file")
+        self.assertEqual(self.p.guard({"kind": "write", "paths": ["notes/handoff/pay.md"]})["decision"], "allow")
+        git(self.root, "add", template)
+        self.assertIn("guard-file", self.hg("check", "pre-commit", fails=True))
+        config.write_bytes(config.read_bytes().replace(b'"notes/handoff"', b'"../outside"'))
+        self.assertIn("handoff_dir", self.hg("check", "config", fails=True))
+
+    def test_implementer_state_recovery_preserves_packet(self):
+        git(self.root, "switch", "-c", "work/pay")
+        self.assertIn("worktree adopt", self.hg("set-scope", "pay", fails=True))
+        self.hg("worktree", "adopt", "--packet", "p1")
+        read = {"kind": "shell", "command": "git status", "project_root": str(self.root)}
+        git(self.root, "switch", "main")
+        self.assertIn("git switch work/pay", self.p.guard(read)["reason"])
+        self.assertIn("git switch work/pay", self.hg("launch", fails=True))
+        report = self.hg("doctor", "--json", "--no-hook-run", fails=True)
+        self.assertIn("git switch work/pay", report)
+        self.assertNotIn("run worktree adopt again", report)
+        git(self.root, "switch", "work/pay")
+        (self.p.hg / "scopes/pay.txt").write_bytes(b"src/pay/**\n")
+        fix = "hallgoose worktree adopt --packet p1"
+        for mode in ("strict", "standard"):
+            self.p.set_mode(mode)
+            blocked = self.p.guard(read)
+            self.assertEqual(blocked["rule"], "state-error")
+            self.assertIn(fix, blocked["reason"])
+        self.assertIn(fix, self.hg("doctor", "--json", "--no-hook-run", fails=True))
+        self.hg(*fix.split()[1:])
+        self.assertEqual(load_state(self.root).packet, "p1")
+        with patch.object(policy, "load_policy", side_effect=AssertionError("duplicate policy load")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected subprocess")):
+            self.assertFalse(engine.decide(read).denied)
+
+    def launch_command(self):
         manifest = install.read_manifest(self.root)
         run_process = subprocess.run
         launched = []
@@ -246,12 +287,28 @@ class Workflow(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0)
             return run_process(cmd, **kwargs)
 
+        with patch.object(subprocess, "run", side_effect=intercept):
+            self.assertEqual(orchestration.launch(self.root, manifest), 0)
+        self.assertEqual(len(launched), 1)
+        return launched[0]
+
+    def test_default_claude_launch_uses_aliases(self):
+        (self.p.hg / "roles.local.toml").unlink()
+        for role, model in (("orchestrator", "sonnet"), ("architect", "opus"), ("implementer", "sonnet")):
+            if role == "implementer":
+                git(self.root, "switch", "-c", "work/pay")
+            self.hg("worktree", "adopt", role)
+            cmd, _ = self.launch_command()
+            self.assertEqual(cmd, ["claude", "--model", model, "--agent", role, "--add-dir", str(self.area)])
+            agent = self.root / ".claude/agents" / f"{role}.md"
+            self.assertIn(f"model: {model}\n", agent.read_text(encoding="utf-8"))
+
+    def test_launcher_uses_local_choice_and_worktree_profile(self):
+        self.hg("worktree", "adopt", "architect")
         os.environ["HALLGOOSE_CODEX_PROFILE"] = "inherited"
         for choice, binary in (("codex:test", "codex"), ("claude:sonnet", "claude"), ("antigravity:pro", "agy")):
             self.hg("set-roles", "architect=" + choice)
-            with patch.object(subprocess, "run", side_effect=intercept):
-                self.assertEqual(orchestration.launch(self.root, manifest), 0)
-            cmd, kwargs = launched.pop()
+            cmd, kwargs = self.launch_command()
             self.assertEqual(cmd[0], binary)
             self.assertEqual(cmd[cmd.index("--model") + 1], choice.split(":")[1])
             self.assertEqual(kwargs["cwd"], self.root)

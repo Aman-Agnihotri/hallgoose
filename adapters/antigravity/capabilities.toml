@@ -17,6 +17,7 @@ session_start = false   # see [not_implemented]
 [enforcement]
 deny_format = '{"decision": "deny", "reason": ...} on stdout, exit 0'
 agent_identity = "none"  # no agent identity in hook payloads: roles are enforced per worktree
+launch = "unverified"   # agy 1.5.32 accepts --model, --agent and --add-dir. A signed-in session still needs a live check.
 sandbox = "not-available"
 hook_cwd = ".agents"     # hooks run from .agents/, so commands are 'bash hooks/<name>.sh'
 

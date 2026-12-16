@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 
 from . import install as I
-from .policy import ROLES, _check_models, load_roles
+from .policy import ROLES, _check_models, handoff_directory, load_roles
 
 PACKAGE = "orchestration"
 TASKS = {
@@ -80,9 +80,7 @@ def reconcile(plan, manifest):
     if errors:
         raise I.InstallError(", ".join(errors))
     cfg = tomllib.loads(plan.current(".hallgoose/config.toml").decode("utf-8"))
-    handoff = cfg.get("paths", {}).get("handoff_dir", "docs/work")
-    if not isinstance(handoff, str) or not re.fullmatch(r"[\w-]+(?:/[\w-]+)*", handoff):
-        raise I.InstallError("paths.handoff_dir must be a relative project directory")
+    handoff = handoff_directory(cfg.get("paths", {}))
     files = {f"{handoff}/_template.md": HANDOFF}
     for role in ROLES:
         files[f".hallgoose/roles/{role}.md"] = prompt(role)

@@ -87,7 +87,9 @@ hallgoose worktree new architect
 hallgoose exchange
 ```
 
-Choose installed harnesses and replace the sample models, including `MODEL`, with ones available to you. The reviewer starts off. Set `reviewer=claude:sonnet` to enable it. New worktrees copy your ignored `roles.local.toml` once. Later personal changes affect main sessions in the current worktree only. Use `set-roles --project` for a reviewed change to defaults and generated agent files.
+Choose installed harnesses and replace the sample models, including `MODEL`, with ones available to you. The defaults use Claude's [model aliases](https://code.claude.com/docs/en/model-config), `sonnet` for the orchestrator and implementer and `opus` for the architect. The reviewer starts off. Set `reviewer=claude:sonnet` to enable it. New worktrees copy your ignored `roles.local.toml` once. Later personal changes affect main sessions in the current worktree only. Use `set-roles --project` for a reviewed change to defaults and generated agent files.
+
+If you customise `paths.handoff_dir`, include its `_template.md` in the tooling scope. Hallgoose protects this template even when a feature scope covers the entire handoff directory. Include the individual handoff summary in the feature scope.
 
 In each new directory, check `hallgoose doctor`, review project and hook trust, then use `hallgoose launch` to start the interactive CLI. People start each provider separately. The orchestrator writes plans and packets, the architect writes packets and memory, and the reviewer writes reviews. These roles have no project write access. All worktrees of this clone share the directory printed by `exchange`.
 
@@ -107,6 +109,10 @@ hallgoose worktree list
 ```
 
 The implementer works on `work/pay`. It can write the scope and, while the packet header matches, `reports/p1/`. Keep the durable handoff in `docs/work/pay.md` with the change. Omitting `--packet` uses the scope name. For an existing checkout on `work/pay`, run `hallgoose worktree adopt --packet p1` there. For a locked role, use `hallgoose worktree adopt architect`. Re-adopt with the same arguments after changing assignments or repairing stale profiles.
+
+**Working solo.** With orchestration enabled, an unassigned worktree needs an implementer assignment before you can use `set-scope`. Switch to the matching branch, for example `git switch work/pay`, then run `hallgoose worktree adopt`. Adoption activates the scope. With guardrails alone, `set-scope pay --branch` still works directly.
+
+**Recovery.** Switching away from the assigned branch or changing the active scope patterns blocks every guarded tool call, including read-only commands. A person can switch back with `git switch work/pay`. If the scope changed, review the new patterns first, then re-run `hallgoose worktree adopt --packet p1` with the original packet ID. In strict mode, verify the updated profile before relaunching.
 
 **Codex sandbox.** New and adopted worktrees with Codex installed get a generated profile outside Git. Standard mode grants the containing directory for a single file or a pattern like `src/*.py`. Doctor reports that difference and hooks check the exact paths. Strict mode requires an exact profile and a successful `hallgoose doctor --verify-sandbox` in that worktree. The check reads Codex's effective write roots, tests allowed writes and checks that writes to the project, policy and exchange roots fail. Write targets must exist. After switching to strict mode, re-adopt to generate exact file roots. Some Codex versions report a file as writable but cannot mount it. In that case strict mode refuses the launch. Use `hallgoose launch` after verification. Changes to the profile, assignment, CLI or configuration can require another check. Other harnesses and unverified launches stay blocked in strict mode. Run the hook canary separately in each cockpit.
 
