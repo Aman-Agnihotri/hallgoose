@@ -17,6 +17,44 @@ from hallgoose.install import InstallError
 from hallgoose.policy import load_state
 
 
+class ExchangeLocation(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows short paths")
+    def test_enable_with_short_temp_path(self):
+        import ctypes
+        p = InstalledProject(("claude",))
+        self.addCleanup(p.close)
+        p.commit_all()
+        buf = ctypes.create_unicode_buffer(32768)
+        self.assertTrue(ctypes.windll.kernel32.GetShortPathNameW(p.tmp, buf, len(buf)))
+        if Path(buf.value) == Path(p.tmp).resolve():
+            self.skipTest("8.3 aliases are disabled on this volume")
+        p.home = str(Path(buf.value) / "home")
+        result = p.bin("orchestration", "enable")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        location = Path(p.bin("exchange").stdout.strip())
+        self.assertEqual(location.parent, Path(p.tmp).resolve() / "home/exchange")
+        self.assertTrue((location / "plans").is_dir())
+
+    def test_linked_home_is_refused_before_enable(self):
+        p = InstalledProject(("claude",))
+        self.addCleanup(p.close)
+        target = Path(p.tmp) / "elsewhere"
+        target.mkdir()
+        link = Path(p.tmp) / "alias"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+            self.addCleanup(link.rmdir)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        p.home = str(link / "home")
+        before = tree(p.root)
+        result = p.bin("orchestration", "enable")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("free of links", result.stdout)
+        self.assertEqual(tree(p.root), before)
+        self.assertFalse((target / "home").exists())
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.p = InstalledProject(HARNESSES)

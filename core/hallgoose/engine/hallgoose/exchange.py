@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 from . import repo
-from .paths import canonical, relative_to
+from .paths import canonical
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 AREAS = {"orchestrator": ("plans", "packets"), "architect": ("packets", "memory"),
@@ -20,11 +21,17 @@ def enabled(root) -> bool:
 
 
 def directory(root) -> Path:
+    from .install import _is_link
     d = repo.exchange_dir(str(root)).absolute()
-    if (relative_to(canonical(str(d)), canonical(str(root))) is not None
-            or d.resolve() != d or not d.is_absolute()):
+    resolved = d.resolve()
+    # Windows expands 8.3 names in TEMP even when no link was traversed.
+    # Check the original components before using the long path everywhere.
+    linked = resolved != d
+    if linked and os.name == "nt":
+        linked = any(_is_link(p) for p in (d, *d.parents))
+    if linked or ".." in d.parts or resolved.is_relative_to(Path(root).resolve()):
         raise ValueError("the exchange must be outside the repository and free of links")
-    return d
+    return resolved
 
 
 def assigned(root, state) -> bool:
