@@ -5,6 +5,7 @@ mode = "agent"              # agent: implementers commit on work/<scope>, people
 forbid_attribution = true   # commit messages and pull request text carry no Co-Authored-By / "Generated with" lines
 
 [enforcement]
+# project_stop = false   # opt in only after reviewing scripts/checks/project-rules.sh --worktree BASE
 mode = "standard"   # standard | strict | audit
 
 [paths]

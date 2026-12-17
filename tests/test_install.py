@@ -165,6 +165,42 @@ class HandEdits(InstallTest):
         f = self.kit / rel
         f.write_text(f.read_text(encoding="utf-8") + text, encoding="utf-8")
 
+    def test_downgrade_refused_before_old_launcher_and_by_direct_installer(self):
+        version = self.kit / "core/hallgoose/engine/hallgoose/__init__.py"
+        version.write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        (version.parent / "project.py").unlink()
+        before = tree(self.p.root)
+        index = Path(self.p.root, ".git/index")
+        old_index = index.read_bytes()
+        launcher = self.kit / "installer/hallgoose"
+        r = run([sys.executable, "-I", str(launcher), "upgrade"], self.p.root, env=self.p.env())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("refusing to downgrade", r.stdout)
+        # Model an old installer that knows nothing about a version check.
+        launcher.write_text("raise SystemExit(42)\n", encoding="utf-8")
+        for args in [("upgrade",), ("upgrade", "--dry-run"), ("upgrade", "--adopt"), ("add", "claude")]:
+            r = self.cli(*args, "--from", str(self.kit))
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("refusing to downgrade", r.stdout)
+            self.assertIn(self.manifest()["hallgoose_version"], r.stdout)
+            self.assertIn("0.1.0", r.stdout)
+        self.assertEqual(before, tree(self.p.root))
+        self.assertEqual(old_index, index.read_bytes())
+
+    def test_versions_are_numeric_and_unknown_versions_fail_closed(self):
+        version = self.kit / "core/hallgoose/engine/hallgoose/__init__.py"
+        version.write_text('__version__ = "0.10.0"\n', encoding="utf-8")
+        self.assertEqual(I.checked_kit_version(self.kit, {"hallgoose_version": "0.9.9"}), "0.10.0")
+        for bad in (None, 2, "unknown", "0.2", "0.2.1-dev"):
+            with self.assertRaises(I.InstallError):
+                I.checked_kit_version(self.kit, {"hallgoose_version": bad})
+        for text in ('# __version__ = "9.0.0"', '__version__ = "unknown"'):
+            version.write_text(text, encoding="utf-8")
+            result = self.cli("upgrade", "--from", str(self.kit))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("cannot verify kit version", result.stdout)
+        self.assertEqual(self.p.status(), "")
+
     def test_upgrade_applies_kit_changes_and_drops_removed_files(self):
         self.edit_kit("core/hallgoose/deny-commands.txt", "\n# a new comment\n")
         (self.kit / "core" / "checks" / "README.md").unlink()

@@ -73,7 +73,7 @@ class Context:
             if is_canary(rel):
                 return V.deny("canary", f"'{rel}' is hallgoose's canary: this deny shows the hook runs for this harness. "
                               "Tell the person the canary was denied.", V.GUARD, src, [rel])
-            return V.deny("hallgoose-state", f"'{rel}' is this worktree's hallgoose state; only people change it (hallgoose set-scope).",
+            return V.deny("hallgoose-state", f"'{rel}' is local harness or Hallgoose state. Only people may change it.",
                           V.GUARD, src, [rel])
         if cat == "secret":
             return V.deny("secret-file", f"'{rel}' is a secret file; agents may never write it, in any scope or mode.", V.SECRET, src, [rel])

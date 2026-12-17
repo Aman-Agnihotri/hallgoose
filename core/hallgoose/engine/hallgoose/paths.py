@@ -67,6 +67,14 @@ def is_null_sink(raw: str) -> bool:
     return raw.strip().lower() in NULL_SINKS
 
 
+def _ambiguous_windows_path(path: str) -> bool:
+    # realpath cannot expand a non-existent leaf. Reject stream syntax and
+    # spellings that Win32 can trim to a different name before opening it.
+    tail = path[2:] if _DRIVE.match(path) else path
+    return ":" in tail or any(part not in (".", "..") and part.endswith((".", " "))
+                              for part in tail.split("/"))
+
+
 def _temp_roots() -> list[str]:
     roots = []
     for t in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"), tempfile.gettempdir()):
@@ -106,6 +114,8 @@ class Resolver:
         p = _msys_to_windows(to_slashes(raw.strip()))
         if p.startswith("~/") or p == "~":
             p = to_slashes(os.path.expanduser(p))
+        if IS_WINDOWS and _ambiguous_windows_path(p):
+            return Resolved("outside", "", p, raw)
         if _DRIVE.match(p) and not IS_WINDOWS:
             return Resolved("outside", "", p, raw)
         if not is_absolute(p):
@@ -114,6 +124,10 @@ class Resolver:
             absp = canonical(p)
         except (OSError, ValueError):
             return Resolved("outside", "", p, raw)
+        # Existing 8.3 aliases expand through realpath. If an alias remains
+        # unresolved, never grant access on the basis of the short spelling.
+        if IS_WINDOWS and re.search(r"(?:^|/)[^/]{1,6}~[0-9]+(?:\.[^/]{1,3})?(?:/|$)", absp):
+            return Resolved("outside", "", absp, raw)
         # A test or developer may keep the exchange under /tmp. Its ACL still applies.
         if self.exchange:
             literal = to_slashes(os.path.abspath(p))

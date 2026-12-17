@@ -31,7 +31,7 @@ def is_canary(rel: str) -> bool:
 # ---- Protected path categories (built in; config can only add to them) ----
 
 STATE_FILES = [".hallgoose/scope-active.txt", ".hallgoose/role-active.txt",
-               ".hallgoose/roles.local.toml",
+               ".hallgoose/roles.local.toml", ".claude/settings.local.json", ".agents/settings.local.json",
                # doctor's canary target: denied in every scope and mode, so a denied write proves the hook ran
                CANARY, CANARY + ".*"]
 GIT_INTERNALS = [".git", ".git/**"]
@@ -99,6 +99,7 @@ class Policy:
     mode: str = "standard"
     commit_mode: str = "agent"
     forbid_attribution: bool = True
+    project_stop: bool = False
     handoff_dir: str = "docs/work"
     extra_guard: list[str] = field(default_factory=list)
     extra_secrets: list[str] = field(default_factory=list)
@@ -132,7 +133,7 @@ class Policy:
             if globs.match(p, rel):
                 return "never", p
         for p in STATE_FILES:
-            if globs.match(p, rel):
+            if globs.match(p, rel.casefold()):
                 return "never", p
         hit = globs.match_any(SECRET_GLOBS + self.extra_secrets, rel)
         if hit and not globs.match_any(SECRET_EXEMPT, rel):
@@ -193,7 +194,7 @@ def _parse_mcp_file(text: str, errors: list[str]) -> list[McpRule]:
 
 _CONFIG_KEYS = {
     "commits": {"mode", "forbid_attribution"},
-    "enforcement": {"mode"},
+    "enforcement": {"mode", "project_stop"},
     "paths": {"handoff_dir", "protected", "secrets", "policy"},
     "subagents": {"allowed", "claude", "codex", "antigravity"},
 }
@@ -247,6 +248,11 @@ def load_policy(policy_dir: str | Path) -> Policy:
         else:
             pol.forbid_attribution = fa
         enf = cfg.get("enforcement", {}) if isinstance(cfg.get("enforcement"), dict) else {}
+        project_stop = enf.get("project_stop", False)
+        if not isinstance(project_stop, bool):
+            errors.append("config.toml enforcement.project_stop must be true or false")
+        else:
+            pol.project_stop = project_stop
         pol.mode = enf.get("mode", "standard")
         if pol.mode not in MODES:
             errors.append(f"config.toml enforcement.mode must be one of {', '.join(MODES)}")

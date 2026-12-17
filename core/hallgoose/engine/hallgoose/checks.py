@@ -20,7 +20,7 @@ import subprocess
 from pathlib import Path
 
 from . import gitutil as G
-from . import secrets
+from . import project, secrets
 from .engine import Context
 from .policy import (PolicyError, WorktreeState, load_policy, load_roles, load_state)
 from .shell.analyze import ATTRIBUTION
@@ -91,8 +91,12 @@ def _project_rules(rep: Reporter, checks_dir: Path, args: list[str], root: str):
     if not bash:
         rep.block("scripts/checks/project-rules.sh exists but bash was not found.", "project rules")
         return
-    r = subprocess.run([bash, str(script), *args], cwd=root)
-    if r.returncode != 0:
+    try:
+        status = project.run(root, bash, script, args, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rep.block(f"Project checks could not finish ({type(exc).__name__}).", "project rules")
+        return
+    if status != 0:
         rep.block("project rules failed (scripts/checks/project-rules.sh).", "project rules")
 
 

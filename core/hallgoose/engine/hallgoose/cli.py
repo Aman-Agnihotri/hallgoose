@@ -9,14 +9,20 @@ import os
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
-from . import __version__
+from . import __version__, project
 from . import verdict as V
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent      # .hallgoose/engine
 POLICY_HOME = ENGINE_DIR.parent                          # .hallgoose (this install's policy)
 DEFAULT_TIMEOUT = 8.0
+STOP_TIMEOUT = 50.0  # allow the 30s project check to finish inside the 60s harness limit
+
+
+def _tool_timeout() -> float:
+    return float(os.environ.get("HALLGOOSE_TIMEOUT") or DEFAULT_TIMEOUT)
 
 
 def read_stdin() -> bytes:
@@ -31,8 +37,11 @@ def _emit(v: V.Verdict) -> None:
     sys.stdout.flush()
 
 
-def guard(policy_dir: str | None, timeout: float) -> int:
+def guard(policy_dir: str | None, timeout: float | None) -> int:
     """Reads one normalised request on stdin and prints one verdict. Always exits 0."""
+    explicit_timeout = timeout is not None
+    if timeout is None:
+        timeout = DEFAULT_TIMEOUT
     lock = threading.Lock()
     state = {"done": False}
 
@@ -56,8 +65,16 @@ def guard(policy_dir: str | None, timeout: float) -> int:
         except ValueError:   # UnicodeDecodeError is a ValueError too
             v = V.deny("bad-request", "the hook input is not valid JSON; blocking (fail closed).", V.INTERNAL)
         else:
+            stop = isinstance(req, dict) and req.get("kind") == "stop"
+            if not explicit_timeout and (stop or os.environ.get("HALLGOOSE_TIMEOUT")):
+                timeout = STOP_TIMEOUT if stop else _tool_timeout()
+                timer.cancel()
+                timer = threading.Timer(timeout, on_timeout)
+                timer.daemon = True
+                timer.start()
             from .engine import decide
-            v = decide(req, policy_dir)
+            with project.stop_budget(timeout) if stop else nullcontext():
+                v = decide(req, policy_dir)
     except Exception as e:  # noqa: BLE001 - every crash becomes a deny
         v = V.deny("internal-error", f"the guard engine failed ({type(e).__name__}: {e}); blocking (fail closed).", V.INTERNAL)
     with lock:
@@ -102,7 +119,8 @@ def hook(harness: str, event: str, timeout: float) -> int:
         raw = f"<stdin unreadable: {type(e).__name__}>"
     if os.environ.get("HALLGOOSE_DEBUG_HANG"):   # test hook for the watchdog
         time.sleep(float(os.environ["HALLGOOSE_DEBUG_HANG"]))
-    result = H.handle(harness, event, raw)
+    with project.stop_budget(timeout) if event in H.STOP_EVENTS else nullcontext():
+        result = H.handle(harness, event, raw)
     with lock:
         if state["done"]:
             return 0
@@ -119,6 +137,17 @@ def _from_kit(a, argv: list[str]) -> int:
     launcher = kit / "installer" / "hallgoose"
     if not launcher.is_file():
         print(f"ERROR: {kit} is not a hallgoose kit (no installer/hallgoose).")
+        return 1
+    # Older installers cannot enforce our version floor. Read metadata only
+    # until the source has passed the installed copy's check.
+    from . import install
+    try:
+        manifest = install.read_manifest(install.project_root(a.project))
+        if manifest is None:
+            raise install.InstallError("hallgoose is not installed here; use 'install'")
+        install.checked_kit_version(kit, manifest)
+    except (install.InstallError, OSError) as exc:
+        print(f"ERROR: {exc}. Nothing was changed.")
         return 1
     rest, skip = [], False
     for x in argv:
@@ -143,12 +172,12 @@ def main(argv: list[str] | None = None) -> int:
 
     g = sub.add_parser("guard", help="decide one hook request (normalised JSON on stdin)")
     g.add_argument("--policy-dir", help="read policy from this directory instead of <project>/.hallgoose")
-    g.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT") or DEFAULT_TIMEOUT))
+    g.add_argument("--timeout", type=float)
 
     hk = sub.add_parser("hook", help="decide one native hook payload (a harness adapter's wrapper calls this)")
     hk.add_argument("harness", choices=["claude", "codex", "antigravity"])
     hk.add_argument("event", choices=["pre-tool", "stop", "subagent-stop", "session-start"])
-    hk.add_argument("--timeout", type=float, default=float(os.environ.get("HALLGOOSE_TIMEOUT") or DEFAULT_TIMEOUT))
+    hk.add_argument("--timeout", type=float)
 
     e = sub.add_parser("explain", help="show why a write, command or MCP call would be allowed or denied")
     grp = e.add_mutually_exclusive_group(required=True)
@@ -216,7 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "guard":
         return guard(a.policy_dir, a.timeout)
     if a.cmd == "hook":
-        return hook(a.harness, a.event, a.timeout)
+        from .harness import STOP_EVENTS
+        default = STOP_TIMEOUT if a.event in STOP_EVENTS else _tool_timeout()
+        return hook(a.harness, a.event, default if a.timeout is None else a.timeout)
     if a.cmd == "explain":
         from . import explain
         try:

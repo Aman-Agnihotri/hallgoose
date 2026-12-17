@@ -13,6 +13,33 @@ from hallgoose.paths import Resolver
 class FailClosed(ProjectTest):
     git_init = False
 
+    @unittest.skipUnless(os.name == "nt", "Win32 file names")
+    def test_local_settings_aliases_in_tooling(self):
+        self.p.write(".hallgoose/scope-active.txt", "# hallgoose scope: tooling\n**\n")
+        self.p.write(".claude/settings.local.json", "{}")
+        for name in (".claude/settings.local.json.", ".agents/settings.local.json.",
+                     ".claude/settings.local.json::$DATA", ".claude/settings.local.json:other",
+                     ".agents./settings.local.json", ".env.", ".env::$DATA",
+                     ".claude/SETTIN~1.JSO"):
+            with self.subTest(name=name):
+                self.assertEqual(self.p.guard({"kind": "write", "paths": [name]})["decision"], "deny")
+        for path in ("docs/../docs/a.txt", str(Path(self.p.root) / "docs/a.txt")):
+            self.assertEqual(self.p.guard({"kind": "write", "paths": [path]})["decision"], "allow")
+
+    @unittest.skipUnless(os.name == "nt", "Win32 short names")
+    def test_actual_local_settings_short_name_after_shared_settings(self):
+        import ctypes
+        self.p.write(".hallgoose/scope-active.txt", "# hallgoose scope: tooling\n**\n")
+        self.p.write(".claude/settings.json", "{}")
+        self.p.write(".claude/settings.local.json", "{}")
+        target = Path(self.p.root) / ".claude/settings.local.json"
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(target), buf, len(buf))
+        if not n or Path(buf.value).name.lower() == target.name:
+            self.skipTest("8.3 aliases are disabled on this volume")
+        self.assertTrue(target.samefile(buf.value))
+        self.assertEqual(self.p.guard({"kind": "write", "paths": [buf.value]})["decision"], "deny")
+
     def test_invalid_json_is_denied(self):
         p = self.p.bin("guard", input="not json at all")
         v = json.loads(p.stdout)
@@ -169,6 +196,13 @@ class Globs(unittest.TestCase):
 
 
 class Paths(unittest.TestCase):
+    def test_windows_stream_and_trimming_rules(self):
+        from hallgoose.paths import _ambiguous_windows_path
+        for name in ("x.", "x /y", "x./y", "x:y", "C:/dir/file::$DATA", "C:/dir/file:stream"):
+            self.assertTrue(_ambiguous_windows_path(name), name)
+        for name in ("C:/dir/x", "docs/../file.txt", "./.env.example"):
+            self.assertFalse(_ambiguous_windows_path(name), name)
+
     def test_classification(self):
         import tempfile
         root = tempfile.mkdtemp(prefix="hallgoose-paths-")

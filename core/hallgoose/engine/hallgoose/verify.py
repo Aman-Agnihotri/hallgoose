@@ -14,10 +14,11 @@ import subprocess
 from pathlib import Path
 
 from . import gitutil as G
-from . import secrets
+from . import project, secrets
 from . import verdict as V
 
 MAX_ATTEMPTS = 6
+PROJECT_TIMEOUT = 30
 MAX_UNTRACKED_BYTES = 1_000_000
 
 
@@ -100,6 +101,19 @@ def run(request: dict, policy) -> V.Verdict:
             if r.returncode != 0:
                 first = r.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
                 problems.append(f"- bash -n failed for {rel}: {first[0] if first else 'syntax error'}")
+
+    if policy.project_stop:
+        script = Path(root) / "scripts" / "checks" / "project-rules.sh"
+        if not bash or not script.is_file():
+            problems.append("- Project verification requires bash and scripts/checks/project-rules.sh.")
+        else:
+            try:
+                if project.run(root, bash, script, ["--worktree", base], timeout=PROJECT_TIMEOUT, quiet=True):
+                    problems.append("- Project checks failed. Run bash scripts/checks/project-rules.sh "
+                                    f"--worktree {base} for details.")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                problems.append(f"- Project verification could not finish ({type(exc).__name__}). "
+                                f"Run bash scripts/checks/project-rules.sh --worktree {base} for details.")
 
     if problems:
         return _deny("\n".join(problems))
