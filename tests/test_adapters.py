@@ -18,7 +18,7 @@ from pathlib import Path
 
 from helpers import BASH, CORE, KIT, Project, git, run
 from hallgoose import harness as H
-from hallgoose import selftest
+from hallgoose import cli, selftest
 
 ADAPTERS = KIT / "adapters"
 CASES = CORE / "hallgoose" / "tests" / "policy-cases.tsv"
@@ -679,7 +679,14 @@ class HookConfigs(unittest.TestCase):
                     for hd in handlers:
                         self.assertEqual(hd["type"], "command")
                         self.assertTrue(hd["command"].startswith("bash hooks/hallgoose-hook.sh antigravity "))
-                        self.assertLess(hd["timeout"], 31)
+                        # Pre-tool decisions stay well below the default. Stop also
+                        # needs room for the project's handoff check.
+                        if event == "PreToolUse":
+                            self.assertEqual(hd["timeout"], 15)
+                            self.assertLess(cli.DEFAULT_TIMEOUT, hd["timeout"])
+                        else:
+                            self.assertEqual(hd["timeout"], 60)
+                            self.assertLess(cli.STOP_TIMEOUT, hd["timeout"])
         m = re.compile(cfg["hallgoose-tools"]["PreToolUse"][0]["matcher"])
         for tool in ("run_command", "write_file", "edit_file", "invoke_subagent", "define_subagent", "call_mcp_tool", "mcp_github_x"):
             self.assertTrue(m.search(tool), tool)
