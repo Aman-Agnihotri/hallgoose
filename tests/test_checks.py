@@ -262,6 +262,25 @@ class StopStep(ProjectTest):
             cli.main(["hook", "claude", "stop", "--timeout", "2"])
             self.assertEqual(hook.call_args.args[-1], 2)
 
+    def test_tool_timeout_override_leaves_stop_budget_intact(self):
+        from hallgoose import cli
+        with patch.dict(os.environ, {"HALLGOOSE_TIMEOUT": "2"}), patch.object(cli, "hook") as hook:
+            for event, want in (("stop", 50), ("subagent-stop", 50), ("pre-tool", 2)):
+                cli.main(["hook", "claude", event])
+                self.assertEqual(hook.call_args.args[-1], want)
+
+    def test_project_check_reserves_time_for_cleanup(self):
+        from hallgoose import project
+        with patch.object(project.subprocess, "Popen") as popen:
+            with project.stop_budget(5), self.assertRaises(subprocess.TimeoutExpired):
+                project.run(".", "bash", "script", [], timeout=30)
+            popen.assert_not_called()
+            with project.stop_budget(20):
+                project.run(".", "bash", "script", [], timeout=30)
+            self.assertLessEqual(popen.return_value.wait.call_args.kwargs["timeout"], 14)
+            project.run(".", "bash", "script", [], timeout=30)
+            popen.return_value.wait.assert_called_with(timeout=30)
+
     def test_clean_branch_passes(self):
         git(self.p.root, "switch", "-q", "-c", "work/docs")
         self.p.write("docs/b.md", "x\n")

@@ -128,10 +128,33 @@ def check_kit(kit: Path) -> Path:
     return kit
 
 
+def _release(version: str, source: str) -> tuple[int, ...]:
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", version):
+        raise InstallError(f"cannot verify {source} version {version!r}. Expected major.minor.patch")
+    return tuple(map(int, version.split(".")))
+
+
 def kit_version(kit: Path) -> str:
-    text = (kit / "core" / "hallgoose" / "engine" / "hallgoose" / "__init__.py").read_text(encoding="utf-8")
-    m = re.search(r'__version__\s*=\s*"([^"]+)"', text)
-    return m.group(1) if m else "unknown"
+    path = kit / "core/hallgoose/engine/hallgoose/__init__.py"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise InstallError(f"cannot read kit version from {path}: {exc}") from exc
+    versions = re.findall(r'^__version__\s*=\s*"([^"]+)"\s*$', text, re.MULTILINE)
+    if len(versions) != 1:
+        raise InstallError(f"cannot verify kit version in {path}")
+    _release(versions[0], "kit")
+    return versions[0]
+
+
+def checked_kit_version(kit: Path, manifest: dict) -> str:
+    """Check both before handing off to a kit and when running its installer directly."""
+    installed = manifest.get("hallgoose_version")
+    incoming = kit_version(kit)
+    if _release(incoming, "kit") < _release(installed, "installed"):
+        raise InstallError(f"refusing to downgrade Hallgoose {installed} to {incoming}. "
+                           f"Use a kit at version {installed} or newer")
+    return incoming
 
 
 def _tree(src: Path, dest: str, owner: str, skip=()) -> list[Entry]:
@@ -1744,6 +1767,7 @@ def add(kit: Path, root: Path, harnesses: list[str], adopt: bool = False, dry_ru
     manifest = read_manifest(root)
     if manifest is None:
         raise InstallError("hallgoose is not installed here; use 'install'")
+    checked_kit_version(kit, manifest)
     plan = Plan(root)
     for h in harnesses:
         if h in manifest["packages"]:
@@ -1815,7 +1839,8 @@ def upgrade(kit: Path, root: Path, adopt: bool = False, dry_run: bool = False, o
     manifest = read_manifest(root)
     if manifest is None:
         raise InstallError("hallgoose is not installed here; use 'install'")
-    old_version = manifest.get("hallgoose_version", "unknown")
+    incoming = checked_kit_version(kit, manifest)
+    old_version = manifest["hallgoose_version"]
     plan = Plan(root)
     wanted: dict[str, set] = {}
     for pkg in [p for p in ("core", *HARNESSES) if p in manifest["packages"]]:
@@ -1832,7 +1857,7 @@ def upgrade(kit: Path, root: Path, adopt: bool = False, dry_run: bool = False, o
             _drop(plan, manifest, rel, owner, force=False, retire=True)
         elif rec.get("retired") and isinstance(rec.get("pending"), dict):
             plan.reports.append((rel, pending_diff(rel, rec, None)))
-    manifest["hallgoose_version"] = kit_version(kit)
+    manifest["hallgoose_version"] = incoming
     rc = _finish(plan, manifest, dry_run, out)
     if rc == 0 and not dry_run:
         changed = [n for n in plan.notes if not n.startswith(("record", "keep"))]
