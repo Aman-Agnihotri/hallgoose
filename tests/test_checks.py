@@ -200,6 +200,28 @@ class StopStep(ProjectTest):
     def stop(self, attempt=1, root=None):
         return self.p.guard({"kind": "stop", "attempt": attempt, "project_root": root or self.p.root})
 
+    @unittest.skipUnless(BASH, "needs bash")
+    def test_project_stop_opt_in(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"PATH": os.path.dirname(BASH) + os.pathsep + os.environ["PATH"]}):
+            script = "scripts/checks/project-rules.sh"
+            self.p.write(script, "exit 1\n")
+            self.assertEqual(self.stop()["decision"], "allow")
+            config = self.p.hg / "config.toml"
+            original = config.read_text(encoding="utf-8")
+            def configure(value):
+                config.write_text(original.replace("[enforcement]", "[enforcement]\nproject_stop = " + value),
+                                  encoding="utf-8")
+            configure('"yes"')
+            self.assertNotEqual(self.p.bin("check", "config").returncode, 0)
+            configure("true")
+            self.assertIn("Project checks failed", self.stop()["reason"])
+            self.assertEqual(self.stop(attempt=6)["decision"], "allow")
+            self.p.write(script, '[[ "$1" == --worktree && -n "$2" ]]\n')
+            self.assertEqual(self.stop()["decision"], "allow")
+            (Path(self.p.root) / script).unlink()
+            self.assertIn("Project verification requires", self.stop()["reason"])
+
     def test_clean_branch_passes(self):
         git(self.p.root, "switch", "-q", "-c", "work/docs")
         self.p.write("docs/b.md", "x\n")

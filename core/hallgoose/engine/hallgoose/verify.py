@@ -101,6 +101,20 @@ def run(request: dict, policy) -> V.Verdict:
                 first = r.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
                 problems.append(f"- bash -n failed for {rel}: {first[0] if first else 'syntax error'}")
 
+    if policy.project_stop:
+        script = Path(root) / "scripts" / "checks" / "project-rules.sh"
+        if not bash or not script.is_file():
+            problems.append("- Project verification requires bash and scripts/checks/project-rules.sh.")
+        else:
+            try:
+                result = subprocess.run([bash, str(script), "--worktree", base], cwd=root,
+                                        capture_output=True, timeout=5)
+                if result.returncode:
+                    problems.append("- Project checks failed. Run bash scripts/checks/project-rules.sh "
+                                    f"--worktree {base} for details.")
+            except (OSError, subprocess.TimeoutExpired):
+                problems.append("- Project verification could not finish. Check scripts/checks/project-rules.sh.")
+
     if problems:
         return _deny("\n".join(problems))
     return V.allow(rule="stop-checks")

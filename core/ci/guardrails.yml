@@ -75,5 +75,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          python -I .hallgoose/bin/hallgoose selftest --quiet
+          # Shared cases assert the shipped defaults. A project may deliberately deny more.
+          python -I .hallgoose/bin/hallgoose selftest --policy-dir .hallgoose/defaults --quiet
+          python -I .hallgoose/bin/hallgoose check config
           python -I .hallgoose/bin/hallgoose check ci --base "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" --head "$HEAD_SHA" --branch "$HEAD_REF"
