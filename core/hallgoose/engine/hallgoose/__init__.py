@@ -5,4 +5,4 @@ normalised JSON request and translate its verdict into the harness's format.
 Standard library only; Python 3.11 or newer (tomllib).
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

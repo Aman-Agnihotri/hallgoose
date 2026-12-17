@@ -7,9 +7,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from helpers import BASH, ProjectTest, git, rmtree, run
 
@@ -202,7 +204,6 @@ class StopStep(ProjectTest):
 
     @unittest.skipUnless(BASH, "needs bash")
     def test_project_stop_opt_in(self):
-        from unittest.mock import patch
         with patch.dict(os.environ, {"PATH": os.path.dirname(BASH) + os.pathsep + os.environ["PATH"]}):
             script = "scripts/checks/project-rules.sh"
             self.p.write(script, "exit 1\n")
@@ -221,6 +222,45 @@ class StopStep(ProjectTest):
             self.assertEqual(self.stop()["decision"], "allow")
             (Path(self.p.root) / script).unlink()
             self.assertIn("Project verification requires", self.stop()["reason"])
+
+    def test_project_stop_start_failures(self):
+        from hallgoose import verify, policy
+        root = self.p.root
+        pol = policy.load_policy(self.p.hg)
+        pol.project_stop = True
+        self.p.write("scripts/checks/project-rules.sh", "exit 0\n")
+        with patch.object(verify.shutil, "which", return_value=None):
+            self.assertIn("requires bash", verify.run({"project_root": root}, pol).reason)
+        with patch.object(verify.shutil, "which", return_value=BASH or "bash"), \
+                patch.object(verify.project, "run", side_effect=OSError):
+            self.assertIn("could not finish", verify.run({"project_root": root}, pol).reason)
+
+    @unittest.skipUnless(BASH, "needs bash")
+    def test_project_stop_terminates_background_children(self):
+        from hallgoose import verify, policy
+        root = self.p.root
+        pol = policy.load_policy(self.p.hg)
+        pol.project_stop = True
+        self.p.write("scripts/checks/project-rules.sh",
+                     "echo ready > started\n(sleep 3; echo orphan > leaked) &\nsleep 10\n")
+        with patch.object(verify, "PROJECT_TIMEOUT", 1), patch.object(verify.shutil, "which", return_value=BASH):
+            start = time.monotonic()
+            result = verify.run({"project_root": root}, pol)
+            self.assertLess(time.monotonic() - start, 8)
+        self.assertIn("could not finish (TimeoutExpired)", result.reason)
+        marker = Path(root) / "started"
+        self.assertTrue(marker.exists())
+        time.sleep(max(0, marker.stat().st_mtime + 3.5 - time.time()))
+        self.assertFalse((Path(root) / "leaked").exists())
+
+    def test_hook_watchdog_budget(self):
+        from hallgoose import cli
+        with patch.dict(os.environ, {"HALLGOOSE_TIMEOUT": ""}), patch.object(cli, "hook") as hook:
+            for event in ("stop", "subagent-stop", "pre-tool"):
+                cli.main(["hook", "claude", event])
+                self.assertEqual(hook.call_args.args[-1], 8 if event == "pre-tool" else 50)
+            cli.main(["hook", "claude", "stop", "--timeout", "2"])
+            self.assertEqual(hook.call_args.args[-1], 2)
 
     def test_clean_branch_passes(self):
         git(self.p.root, "switch", "-q", "-c", "work/docs")

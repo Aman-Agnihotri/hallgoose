@@ -108,6 +108,10 @@ class Workflow(unittest.TestCase):
         planner = self.new("orchestrator")
         architect = self.new("architect")
         reviewer = self.new("reviewer")
+        profile = tomllib.loads(profiles.path(reviewer).read_text(encoding="utf-8"))
+        permissions = profile["permissions"][profile["default_permissions"]]
+        self.assertIs(permissions["network"]["enabled"], False)
+        self.assertEqual(permissions["filesystem"], {":root": "read", str(self.area / "reviews"): "write"})
         packet = self.area / "packets/p1.md"
         self.write(planner, "claude", packet, True)
         packet.write_text("id: p1\nscope: pay\nimplementer: work/pay\n\nUpdate src/pay.py\n", encoding="utf-8")
@@ -212,6 +216,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.p.status(), "")
         state = load_state(self.root)
         standard, roots, wider = profiles.compile_profile(self.root, state, strict=False)
+        config = tomllib.loads(standard.decode())
+        self.assertIs(config["permissions"][config["default_permissions"]]["network"]["enabled"], False)
         self.assertEqual(dest.read_bytes(), standard)
         self.assertIn(self.root / "docs/work", roots)
         self.assertEqual(wider, ["docs/work/pay.md"])

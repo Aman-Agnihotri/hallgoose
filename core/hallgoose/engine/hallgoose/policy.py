@@ -31,7 +31,7 @@ def is_canary(rel: str) -> bool:
 # ---- Protected path categories (built in; config can only add to them) ----
 
 STATE_FILES = [".hallgoose/scope-active.txt", ".hallgoose/role-active.txt",
-               ".hallgoose/roles.local.toml",
+               ".hallgoose/roles.local.toml", ".claude/settings.local.json", ".agents/settings.local.json",
                # doctor's canary target: denied in every scope and mode, so a denied write proves the hook ran
                CANARY, CANARY + ".*"]
 GIT_INTERNALS = [".git", ".git/**"]
@@ -133,7 +133,7 @@ class Policy:
             if globs.match(p, rel):
                 return "never", p
         for p in STATE_FILES:
-            if globs.match(p, rel):
+            if globs.match(p, rel.casefold()):
                 return "never", p
         hit = globs.match_any(SECRET_GLOBS + self.extra_secrets, rel)
         if hit and not globs.match_any(SECRET_EXEMPT, rel):

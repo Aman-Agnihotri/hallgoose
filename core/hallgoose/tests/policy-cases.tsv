@@ -270,6 +270,10 @@ git-internals-blocked-in-tooling	standard	tooling	write	.git/hooks/pre-commit	de
 scope-state-blocked	standard	docs	write	.hallgoose/scope-active.txt	deny	hallgoose-state
 scope-state-blocked-in-tooling	standard	tooling	write	.hallgoose/scope-active.txt	deny	hallgoose-state
 roles-local-blocked-in-tooling	standard	tooling	write	.hallgoose/roles.local.toml	deny	hallgoose-state
+claude-local-settings-tooling	standard	tooling	write	.claude/settings.local.json	deny	hallgoose-state
+antigravity-local-settings-tooling	standard	tooling	write	.agents/settings.local.json	deny	hallgoose-state
+claude-local-settings-case	audit	tooling	write	.claude/Settings.Local.json	deny	hallgoose-state
+antigravity-local-settings-audit	audit	tooling	write	.agents/settings.local.json	deny	hallgoose-state
 engine-guard-file-blocked	standard	docs	write	.hallgoose/engine/hallgoose/engine.py	deny	guard-file
 checks-guard-file-blocked	standard	docs	write	scripts/checks/pre-commit.sh	deny	guard-file
 githooks-guard-file-blocked	standard	docs	write	.githooks/pre-commit	deny	guard-file

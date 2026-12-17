@@ -80,6 +80,7 @@ def compile_profile(root, state, strict=True):
             f'[permissions.{key}.filesystem]\n":root" = "read"\n')
     for target in writes:
         text += json.dumps(str(target)) + ' = "write"\n'
+    text += f'[permissions.{key}.network]\nenabled = false\n'
     return text.encode(), writes, wider
 
 
