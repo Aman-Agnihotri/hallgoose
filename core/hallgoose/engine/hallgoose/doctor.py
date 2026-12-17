@@ -24,7 +24,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import __version__, canary, exchange, gitutil, profiles, repo
+from . import __version__, canary, exchange, gitutil, profiles, project, repo
 from . import install as I
 from .policy import CANARY, load_policy, load_roles, load_state
 
@@ -155,51 +155,15 @@ def _version(cmds: list[str]) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- general checks
 
-def _is_wsl_bash(exe: str) -> bool:
-    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32").resolve()
-    try:
-        resolved = Path(exe).resolve()
-    except OSError:
-        resolved = Path(exe)
-    return system32 in resolved.parents or "windowsapps" in str(resolved).lower()
-
-
-def git_bash() -> str | None:
-    """Git Bash on Windows (next to git.exe or in the usual folders), never WSL's bash.exe."""
-    candidates = []
-    git_exe = shutil.which("git")
-    if git_exe:
-        top = Path(git_exe).resolve().parent.parent
-        for base in (top, top.parent):
-            candidates += [base / "bin" / "bash.exe", base / "usr" / "bin" / "bash.exe"]
-    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        root = os.environ.get(env)
-        if root:
-            for sub in (("Git",), ("Programs", "Git")):
-                candidates += [Path(root, *sub, "bin", "bash.exe")]
-    for c in candidates:
-        if c.is_file() and not _is_wsl_bash(str(c)):
-            return str(c)
-    return None
-
-
-def hook_bash() -> str | None:
-    """The bash doctor runs hook commands with: PATH's, unless that is WSL's on Windows."""
-    exe = shutil.which("bash")
-    if os.name == "nt" and (not exe or _is_wsl_bash(exe)):
-        return git_bash()
-    return exe
-
-
 def find_bash() -> tuple[str, str]:
     """(status, detail) for the bash a harness would start with 'bash ...'."""
     exe = shutil.which("bash")
-    if os.name == "nt" and exe and _is_wsl_bash(exe):
-        gb = git_bash()
+    if os.name == "nt" and exe and project.is_wsl_bash(exe):
+        gb = project.git_bash()
         return GAP, (f"'bash' on PATH is WSL's ({exe}), so a harness that runs 'bash' gets WSL"
                      + (f"; Git Bash is at {gb}" if gb else "; no Git Bash found"))
     if not exe:
-        gb = git_bash() if os.name == "nt" else None
+        gb = project.git_bash() if os.name == "nt" else None
         return GAP, "no bash on PATH, so the hook commands cannot start" + (f" (Git Bash is at {gb})" if gb else "")
     return OK, exe
 
@@ -436,7 +400,7 @@ def self_test(root: str, h: str) -> tuple[str, str, str]:
         if windows and h == "codex":
             p = subprocess.run(line, cwd=cwd, env=env, input=raw, capture_output=True, timeout=60, shell=True)
         else:
-            bash = hook_bash()
+            bash = project.bash_executable()
             if not bash:
                 return GAP, "bash is not on PATH", "install bash (Git Bash on Windows)"
             p = subprocess.run([bash, "-c", line], cwd=cwd, env=env, input=raw, capture_output=True, timeout=60)

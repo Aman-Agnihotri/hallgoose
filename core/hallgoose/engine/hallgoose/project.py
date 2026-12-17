@@ -1,5 +1,6 @@
 """Bound project checks without waiting for pipes inherited by grandchildren."""
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -9,6 +10,42 @@ from pathlib import Path
 
 
 _stop_deadline = ContextVar("stop_deadline", default=None)
+
+
+def is_wsl_bash(exe: str) -> bool:
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32").resolve()
+    try:
+        resolved = Path(exe).resolve()
+    except OSError:
+        resolved = Path(exe)
+    return system32 in resolved.parents or "windowsapps" in str(resolved).lower()
+
+
+def git_bash() -> str | None:
+    """Git Bash on Windows (next to git.exe or in the usual folders), never WSL's bash.exe."""
+    candidates = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        top = Path(git_exe).resolve().parent.parent
+        for base in (top, top.parent):
+            candidates += [base / "bin" / "bash.exe", base / "usr" / "bin" / "bash.exe"]
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        root = os.environ.get(env)
+        if root:
+            for sub in (("Git",), ("Programs", "Git")):
+                candidates += [Path(root, *sub, "bin", "bash.exe")]
+    for c in candidates:
+        if c.is_file() and not is_wsl_bash(str(c)):
+            return str(c)
+    return None
+
+
+def bash_executable() -> str | None:
+    """Resolve Bash for native script paths. WSL cannot open a Windows drive path."""
+    exe = shutil.which("bash")
+    if os.name == "nt" and (not exe or is_wsl_bash(exe)):
+        return git_bash()
+    return exe
 
 
 @contextmanager

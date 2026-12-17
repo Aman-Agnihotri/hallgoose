@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -87,9 +86,9 @@ def _project_rules(rep: Reporter, checks_dir: Path, args: list[str], root: str):
     script = checks_dir / "project-rules.sh"
     if not script.is_file():
         return
-    bash = shutil.which("bash")
+    bash = project.bash_executable()
     if not bash:
-        rep.block("scripts/checks/project-rules.sh exists but bash was not found.", "project rules")
+        rep.block("scripts/checks/project-rules.sh requires bash (Git Bash on Windows).", "project rules")
         return
     try:
         status = project.run(root, bash, script, args, timeout=120)

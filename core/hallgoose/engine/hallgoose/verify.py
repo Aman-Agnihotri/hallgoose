@@ -9,7 +9,6 @@ is installed) parses and changed shell scripts pass 'bash -n'.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -81,7 +80,7 @@ def run(request: dict, policy) -> V.Verdict:
         import yaml  # type: ignore
     except ImportError:
         yaml = None
-    bash = shutil.which("bash")
+    bash = project.bash_executable()
     for rel in sorted(changed):
         p = Path(root) / rel
         if not p.is_file():
@@ -96,7 +95,10 @@ def run(request: dict, policy) -> V.Verdict:
                 list(yaml.safe_load_all(p.read_text(encoding="utf-8")))
             except Exception as e:  # noqa: BLE001 - any parser error counts
                 problems.append(f"- YAML parse failed: {rel} ({str(e).splitlines()[0]})")
-        elif rel.endswith(".sh") and bash:
+        elif rel.endswith(".sh"):
+            if not bash:
+                problems.append(f"- Checking {rel} requires bash (Git Bash on Windows).")
+                continue
             r = subprocess.run([bash, "-n", str(p)], capture_output=True, timeout=30)
             if r.returncode != 0:
                 first = r.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
@@ -105,11 +107,12 @@ def run(request: dict, policy) -> V.Verdict:
     if policy.project_stop:
         script = Path(root) / "scripts" / "checks" / "project-rules.sh"
         if not bash or not script.is_file():
-            problems.append("- Project verification requires bash and scripts/checks/project-rules.sh.")
+            problems.append("- Project verification requires bash (Git Bash on Windows) and scripts/checks/project-rules.sh.")
         else:
             try:
-                if project.run(root, bash, script, ["--worktree", base], timeout=PROJECT_TIMEOUT, quiet=True):
-                    problems.append("- Project checks failed. Run bash scripts/checks/project-rules.sh "
+                status = project.run(root, bash, script, ["--worktree", base], timeout=PROJECT_TIMEOUT, quiet=True)
+                if status:
+                    problems.append(f"- Project checks failed (exit {status}). Run bash scripts/checks/project-rules.sh "
                                     f"--worktree {base} for details.")
             except (OSError, subprocess.TimeoutExpired) as exc:
                 problems.append(f"- Project verification could not finish ({type(exc).__name__}). "

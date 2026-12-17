@@ -26,6 +26,20 @@ class PreCommit(ProjectTest):
     def precommit(self):
         return self.p.bin("check", "pre-commit")
 
+    @unittest.skipUnless(os.name == "nt" and BASH, "needs Git Bash on Windows")
+    def test_project_rules_with_wsl_bash_first(self):
+        self.scope()
+        aliases = Path(self.p.tmp, "WindowsApps")
+        aliases.mkdir()
+        (aliases / "bash.exe").touch()
+        script = "scripts/checks/project-rules.sh"
+        with patch.dict(os.environ, {"PATH": str(aliases) + os.pathsep + os.environ["PATH"]}):
+            self.p.write(script, '[[ "$1" == --staged ]]\n')
+            result = self.precommit()
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.p.write(script, "exit 1\n")
+            self.assertIn("project rules failed", self.precommit().stdout)
+
     def test_locked_worktree_blocks_commits(self):
         self.p.write("docs/b.md", "x\n")
         git(self.p.root, "add", "docs/b.md")
@@ -229,11 +243,18 @@ class StopStep(ProjectTest):
         pol = policy.load_policy(self.p.hg)
         pol.project_stop = True
         self.p.write("scripts/checks/project-rules.sh", "exit 0\n")
-        with patch.object(verify.shutil, "which", return_value=None):
+        with patch.object(verify.project, "bash_executable", return_value=None):
             self.assertIn("requires bash", verify.run({"project_root": root}, pol).reason)
-        with patch.object(verify.shutil, "which", return_value=BASH or "bash"), \
+        with patch.object(verify.project, "bash_executable", return_value=BASH or "bash"), \
                 patch.object(verify.project, "run", side_effect=OSError):
             self.assertIn("could not finish", verify.run({"project_root": root}, pol).reason)
+
+    def test_no_compatible_bash_cannot_skip_shell_syntax_check(self):
+        from hallgoose import verify, policy
+        self.p.write("docs/check.sh", "exit 0\n")
+        with patch.object(verify.project, "bash_executable", return_value=None):
+            result = verify.run({"project_root": self.p.root}, policy.load_policy(self.p.hg))
+        self.assertIn("docs/check.sh requires bash", result.reason)
 
     @unittest.skipUnless(BASH, "needs bash")
     def test_project_stop_terminates_background_children(self):
@@ -243,7 +264,7 @@ class StopStep(ProjectTest):
         pol.project_stop = True
         self.p.write("scripts/checks/project-rules.sh",
                      "echo ready > started\n(sleep 3; echo orphan > leaked) &\nsleep 10\n")
-        with patch.object(verify, "PROJECT_TIMEOUT", 1), patch.object(verify.shutil, "which", return_value=BASH):
+        with patch.object(verify, "PROJECT_TIMEOUT", 1), patch.object(verify.project, "bash_executable", return_value=BASH):
             start = time.monotonic()
             result = verify.run({"project_root": root}, pol)
             self.assertLess(time.monotonic() - start, 8)
