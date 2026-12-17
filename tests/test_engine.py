@@ -26,6 +26,20 @@ class FailClosed(ProjectTest):
         for path in ("docs/../docs/a.txt", str(Path(self.p.root) / "docs/a.txt")):
             self.assertEqual(self.p.guard({"kind": "write", "paths": [path]})["decision"], "allow")
 
+    @unittest.skipUnless(os.name == "nt", "Win32 short names")
+    def test_actual_local_settings_short_name_after_shared_settings(self):
+        import ctypes
+        self.p.write(".hallgoose/scope-active.txt", "# hallgoose scope: tooling\n**\n")
+        self.p.write(".claude/settings.json", "{}")
+        self.p.write(".claude/settings.local.json", "{}")
+        target = Path(self.p.root) / ".claude/settings.local.json"
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(target), buf, len(buf))
+        if not n or Path(buf.value).name.lower() == target.name:
+            self.skipTest("8.3 aliases are disabled on this volume")
+        self.assertTrue(target.samefile(buf.value))
+        self.assertEqual(self.p.guard({"kind": "write", "paths": [buf.value]})["decision"], "deny")
+
     def test_invalid_json_is_denied(self):
         p = self.p.bin("guard", input="not json at all")
         v = json.loads(p.stdout)

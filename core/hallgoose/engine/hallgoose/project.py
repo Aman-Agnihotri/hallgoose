@@ -14,11 +14,11 @@ _stop_deadline = ContextVar("stop_deadline", default=None)
 @contextmanager
 def stop_budget(seconds):
     # Leave room for taskkill (3s), the final wait (2s) and the response.
-    token = _stop_deadline.set(time.monotonic() + seconds - 6)
+    previous = _stop_deadline.set(time.monotonic() + seconds - 6)
     try:
         yield
     finally:
-        _stop_deadline.reset(token)
+        _stop_deadline.reset(previous)
 
 
 def _terminate_tree(process):
