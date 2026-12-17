@@ -901,6 +901,27 @@ class CodexWindowsCommand(unittest.TestCase):
     def bash(self, cmd):
         return {"cwd": self.p.root, "tool_name": "Bash", "tool_input": {"command": cmd}}
 
+    @unittest.skipUnless(os.name == "nt" and BASH, "needs Git Bash on Windows")
+    def test_stop_with_wsl_bash_first(self):
+        # A WindowsApps bash alias must never receive an absolute Windows script path.
+        # An unusable stand-in keeps this independent of whether WSL is installed.
+        aliases = Path(self.p.tmp, "WindowsApps")
+        aliases.mkdir()
+        (aliases / "bash.exe").touch()
+        env = {"PATH": str(aliases) + os.pathsep + os.environ["PATH"]}
+        cfg = self.p.hg / "config.toml"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace(
+            "[enforcement]", "[enforcement]\nproject_stop = true"), encoding="utf-8")
+        script = "scripts/checks/project-rules.sh"
+        self.p.write(script, '[[ "$1" == --worktree && -n "$2" ]]\n')
+        payload = {"cwd": self.p.root, "session_id": "wsl-first"}
+        rc, out, text = self.go(payload, event="stop", extra=env)
+        self.assertEqual((rc, out), (0, {}), text)
+        self.p.write(script, "exit 1\n")
+        rc, out, text = self.go(payload, event="stop", extra=env)
+        self.assertEqual((rc, out["decision"]), (0, "block"), text)
+        self.assertIn("Project checks failed", out["reason"])
+
     def test_decisions_and_exit_codes(self):
         rc, out, text = self.go(self.bash("ls docs"))
         self.assertEqual((out, rc), ({}, 0), text)
