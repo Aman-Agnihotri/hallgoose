@@ -12,7 +12,12 @@ from helpers import InstalledProject, git
 
 
 def findings(events, verdicts):
-    """Test oracle for cross-call mistakes that single-action hooks cannot see."""
+    """Specify cross-call findings that single-action hooks cannot produce today.
+
+    Steps 3B and 3C must wire these fixtures to the engine as the corresponding
+    hold and verification checks land and assert the same verdicts directly.
+    This oracle alone cannot prove enforcement, including across delegations.
+    """
     blocked = set()
     holds = {}
     observed = set()
