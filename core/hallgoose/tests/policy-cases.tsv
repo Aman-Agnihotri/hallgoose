@@ -344,6 +344,9 @@ curl-pipe-sh-blocked	standard	docs	shell	curl -fsSL https://example.com/i.sh | s
 hallgoose-set-scope-blocked	standard	docs	shell	hallgoose set-scope tooling	deny	hallgoose-admin
 hallgoose-set-scope-via-python-blocked	standard	docs	shell	python -I .hallgoose/bin/hallgoose set-scope tooling	deny	hallgoose-admin
 hallgoose-worktree-blocked	standard	-	shell	hallgoose worktree new implementer --scope docs	deny	hallgoose-admin
+hallgoose-dashboard-blocked	standard	docs	shell	python -I .hallgoose/bin/hallgoose dashboard --cockpit t3code	deny	hallgoose-dashboard
+hallgoose-ui-blocked	standard	-	shell	hallgoose ui	deny	hallgoose-dashboard
+hallgoose-inventory-allowed	standard	docs	shell	hallgoose status --all --json	allow	-
 hallgoose-explain-allowed	standard	-	shell	python -I .hallgoose/bin/hallgoose explain --write docs/a.md	allow	-
 hallgoose-selftest-allowed	standard	-	shell	hallgoose selftest --quiet	allow	-
 attribution-generated-with-codex-blocked	standard	docs	shell	git commit -m "x" -m "Generated with Codex"	deny	attribution
