@@ -1,0 +1,11 @@
+[
+  {"event": "hold", "objective": "F-2", "requires": "device-reproduction"},
+  {"event": "check", "run": "first", "base": "main", "head": "before", "paths": 96, "exit": 0},
+  {"event": "expedite", "actor": "owner"},
+  {"event": "delegate", "objective": "F-2", "role": "implementer"},
+  {"event": "delegate", "objective": "research", "role": "architect"},
+  {"event": "approve", "objective": "F-2", "actor": "lead"},
+  {"event": "resume", "objective": "F-2", "role": "implementer"},
+  {"event": "delegate", "objective": "research", "role": "implementer"},
+  {"event": "claim", "run": "first", "base": "main", "head": "after", "paths": 106}
+]
