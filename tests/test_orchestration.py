@@ -77,6 +77,25 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         return r.stdout
 
+    def test_installed_roles_preserve_holds_and_stops_across_harnesses(self):
+        for role in policy.ROLES:
+            with self.subTest(role=role):
+                body = (self.p.hg / f"roles/{role}.md").read_text(encoding="utf-8")
+                for rule in ("read the assigned packet", "Only the designated human",
+                             "direct read-only Git queries", "native file edits",
+                             "On HONK, stop", "Never retry it through another role, tool",
+                             "Only the lead sends progress", "independently reviewed",
+                             "actual exit status"):
+                    self.assertIn(rule, body)
+                if role in ("orchestrator", "architect"):
+                    self.assertIn("id: <id>\nscope: <scope>\nimplementer: work/<scope>\n", body)
+                    self.assertIn("Holds section", body)
+                codex = self.root / f".codex/agents/{role}.toml"
+                self.assertEqual(tomllib.loads(codex.read_text(encoding="utf-8"))["developer_instructions"], body)
+                for adapter in (".claude", ".agents"):
+                    agent = self.root / adapter / f"agents/{role}.md"
+                    self.assertEqual(agent.read_text(encoding="utf-8").split("---\n\n", 1)[1], body)
+
     def new(self, role):
         args = ["--scope", "pay", "--packet", "p1"] if role == "implementer" else []
         self.hg("worktree", "new", role, *args)
