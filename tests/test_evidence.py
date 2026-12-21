@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -133,6 +134,142 @@ class Evidence(ProjectTest):
         self.assertEqual(self.call(), 0)
         self.p.write("scripts/checks/extra.py", "# ignored check input\n")
         self.assertEqual(self.show()["verdict"], "stale")
+
+    def test_alternate_index_cannot_hide_staging(self):
+        self.assertEqual(self.call(), 0)
+        alt = shutil.copyfile(Path(self.root, ".git/index"), Path(self.p.tmp, "alternate"))
+        self.p.write("docs/a.md", "staged only\n")
+        git(self.root, "add", "docs/a.md")
+        self.p.write("docs/a.md", "hello\n")
+        env = {"GIT_INDEX_FILE": str(alt)}
+        self.assertTrue(self.show()["reasons"])
+        self.assertEqual(self.show(env=env)["verdict"], "unverified")
+        self.assertEqual(self.record(env=env).returncode, 2)
+        self.assertEqual(len(list(self.directory.iterdir())), 1)
+
+    def test_hidden_index_entries(self):
+        self.assertEqual(self.call(), 0)
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                git(self.root, "update-index", "--" + flag, "docs/a.md")
+                self.p.write("docs/a.md", "hidden change\n")
+                try:
+                    self.assertEqual(self.show()["verdict"], "unverified")
+                    self.assertEqual(self.record().returncode, 2)
+                finally:
+                    self.p.write("docs/a.md", "hello\n")
+                    git(self.root, "update-index", "--no-" + flag, "docs/a.md")
+
+    def test_replaced_base_cannot_hide_scope_failure(self):
+        self.p.write("apps/private.txt", "outside scope\n")
+        git(self.root, "add", "apps")
+        git(self.root, "commit", "-m", "app")
+        tree = git(self.root, "rev-parse", "HEAD^{tree}").stdout.strip()
+        substitute = git(self.root, "commit-tree", tree, "-m", "replacement").stdout.strip()
+        git(self.root, "replace", self.base, substitute)
+        self.assertFalse(git(self.root, "diff", "--name-only", self.base, "HEAD").stdout)
+        out = self.record()
+        git(self.root, "replace", "-d", self.base)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertEqual(self.show()["verdict"], "failed")
+
+    def test_branch_with_same_named_tag(self):
+        git(self.root, "tag", "work/docs", self.base)
+        self.args[-1] = "heads/work/docs"
+        self.assertEqual(self.record().returncode, 2)
+        self.assertFalse(self.directory.exists())
+        self.args[-1] = "work/docs"
+        self.assertEqual(self.record().returncode, 0)
+        self.assertEqual(self.show()["verdict"], "current local pass")
+        self.p.write("apps/private.txt", "outside scope\n")
+        git(self.root, "add", "apps")
+        git(self.root, "commit", "-m", "app")
+        self.assertEqual(self.record().returncode, 1)
+        self.assertEqual(self.show()["verdict"], "failed")
+
+    def test_missing_promised_tree_stays_offline(self):
+        # Keep the candidate complete. Only the base tree needs the local promisor.
+        self.p.write("docs/a.md", "candidate\n")
+        git(self.root, "commit", "-am", "edit docs")
+        self.assertEqual(self.record().returncode, 0)
+        remote = Path(self.p.tmp, "source.git")
+        git(self.root, "clone", "--bare", "--no-hardlinks", ".", str(remote))
+        git(remote, "config", "uploadpack.allowFilter", "true")
+        git(self.root, "remote", "add", "origin", remote.as_uri())
+        git(self.root, "config", "remote.origin.promisor", "true")
+        git(self.root, "config", "remote.origin.partialclonefilter", "tree:0")
+        oid = git(self.root, "rev-parse", "main^{tree}").stdout.strip()
+        obj = Path(self.root, ".git/objects", oid[:2], oid[2:])
+        obj.rename(Path(self.p.tmp, "withheld-tree"))
+        trace = Path(self.p.tmp, "trace.json")
+        result = self.show(env={"GIT_TRACE2_EVENT": trace.as_posix(), "GIT_NO_LAZY_FETCH": "0"})
+        children = [e["argv"] for e in map(json.loads, trace.read_bytes().splitlines())
+                    if e["event"] == "child_start"]
+        self.assertFalse(any("fetch" in c for c in children), children)
+        self.assertEqual(result["verdict"], "unverified")
+        probe = git(self.root, "--no-lazy-fetch", "cat-file", "-e", oid, check=False)
+        self.assertNotEqual(probe.returncode, 0)
+
+    def test_invalid_chronology_and_tied_starts(self):
+        self.assertEqual(self.call(), 0)
+        folder, = self.directory.iterdir()
+        path = folder / "result.json"
+        data = json.loads(path.read_bytes())
+        for stamp in ("2000-01-01T00:00:00.000000+00:00", data["finished"].replace("+00:00", "Z")):
+            with self.subTest(stamp=stamp):
+                path.write_text(json.dumps(dict(data, finished=stamp)))
+                self.assertEqual(self.show()["verdict"], "unverified")
+        path.write_text(json.dumps(data))
+        with patch.object(E, "_utc", return_value=data["started"]):
+            self.assertEqual(self.call(), 0)
+        self.assertEqual(self.show()["verdict"], "unverified")
+        self.assertEqual(self.show(folder.name)["verdict"], "current local pass")
+
+    def test_success_dirtying_checkout_stays_unverified(self):
+        def dirty(*args, observation, **kwargs):
+            observation.update(project="absent")
+            self.p.write("untracked", "left by check")
+            return 0
+
+        with patch.object(checks, "ci", dirty):
+            self.assertEqual(self.call(), 0)
+        item = self.show()
+        self.assertTrue(item["after"]["untracked"])
+        self.assertEqual((item["exit"], item["verdict"]), (0, "unverified"))
+
+    def test_clock_rollback_leaves_only_start(self):
+        with patch.object(E, "_utc", side_effect=[E._utc(), "2000-01-01T00:00:00.000000+00:00"]):
+            self.assertEqual(self.call(), 3)
+        item = self.show()
+        self.assertEqual(item["verdict"], "unverified")
+        self.assertNotIn("finished", item)
+
+    def test_real_linked_evidence_directory(self):
+        self.assertEqual(self.call(), 0)
+        target = Path(self.p.tmp, "redirect")
+        self.directory.rename(target)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(self.directory))
+        else:
+            self.directory.symlink_to(target, target_is_directory=True)
+        self.assertEqual(self.show()["verdict"], "unverified")
+        self.assertEqual(self.record().returncode, 2)
+        self.assertEqual(len(list(target.iterdir())), 1)
+
+    @unittest.skipUnless(BASH, "needs bash")
+    def test_git_environment_is_scoped_to_evidence(self):
+        script = "scripts/checks/project-rules.sh"
+        self.p.write(script, 'test "$GIT_NO_REPLACE_OBJECTS" = 1 && test "$GIT_NO_LAZY_FETCH" = 1\n')
+        git(self.root, "switch", "-c", "feature")
+        git(self.root, "add", script)
+        git(self.root, "commit", "-m", "project rule")
+        self.args[-1] = "feature"
+        env = {"GIT_NO_REPLACE_OBJECTS": "0", "GIT_NO_LAZY_FETCH": "0"}
+        self.assertEqual(self.record(env=env).returncode, 0)
+        self.assertEqual(self.show()["project_exit"], 0)
+        self.assertEqual(self.p.bin("check", "ci", *self.args, env=env).returncode, 1)
+        self.assertIsNone(E.G.project_env())
 
     def test_same_tree_new_commit_and_policy_tip(self):
         self.p.write(".hallgoose/scopes/docs.txt", "docs/**\n")

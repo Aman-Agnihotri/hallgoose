@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -12,14 +14,45 @@ class GitError(RuntimeError):
     pass
 
 
-def git(root: str, *args: str, check: bool = True, text: bool = True, env: dict | None = None) -> str:
+_evidence = ContextVar("evidence_git", default=False)
+
+
+@contextmanager
+def evidence_git():
+    """Scope the Git view to one evidence operation, including nested CI checks."""
+    token = _evidence.set(True)
+    try:
+        yield
+    finally:
+        _evidence.reset(token)
+
+
+def git_env(env=None):
     e = os.environ.copy()
     for k in ("GIT_DIR", "GIT_WORK_TREE"):
         e.pop(k, None)
     if env:
         e.update(env)
+    if _evidence.get():
+        if "GIT_INDEX_FILE" in e:
+            raise GitError("evidence requires the worktree's default index")
+        e.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    return e
+
+
+def project_env():
+    return git_env() if _evidence.get() else None
+
+
+def _command(root, args):
+    # Require Git to recognize the option. Old Git may silently ignore an env var.
+    flags = ["--no-lazy-fetch"] if _evidence.get() else []
+    return ["git", *flags, "-C", str(root), *args]
+
+
+def git(root: str, *args: str, check: bool = True, text: bool = True, env: dict | None = None) -> str:
     try:
-        p = subprocess.run(["git", "-C", root, *args], capture_output=True, env=e, timeout=60)
+        p = subprocess.run(_command(root, args), capture_output=True, env=git_env(env), timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitError(f"git {' '.join(args)}: {exc}") from exc
     if check and p.returncode != 0:
@@ -35,15 +68,10 @@ def run(root: str, *args: str, env: dict | None = None, timeout: int = 60, input
     turns a folder named cafe-with-an-accent into mojibake. Never raises: a git that cannot
     start gives code 127.
     """
-    e = os.environ.copy()
-    for k in ("GIT_DIR", "GIT_WORK_TREE"):
-        e.pop(k, None)
-    if env:
-        e.update(env)
     try:
-        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=e, timeout=timeout,
+        p = subprocess.run(_command(root, args), capture_output=True, env=git_env(env), timeout=timeout,
                            input=input if input is not None else b"")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (GitError, OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)
     return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace").strip()
 

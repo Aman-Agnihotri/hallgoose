@@ -23,6 +23,10 @@ LIMIT = 16384
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, OverflowError)
 
 
+class IndexUnavailable(ValueError):
+    pass
+
+
 def _require(ok):
     if not ok:
         raise ValueError("invalid evidence")
@@ -30,6 +34,12 @@ def _require(ok):
 
 def _utc():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _timestamp(value):
+    stamp = datetime.fromisoformat(value)
+    _require(stamp.tzinfo == timezone.utc and stamp.isoformat(timespec="microseconds") == value)
+    return stamp
 
 
 def compare(check, base, head):
@@ -60,6 +70,10 @@ def _status(root):
     _require(code in (0, 1))
     for key in keys.splitlines():
         args.extend(["-c", key + ("=false" if key.endswith(".required") else "=")])
+    # Lowercase tags mark assume-unchanged. S (or s) marks skip-worktree.
+    entries = G.git(root, *args, "ls-files", "-v", "-z")
+    if any(entry[0] != "H" for entry in G.z_list(entries)):
+        raise IndexUnavailable("Evidence needs a normal index without hidden or unmerged entries.")
     raw = G.git(root, *args, "status", "--porcelain=v1", "-z", "--no-renames",
                 "--untracked-files=normal", "--ignore-submodules=none")
     flags = [item[:2] for item in G.z_list(raw)]
@@ -90,6 +104,15 @@ def _fingerprint(directory, *, engine=False):
     return digest.hexdigest()
 
 
+def _branch(root):
+    # --short can add "heads/" when a tag and branch have the same name.
+    code, ref, _ = G.run(root, "symbolic-ref", "-q", "HEAD")
+    if code == 1:
+        return ""  # detached
+    _require(code == 0 and ref.startswith("refs/heads/"))
+    return ref.strip().removeprefix("refs/heads/")
+
+
 def _snapshot(root, base, head):
     override = os.environ.get("HALLGOOSE_CI_BASE_SHA")
     tip = base if override is None else override
@@ -102,7 +125,7 @@ def _snapshot(root, base, head):
     if all(t.startswith("040000 tree ") for t in trees):
         comparison = "same" if trees[0] == trees[1] else "different"
     return dict(clone=repo.repo_id(root), worktree=worktree_key(root), version=__version__,
-                platform=os.name, branch=G.current_branch(root), base=base, head=head,
+                platform=os.name, branch=_branch(root), base=base, head=head,
                 checkout=_resolve(root, "HEAD"), tree=G.git(root, "rev-parse", head + "^{tree}").strip(),
                 tip=tip, tip_source="base" if override is None else "environment",
                 policy_source=SOURCE, policy_comparison=comparison,
@@ -174,8 +197,7 @@ def _start(folder):
     _require(set(start) == {"schema", "run", "check", "started", "before", "remote"})
     _require(type(start["schema"]) is int and start["schema"] == 1 and start["check"] == "ci")
     _require(start["run"] == folder.name)
-    stamp = datetime.fromisoformat(start["started"])
-    _require(stamp.tzinfo == timezone.utc and stamp.isoformat(timespec="microseconds") == start["started"])
+    _timestamp(start["started"])
     ref = start["remote"]
     _require(ref is None or (isinstance(ref, str) and ref.startswith("refs/remotes/")
                              and len(ref) <= 512 and ref.isprintable()))
@@ -205,7 +227,7 @@ def _load(directory, run):
     _validate_snapshot(result["before"])
     if result["after"] is not None:
         _validate_snapshot(result["after"])
-    _require(datetime.fromisoformat(result["finished"]).tzinfo == timezone.utc)
+    _require(_timestamp(result["finished"]) >= _timestamp(start["started"]))
     _require(type(result["elapsed_ms"]) is int and result["elapsed_ms"] >= 0)
     code, project, status = result["exit"], result["project"], result["project_exit"]
     _require(code is None or (type(code) is int and code in (0, 1, 2)))
@@ -289,8 +311,11 @@ def _display(start, result, assessment, as_json):
         print("  " + reason)
 
 
+@G.evidence_git()
 def record(base, head, branch):
     try:
+        if "GIT_INDEX_FILE" in os.environ:
+            raise IndexUnavailable("Evidence cannot use GIT_INDEX_FILE.")
         root = checks._toplevel(None)
         b, h = _resolve(root, base), _resolve(root, head)
         if os.environ.get("HALLGOOSE_CI_BASE_SHA", b) != b:
@@ -307,6 +332,9 @@ def record(base, head, branch):
         folder = _directory(root) / run
         folder.mkdir(mode=0o700, parents=True, exist_ok=False)
         _publish(folder, "start.json", start)
+    except IndexUnavailable as exc:
+        print(f"{exc} Check did not run.")
+        return 2
     except ERRORS as exc:
         print(f"Evidence preflight or start failed ({type(exc).__name__}). Check did not run.")
         return 2
@@ -329,6 +357,9 @@ def record(base, head, branch):
         after = None
     result = dict(start, after=after, exit=code, finished=finished, elapsed_ms=elapsed, **observation)
     try:
+        if _timestamp(finished) < _timestamp(start["started"]):
+            print("Clock moved backwards. Leaving the start incomplete.")
+            raise ValueError("invalid completion time")
         _require(folder.parent == _directory(root) and _start(folder) == start)
         _publish(folder, "result.json", result)
     except ERRORS as exc:
@@ -340,6 +371,7 @@ def record(base, head, branch):
     return 2 if code is None else code
 
 
+@G.evidence_git()
 def show(run, base, head, branch, as_json):
     try:
         root = checks._toplevel(None)

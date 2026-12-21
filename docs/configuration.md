@@ -127,6 +127,12 @@ Replace `latest` with the printed run ID for a historical attempt. Add `--json` 
 
 The checker receives resolved commit IDs. A current local pass requires a clean, stable checkout on the requested branch and candidate, matching base, tip, tree, policy, engine and checks, and an observed zero exit. Dirty includes staged, unstaged and non-ignored untracked changes. Two snapshots cannot detect a temporary edit between them or prove the absence of ignored inputs. The reader runs local Git inspection without invoking project checks or fetching. It rechecks the recorded remote-tracking base even when asked about an old SHA. If it moved or disappeared, fetch yourself and run a fresh check. A local ref can lag the server.
 
+**Git view.** Both evidence commands require Git with `--no-lazy-fetch` support. Hallgoose disables replacement objects and lazy fetching for its Git inspection and recorded comparison. A missing required object leaves the result unverified. Obtain missing objects separately before recording again. Project scripts inherit the Git settings during recording but can run arbitrary code. Ordinary unrecorded checks keep their existing environment. Branch identity comes from the full symbolic HEAD under `refs/heads/`. Use `work/docs` even when a tag has the same name.
+
+**Index.** Use the worktree's default index. A set `GIT_INDEX_FILE`, unmerged entries, assume-unchanged or skip-worktree flags prevent verification. This includes sparse checkouts with skipped files. Recording stops at preflight with exit 2 and inspection returns unverified. Choose a complete checkout before running again. Hallgoose does not change index flags. Cleanliness describes Git's observations at snapshot time, without guarantees about ignored files or concurrent changes.
+
+**Clock.** Start and finish use canonical UTC timestamps with six fractional digits and a `+00:00` offset. A completion earlier than its start is invalid. If the clock moves backwards past the start during a run, Hallgoose leaves the attempt incomplete and applies the completion failure codes below. Correct the clock and repeat the check. Tied latest starts are ambiguous. Inspect a particular attempt by ID.
+
 | Exit | Recorded check |
 | --- | --- |
 | 0 | Check returned zero and completion was saved. Read the separate freshness verdict. |

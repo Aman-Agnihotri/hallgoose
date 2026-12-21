@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from . import gitutil as G
+
 
 _stop_deadline = ContextVar("stop_deadline", default=None)
 
@@ -80,7 +82,7 @@ def run(root, bash, script, args, *, timeout, quiet=False):
     if deadline is not None and time.monotonic() >= deadline:
         raise subprocess.TimeoutExpired(str(script), timeout)
     output = subprocess.DEVNULL if quiet else None
-    process = subprocess.Popen([bash, str(script), *args], cwd=root, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen([bash, str(script), *args], cwd=root, env=G.project_env(), stdin=subprocess.DEVNULL,
                                stdout=output, stderr=output, start_new_session=os.name != "nt")
     try:
         if deadline is not None:

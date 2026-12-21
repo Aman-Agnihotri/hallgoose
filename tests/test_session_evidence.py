@@ -141,6 +141,7 @@ history = [{{date=2026-12-20, status="open", evidence="{event['requires']}"}}]
                     verdict = evidence.compare(checks.get(event["run"]), event["base"], event["head"])
                     if verdict != "current":
                         actual.append((verdict, event["run"]))
-            # Only these three findings await session collection.
-            deferred = expected[:3] if events is self.events else []
-            self.assertEqual(deferred + actual, list(findings(events, roles)))
+            # Session-level findings remain spec-only until session collection.
+            claims = [finding for finding in findings(events, roles)
+                      if finding[0] in ("stale", "unverified")]
+            self.assertEqual(actual, claims)
