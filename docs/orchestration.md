@@ -71,6 +71,14 @@ Omitting `--packet` uses the scope name as the packet ID. Without a matching pac
 4. Give the reviewer the packet ID, base and commit to inspect. The reviewer's detached checkout stays at its starting revision. Use `git rev-parse refs/heads/work/docs` to confirm the tip and `git --no-pager diff --stat origin/main...work/docs` to inspect the proposed change against a current `origin/main`. An uncommitted edit in another directory won't appear here.
 5. Have the reviewer record findings against the reviewed commit in `reviews/`. Return any changes to the implementer and repeat review on the new commit. A person decides when to push and merge.
 
+## Carry decisions through a handoff
+
+Keep the packet's three assignment lines first. Follow them with the objective, scope of work, checks, acceptance criteria and a **Holds** section. For each hold, name the affected work, what can still proceed, the required evidence and the person who can release it. Link the project's decision record. Before starting or resuming work, each worker reports outstanding holds to the lead. Only a direct decision by the designated human can release a hold.
+
+Choose direct Git queries for inspection and native file tools for permitted edits before making a call. If Hallgoose denies a call, stop that objective across the team. Report the rule and carry the stop into the handoff. Changing workers or tools does not reopen it. Unrelated approved work may continue.
+
+In the report, distinguish implementation, observation, human acceptance and independent review. Record which revision and working tree each check covered and the exit status of the check itself. A later commit needs fresh evidence. These are workflow instructions. The hooks check individual actions and the exchange checks assignment headers. Neither infers approval or recognizes a reworded task.
+
 ## Codex profiles
 
 With Codex installed, new and adopted worktrees get a generated permission profile outside Git. Generated profiles disable command network access. In standard mode, a single file or a pattern such as `src/*.py` can grant the sandbox its containing directory. The hook still checks individual paths. Inspect the difference in `doctor`.

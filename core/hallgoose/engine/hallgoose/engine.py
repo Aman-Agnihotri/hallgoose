@@ -17,7 +17,7 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, exchange, globs, mcp_actions, repo
+from . import audit, exchange, globs, holds, mcp_actions, repo
 from . import verdict as V
 from .paths import Resolver
 from .policy import TOOLING_SCOPE, is_canary, Policy, WorktreeState, load_policy, load_state
@@ -46,7 +46,7 @@ class Context:
     def resolve(self, raw: str):
         return self.resolver.resolve(raw)
 
-    def check_target(self, label: str, raw: str) -> V.Verdict | None:
+    def check_target(self, label: str, raw: str, *, snapshot=False) -> V.Verdict | None:
         """None when the write may go ahead, else the deny."""
         r = self.resolve(raw)
         if r.kind == "exchange":
@@ -77,6 +77,11 @@ class Context:
                           V.GUARD, src, [rel])
         if cat == "secret":
             return V.deny("secret-file", f"'{rel}' is a secret file; agents may never write it, in any scope or mode.", V.SECRET, src, [rel])
+        if not snapshot and holds.migration(rel):
+            try:
+                holds.live(self.root, pol.migration_register, rel, shell=self.request.get("kind") == "shell")
+            except holds.ERRORS as exc:
+                return V.deny("migration-hold", str(exc), V.GUARD, pol.migration_register or holds.CONFIG, [rel])
         if cat in ("policy", "guard"):
             if st.scope == TOOLING_SCOPE and globs.match_any(st.globs, rel):
                 return None

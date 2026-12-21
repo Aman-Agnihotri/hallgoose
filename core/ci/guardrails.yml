@@ -52,6 +52,8 @@ jobs:
         env:
           HG: ${{ steps.trusted.outputs.hg }}
           DIFF_BASE: ${{ steps.trusted.outputs.diff_base }}
+          # Read the register directly from this Git tree, never the PR checkout.
+          HALLGOOSE_CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python -I "$HG/bin/hallgoose" check ci --base "$DIFF_BASE" --head "$HEAD_SHA" --branch "$HEAD_REF" --policy-dir "$HG"
@@ -71,6 +73,7 @@ jobs:
           python-version: "3.12"
       - name: Selftest and check with this pull request's own checker
         env:
+          HALLGOOSE_CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
