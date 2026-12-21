@@ -155,6 +155,55 @@ class Evidence(ProjectTest):
         git(self.root, "symbolic-ref", "--delete", prefix + "HEAD")
         self.assertEqual(self.show()["verdict"], "unverified")
 
+    def test_remote_alias_spelling_and_conversion(self):
+        prefix = "refs/remotes/origin/"
+        git(self.root, "update-ref", prefix + "main", self.base)
+        git(self.root, "update-ref", prefix + "next", self.base)
+        git(self.root, "symbolic-ref", prefix + "HEAD", prefix + "main")
+        # Exercise the filesystem's actual lookup rules, including Windows loose refs.
+        for name in ("origin/head", "remotes/origin/Head", prefix + "hEAD"):
+            with self.subTest(name=name):
+                self.args[1] = name
+                out = self.record()
+                self.assertEqual(out.returncode, 2, out.stdout)
+                self.assertFalse(self.directory.exists())
+        self.args[1] = "origin/main"
+        self.assertEqual(self.record().returncode, 0)
+        item = self.show()
+        self.assertEqual(item["verdict"], "current local pass")
+        # Convert an accepted direct ref to an alias with the same commit.
+        git(self.root, "symbolic-ref", prefix + "main", prefix + "next")
+        self.args[1] = self.base
+        for run in ("latest", item["run"]):
+            self.assertEqual(self.show(run)["verdict"], "unverified")
+
+    def test_ambiguous_remote_base(self):
+        ref = "refs/remotes/origin/main"
+        git(self.root, "update-ref", ref, self.base)
+        git(self.root, "tag", "origin/main", self.head)
+        git(self.root, "config", "core.warnAmbiguousRefs", "false")
+        self.args[1] = "origin/main"
+        self.assertEqual(self.record().returncode, 2)
+        self.assertFalse(self.directory.exists())
+        self.args[1] = ref
+        self.assertEqual(self.record().returncode, 0)
+        self.assertEqual(self.show()["remote"], ref)
+
+    @unittest.skipUnless(BASH, "needs bash")
+    def test_exact_recorded_worktree(self):
+        # Windows trims ordinary spaces from filenames but supports a no-break space.
+        candidate = self.root + ("\u00a0" if os.name == "nt" else " ")
+        git(self.root, "worktree", "add", "-b", "feature", candidate, "HEAD")
+        script = "scripts/checks/project-rules.sh"
+        Path(candidate, script).write_bytes(b"exit 17\n")
+        git(candidate, "add", script)
+        git(candidate, "commit", "-m", "failing project check")
+        self.args[-1] = "feature"
+        out = self.record(cwd=candidate)
+        item = self.show(cwd=candidate)
+        self.assertEqual((out.returncode, item["verdict"], item["project_exit"]),
+                         (1, "failed", 17), out.stdout)
+
     def test_replacement_clone_at_same_path(self):
         self.assertEqual(self.call(), 0)
         old = self.show()["run"]
@@ -479,6 +528,48 @@ class Evidence(ProjectTest):
         for value in (True, 0, 3, 2.0):
             path.write_text(json.dumps(dict(data, sequence=value)))
             self.assertEqual(self.show()["verdict"], "unverified")
+
+    def _overlapping_read(self, interrupt):
+        # Pause A just before publication, then pause latest after selecting A.
+        publish, iterdir = E._publish, Path.iterdir
+        pending = []
+
+        def defer(folder, name, data):
+            if name == "result.json":
+                pending.append((folder, name, data))
+            else:
+                publish(folder, name, data)
+
+        with patch.object(E, "_publish", defer):
+            self.assertEqual(self.call(), 0)
+        first, = pending
+
+        def resume(folder):
+            if pending and folder == first[0]:
+                pending.pop()
+                with patch.object(checks, "ci", return_value=1,
+                                  side_effect=KeyboardInterrupt if interrupt else None):
+                    if interrupt:
+                        with self.assertRaises(KeyboardInterrupt):
+                            self.call()
+                    else:
+                        self.assertEqual(self.call(), 1)
+                publish(*first)
+            return iterdir(folder)
+
+        out = io.StringIO()
+        with patch.object(Path, "iterdir", resume), contextlib.chdir(self.root), contextlib.redirect_stdout(out):
+            code = E.show("latest", "main", "HEAD", "work/docs", True)
+        self.assertFalse(pending)
+        self.assertEqual((code, json.loads(out.getvalue())["verdict"]), (1, "unverified"))
+        self.assertEqual(self.show(first[2]["run"])["verdict"], "current local pass")
+        self.assertEqual(self.show()["verdict"], "unverified" if interrupt else "failed")
+
+    def test_overlapping_read_failure(self):
+        self._overlapping_read(False)
+
+    def test_overlapping_read_interruption(self):
+        self._overlapping_read(True)
 
     def test_reverse_completion_and_sequence_exhaustion(self):
         def late_pass(*args, observation, **kwargs):

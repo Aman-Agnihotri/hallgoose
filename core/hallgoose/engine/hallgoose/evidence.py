@@ -116,15 +116,21 @@ def _remote(root, name):
         candidates.add("refs/" + name)
     if name.startswith("refs/remotes/"):
         candidates.add(name)
-    refs = G.git(root, "for-each-ref", "--format=%(refname) %(symref)", "--", *sorted(candidates),
-                 text=False).decode("utf-8")
-    for line in refs.splitlines():
-        alias, _, target = line.partition(" ")
-        if alias in candidates and target:
-            raise EvidenceUnavailable("Use a direct remote-tracking base such as origin/main, or its full SHA.")
-    ref = G.git(root, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name,
-                text=False).decode("utf-8").strip()
+    # Let Git look up each spelling. Enumeration can miss a differently cased loose ref.
+    diagnostic = "Use a direct remote-tracking base such as origin/main, or its full SHA."
+    for candidate in sorted(candidates):
+        code, _, _ = G.run(root, "symbolic-ref", "-q", "--no-recurse", candidate)
+        if code != 1:  # 0 means symbolic. Only 1 means non-symbolic or absent.
+            raise EvidenceUnavailable(diagnostic)
+    code, ref, error = G.run(root, "-c", "core.warnAmbiguousRefs=true", "rev-parse",
+                             "--symbolic-full-name", "--verify", "--end-of-options", name)
+    # Ambiguity can produce empty stdout and exit zero. A pinned SHA normally prints nothing.
+    if code or (not ref and error) or "\ufffd" in ref:
+        raise EvidenceUnavailable(diagnostic)
+    ref = ref.removesuffix("\n")
     _require(len(ref) <= 512 and (not ref or ref.isprintable()))
+    if ref.lower().startswith("refs/remotes/") and ref not in candidates:
+        raise EvidenceUnavailable(diagnostic)
     return ref if ref.startswith("refs/remotes/") else None
 
 
@@ -308,6 +314,12 @@ def _load(directory, run):
         return start, None
     _require(files == {"start.json", "result.json"})
     result = _read(folder / "result.json")
+    if run == "latest":
+        # A later attempt may have reserved its slot before this result was published.
+        # Count even empty slots. Fixed-width hex names sort in reservation order.
+        newest = max(p.name for p in directory.iterdir())
+        if newest != folder.name:
+            raise EvidenceUnavailable("Latest attempt changed during inspection. Check again.")
     _require(set(result) == set(start) | {"finished", "elapsed_ms", "exit", "project", "project_exit", "after"})
     _require(type(result["schema"]) is int and type(result["sequence"]) is int)
     _require(all(result[k] == v for k, v in start.items()))

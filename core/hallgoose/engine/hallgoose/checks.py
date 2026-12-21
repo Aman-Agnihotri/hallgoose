@@ -216,7 +216,8 @@ def commit_msg(path: str, repo: str | None = None) -> int:
 def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: str | None = None,
        *, observation: dict | None = None) -> int:
     rep = Reporter()
-    root = _toplevel(repo)
+    # Evidence already verified the exact root. Rediscovery can trim a real path suffix.
+    root = repo if observation is not None and repo is not None else _toplevel(repo)
     pd = Path(policy_dir) if policy_dir else Path(root) / ".hallgoose"
     policy = load_policy(pd)
     if policy.errors:
