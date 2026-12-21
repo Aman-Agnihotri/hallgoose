@@ -19,7 +19,7 @@ import subprocess
 from pathlib import Path
 
 from . import gitutil as G
-from . import project, secrets
+from . import holds, project, secrets
 from .engine import Context
 from .policy import (PolicyError, WorktreeState, load_policy, load_roles, load_state)
 from .shell.analyze import ATTRIBUTION
@@ -56,7 +56,7 @@ def _toplevel(start: str | None) -> str:
 def _scope_paths(rep: Reporter, root: str, policy, state: WorktreeState, paths: list[str], audit: bool, where: str):
     ctx = Context({"project_root": root, "kind": "write"}, policy, state)
     for p in paths:
-        v = ctx.check_target("change", p)
+        v = ctx.check_target("change", p, snapshot=True)
         if v is None:
             cat = policy.category(p)[0]
             if cat == "policy":
@@ -132,6 +132,25 @@ def _modes(rep: Reporter, listing: str, execs: set[str], where: str):
                   f"so a Linux or macOS clone skips the hook; run {fixes}", "file mode")
 
 
+def _holds(rep, root, policy, paths, branch, base="HEAD", head=None):
+    try:
+        register = policy.migration_register
+        trusted = os.environ.get("HALLGOOSE_CI_BASE_SHA") if head else None
+        if trusted and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", trusted):
+            raise ValueError("invalid trusted base SHA")
+        if not register and (holds.CONFIG in paths or any(
+                holds.migration(p) or p.casefold().endswith(".md") for p in paths)):
+            tip = trusted or base
+            if G.ok(root, "cat-file", "-e", f"{tip}:{holds.CONFIG}"):
+                register = holds.configured(root, tip)
+            if not register and holds.CONFIG in paths and holds.entry(root, head, holds.CONFIG):
+                register = holds.configured(root, head)
+        if register:
+            holds.check_changes(root, register, paths, branch, base, head, trusted)
+    except holds.ERRORS as exc:
+        rep.block(f"migration-hold: {exc}", "migration hold")
+
+
 def pre_commit(repo: str | None = None) -> int:
     rep = Reporter()
     root = _toplevel(repo)
@@ -156,6 +175,7 @@ def pre_commit(repo: str | None = None) -> int:
                f"{branch or 'a detached HEAD'}; run {fix}. This holds in every mode, audit included.")
         rep.block(msg, "branch")
     paths = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames"))
+    _holds(rep, root, policy, paths, branch)
     if not state.locked:
         _scope_paths(rep, root, policy, state, paths, audit, "staged")
     present = G.z_list(G.git(root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT"))
@@ -209,6 +229,7 @@ def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: s
         print(f"hallgoose ci: {e}")
         return 2
     paths = G.z_list(G.git(root, "diff", "--name-only", "-z", "--no-renames", b, h))
+    _holds(rep, root, policy, paths, branch, b, h)
     m = WORK_BRANCH.match(branch)
     if m:
         scope = m.group(1)
@@ -257,6 +278,11 @@ def config(repo: str | None = None, policy_dir: str | None = None) -> int:
     pd = Path(policy_dir) if policy_dir else Path(root) / ".hallgoose"
     policy = load_policy(pd)
     errors = list(policy.errors)
+    if policy.migration_register:
+        try:
+            holds.working(root, policy.migration_register)
+        except holds.ERRORS as exc:
+            errors.append(f"migration-hold: {exc}")
     _, _, role_errors = load_roles(pd, root)
     errors += role_errors
     scopes = sorted((pd / "scopes").glob("*.txt")) if (pd / "scopes").is_dir() else []

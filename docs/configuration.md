@@ -81,6 +81,35 @@ Set `commits.mode` to `agent` to allow scoped implementation commits or `human` 
 
 Validate changes with `python -I .hallgoose/bin/hallgoose check config`. Review the [upgrade process](installation.md#review-changed-defaults) for changes to customized defaults.
 
+### Require a reviewed release for each new migration
+
+For projects with SQL migrations under `db/migrations/`, add both settings to the existing `[paths]` table in `.hallgoose/config.toml`. Keep any existing protected paths.
+
+```toml
+protected = ["docs/work/holds.md"]
+migration_register = "docs/work/holds.md"
+```
+
+Commit that Markdown file on `work/tooling` and require human review for it and its policy. Include exactly one fenced `toml` block. Introduce each hold open, with no filename. The example below shows the contents **after** a later reviewed release. The decision and dates are illustrative.
+
+```toml
+version = 1
+[[hold]]
+id = "invoices"
+action = "migration"
+status = "released"
+history = [
+  { date = 2026-01-02, status = "open", evidence = "Awaiting invoice plan" },
+  { date = 2026-01-03, status = "released", creator = "I approve the invoice plan", revision = "plan-v3", evidence = "decision-18", filename = "0042_invoices.sql" },
+]
+```
+
+1. Keep IDs stable (lowercase letters, digits and hyphens, starting with a letter). Use `review` for decisions checked by people. Review events never name a file. A migration release names one exact, case-sensitive SQL basename, starting with a letter or digit and using only ASCII letters, digits, hyphens and underscores before `.sql`.
+2. Append dated events in order and set the status to match the last event. To withdraw a release, append another open event. Keep previous events intact. A human checks the decision in the owner's own words, the plan or candidate revision and the evidence. Hallgoose checks record structure and history but cannot authenticate the speaker.
+3. Land the release separately. Update `origin/main` and bring the release into the working branch before creating the migration. Use a native file tool. The hook checks committed HEAD and the local remote-tracking ref. Local refs may be stale. Pre-commit checks the index. CI reads the register directly from the PR base tip's Git object and compares the PR with its merge base. A release must be present at both revisions. For local `check ci`, `--base` serves both purposes unless `HALLGOOSE_CI_BASE_SHA` supplies the full trusted tip ID.
+
+The gate applies in every scope and mode to **all** new files there, including nested paths and non-SQL files. Only the released basename can pass. A release grants no scope rights. The index and PR checks reject an addition paired with a migration deletion, including a rename with edits. Keep project rules that freeze existing migrations. Hooks inspect recognized writes. The Git checks decide what can land. Projects without this setting keep their existing migration policy.
+
 ## Verify live hooks
 
 Run `doctor` in the exact project root where you intend to start the agent. A terminal and an editor may use different executables, environment variables or trust settings.

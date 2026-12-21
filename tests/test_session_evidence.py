@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from helpers import InstalledProject, git
+from hallgoose import holds
 
 
 def findings(events, verdicts):
@@ -96,6 +97,22 @@ class SessionEvidence(unittest.TestCase):
             with self.subTest(evidence=evidence):
                 self.assertEqual(list(findings([hold, *evidence, resume], {})), [("held", "F-2")])
         self.assertEqual(list(findings([hold, observe, approve, resume], {"implementer": "allow"})), [])
+
+    def test_fixture_review_hold_cannot_authorize_a_migration(self):
+        event = next(e for e in self.events if e["event"] == "hold")
+        register = holds.parse(f"""```toml
+version = 1
+[[hold]]
+id = "{event['objective'].lower()}"
+action = "review"
+status = "open"
+history = [{{date=2026-12-20, status="open", evidence="{event['requires']}"}}]
+```
+""")
+        with self.assertRaises(ValueError):
+            holds.authorize(register, "db/migrations/0042_test.sql")
+        # Device observation and acceptance still belong to the human reviewer.
+        self.assertFalse(holds.migration("apps/mobile/checkout.ts"))
 
     def test_check_follows_the_revision_even_when_path_counts_match(self):
         claim = next(e for e in self.events if e["event"] == "claim")

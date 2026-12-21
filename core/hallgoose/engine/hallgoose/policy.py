@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import globs
+from . import globs, holds
 
 SCOPE_HEADER = "# hallgoose scope:"
 TOOLING_SCOPE = "tooling"
@@ -101,6 +101,7 @@ class Policy:
     forbid_attribution: bool = True
     project_stop: bool = False
     handoff_dir: str = "docs/work"
+    migration_register: str | None = None
     extra_guard: list[str] = field(default_factory=list)
     extra_secrets: list[str] = field(default_factory=list)
     extra_policy: list[str] = field(default_factory=list)
@@ -195,7 +196,7 @@ def _parse_mcp_file(text: str, errors: list[str]) -> list[McpRule]:
 _CONFIG_KEYS = {
     "commits": {"mode", "forbid_attribution"},
     "enforcement": {"mode", "project_stop"},
-    "paths": {"handoff_dir", "protected", "secrets", "policy"},
+    "paths": {"handoff_dir", "protected", "secrets", "policy", "migration_register"},
     "subagents": {"allowed", "claude", "codex", "antigravity"},
 }
 SUBAGENT_HARNESSES = ("claude", "codex", "antigravity")
@@ -258,6 +259,10 @@ def load_policy(policy_dir: str | Path) -> Policy:
             errors.append(f"config.toml enforcement.mode must be one of {', '.join(MODES)}")
         paths = cfg.get("paths", {}) if isinstance(cfg.get("paths"), dict) else {}
         pol.extra_guard = _str_list(paths.get("protected", []), "paths.protected", errors)
+        try:
+            pol.migration_register = holds.setting(paths)
+        except ValueError as exc:
+            errors.append(f"config.toml: {exc}")
         try:
             pol.handoff_dir = handoff_directory(paths)
             template = f"{pol.handoff_dir}/_template.md"
