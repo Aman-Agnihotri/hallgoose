@@ -38,7 +38,7 @@ def git_env(env=None):
     if env:
         e.update(env)
     if _evidence.get():
-        for name in ("GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        for name in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"):
             if name in e:
                 raise EvidenceOverride(f"Evidence cannot use {name}.")
         e.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")

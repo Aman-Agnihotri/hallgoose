@@ -23,7 +23,7 @@ LIMIT = 16384
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, OverflowError)
 
 
-class IndexUnavailable(ValueError):
+class EvidenceUnavailable(ValueError):
     pass
 
 
@@ -51,6 +51,34 @@ def compare(check, base, head):
     return "current"
 
 
+def _history(root):
+    # Both mechanisms change the attribution range even with replacements disabled.
+    if G.git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
+        raise EvidenceUnavailable("Evidence requires full history. Use a non-shallow checkout.")
+    path = G.git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/grafts").rstrip("\n")
+    _require(Path(path).is_absolute())
+    try:
+        Path(path).lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise EvidenceUnavailable("Cannot inspect Git's info/grafts path.") from exc
+    raise EvidenceUnavailable("Evidence requires a checkout without info/grafts.")
+
+
+def _evidence_root():
+    # Probe the actual option separately from repository discovery and its errors.
+    try:
+        G.git(os.getcwd(), "version")
+    except G.EvidenceOverride:
+        raise
+    except G.GitError as exc:
+        raise EvidenceUnavailable("Evidence requires Git 2.45 or newer with --no-lazy-fetch.") from exc
+    root = checks._toplevel(None)
+    _history(root)
+    return root
+
+
 def _resolve(root, name):
     oid = G.git(root, "rev-parse", "--verify", "--end-of-options", name + "^{commit}").strip()
     _require(SHA.fullmatch(oid))
@@ -73,7 +101,7 @@ def _status(root):
     # Lowercase tags mark assume-unchanged. S (or s) marks skip-worktree.
     entries = G.git(root, *args, "ls-files", "-v", "-z")
     if any(entry[0] != "H" for entry in G.z_list(entries)):
-        raise IndexUnavailable("Evidence needs a normal index without hidden or unmerged entries.")
+        raise EvidenceUnavailable("Evidence needs a normal index without hidden or unmerged entries.")
     raw = G.git(root, *args, "status", "--porcelain=v1", "-z", "--no-renames",
                 "--untracked-files=normal", "--ignore-submodules=none")
     flags = [item[:2] for item in G.z_list(raw)]
@@ -332,7 +360,7 @@ def _display(start, result, assessment, as_json):
 @G.evidence_git()
 def record(base, head, branch):
     try:
-        root = checks._toplevel(None)
+        root = _evidence_root()
         b, h = _resolve(root, base), _resolve(root, head)
         if os.environ.get("HALLGOOSE_CI_BASE_SHA", b) != b:
             print("Recording requires HALLGOOSE_CI_BASE_SHA to be unset or equal to the full "
@@ -348,7 +376,7 @@ def record(base, head, branch):
         run = folder.name
         start = dict(schema=2, run=run, sequence=sequence, check="ci", started=_utc(), before=before, remote=remote)
         _publish(folder, "start.json", start)
-    except (IndexUnavailable, G.EvidenceOverride) as exc:
+    except (EvidenceUnavailable, G.EvidenceOverride) as exc:
         print(f"{exc} Check did not run.")
         return 2
     except ERRORS as exc:
@@ -368,7 +396,11 @@ def record(base, head, branch):
     elapsed = (time.monotonic_ns() - tick) // 1_000_000
     finished = _utc()
     try:
+        _history(root)
         after = _snapshot(root, _resolve(root, base), _resolve(root, head))
+    except EvidenceUnavailable as exc:
+        print(exc)
+        after = None
     except ERRORS:
         after = None
     result = dict(start, after=after, exit=code, finished=finished, elapsed_ms=elapsed, **observation)
@@ -390,10 +422,11 @@ def record(base, head, branch):
 @G.evidence_git()
 def show(run, base, head, branch, as_json):
     try:
-        root = checks._toplevel(None)
+        root = _evidence_root()
         start, result = _load(_directory(root), run)
     except ERRORS as exc:
-        msg = str(exc) if isinstance(exc, G.EvidenceOverride) else "Missing, invalid or conflicting local evidence."
+        msg = (str(exc) if isinstance(exc, (EvidenceUnavailable, G.EvidenceOverride))
+               else "Missing, invalid or conflicting local evidence.")
         if as_json:
             print(json.dumps(dict(local_advisory=True, verdict="unverified", reasons=[msg])))
         else:

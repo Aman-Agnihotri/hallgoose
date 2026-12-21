@@ -17,8 +17,30 @@ from hallgoose.engine import decide
 
 
 class EvidenceEnvironment(unittest.TestCase):
+    def test_unsupported_git_fails_closed(self):
+        unsupported = subprocess.CompletedProcess(["git"], 129, b"", b"unknown option: --no-lazy-fetch")
+        with patch.object(subprocess, "run", return_value=unsupported) as run, \
+                patch.object(checks, "ci") as ci, patch.object(E, "_directory") as directory:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(E.record("main", "HEAD", "work/docs"), 2)
+            self.assertIn("Git 2.45 or newer", out.getvalue())
+            for as_json in (True, False):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(E.show("latest", "main", "HEAD", "work/docs", as_json), 1)
+                self.assertIn("unverified", out.getvalue())
+                self.assertIn("Git 2.45 or newer", out.getvalue())
+                if as_json:
+                    self.assertEqual(json.loads(out.getvalue())["verdict"], "unverified")
+            self.assertEqual(run.call_count, 3)
+            for call in run.call_args_list:
+                self.assertIn("--no-lazy-fetch", call.args[0])
+            ci.assert_not_called()
+            directory.assert_not_called()
+
     def test_override_rejection_includes_empty_values_and_project_env(self):
-        for key in ("GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        for key in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"):
             with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
                 self.assertIn(key, E.G.git_env())
                 with E.G.evidence_git():
@@ -33,7 +55,7 @@ class Evidence(ProjectTest):
     def setUpClass(cls):
         super().setUpClass()
         if subprocess.run(["git", "--no-lazy-fetch", "version"], capture_output=True).returncode:
-            raise unittest.SkipTest("evidence integration requires Git with --no-lazy-fetch")
+            raise unittest.SkipTest("evidence integration requires Git 2.45 or newer with --no-lazy-fetch")
 
     def setUp(self):
         super().setUp()
@@ -125,6 +147,58 @@ class Evidence(ProjectTest):
         self.assertIn("GIT_COMMON_DIR", out.stdout)
         self.assertEqual(len(list(self.directory.iterdir())), 1)
         self.assertEqual(self.show()["verdict"], "stale")
+
+    def _hidden_attribution(self, boundary):
+        trailer = "Co-Authored-By: Example <author@example.invalid>"
+        git(self.root, "commit", "--allow-empty", "-m", "middle", "-m", trailer)
+        git(self.root, "commit", "--allow-empty", "-m", "tip")
+        tip = git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+        def messages():
+            return git(self.root, "--no-replace-objects", "log", "--format=%B", self.base + ".." + tip).stdout
+
+        self.assertIn(trailer, messages())
+        self.assertEqual(self.record().returncode, 1)
+        # A legitimate green record for the shorter range must also become unverified.
+        middle = git(self.root, "rev-parse", "HEAD^").stdout.strip()
+        self.args[1] = middle
+        self.assertEqual(self.record().returncode, 0)
+        self.assertEqual(self.show()["verdict"], "current local pass")
+        self.args[1] = "main"
+        path = git(self.root, "rev-parse", "--git-path", boundary).stdout.strip()
+        self.p.write(path, tip + (" " + self.base if boundary == "info/grafts" else "") + "\n")
+        self.assertEqual(messages().strip(), "tip")
+        out = self.record()
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn(boundary, out.stdout)
+        self.assertEqual(len(list(self.directory.iterdir())), 2)
+        self.args[1] = middle
+        report = self.show()
+        self.assertEqual(report["verdict"], "unverified")
+        self.assertIn(boundary, str(report["reasons"]))
+
+    def test_grafts_hide_attribution(self):
+        self._hidden_attribution("info/grafts")
+
+    def test_shallow_hide_attribution(self):
+        self._hidden_attribution("shallow")
+
+    def test_shared_graft_file_and_history_change_during_check(self):
+        linked = Path(self.p.tmp, "linked")
+        git(self.root, "worktree", "add", "--detach", str(linked), "HEAD")
+
+        def change_history(*args, observation, **kwargs):
+            observation.update(project="absent")
+            self.p.write(".git/info/grafts", "")
+            return 0
+
+        with patch.object(checks, "ci", change_history):
+            self.assertEqual(self.call(), 0)
+        self.assertIn("info/grafts", str(self.show(cwd=linked)["reasons"]))
+        Path(self.root, ".git/info/grafts").unlink()
+        item = self.show()
+        self.assertIsNone(item["after"])
+        self.assertEqual(item["verdict"], "unverified")
 
     def test_rollback_before_failed_attempt(self):
         with patch.object(E, "_utc", return_value="2026-12-22T10:00:00.000000+00:00"):
