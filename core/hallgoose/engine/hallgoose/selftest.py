@@ -51,6 +51,8 @@ def load_cases(path: Path) -> list[Case]:
 
 def make_request(case: Case, root: str) -> dict:
     text = case.input.replace("{root}", root)
+    # The in-process, installed CLI and adapter fixtures use sibling homes.
+    text = text.replace("{home}", (Path(root).parent / "home").as_posix())
     req = {"harness": "selftest", "event": "pre_tool", "kind": case.kind, "project_root": root, "cwd": root}
     if case.kind == "shell":
         req["command"] = text

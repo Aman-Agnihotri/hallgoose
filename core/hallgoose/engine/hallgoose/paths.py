@@ -105,6 +105,7 @@ class Resolver:
         base = cwd or project_root
         self.base = canonical(base)
         self.exchange = None
+        self.evidence = None
         self.personal = None
         self.codex_home = None
 
@@ -128,9 +129,12 @@ class Resolver:
         # unresolved, never grant access on the basis of the short spelling.
         if IS_WINDOWS and re.search(r"(?:^|/)[^/]{1,6}~[0-9]+(?:\.[^/]{1,3})?(?:/|$)", absp):
             return Resolved("outside", "", absp, raw)
+        # Local evidence is never scratch space, even without orchestration.
+        literal = to_slashes(os.path.abspath(p))
+        if self.evidence and any(relative_to(path, self.evidence) is not None for path in (literal, absp)):
+            return Resolved("outside", "", absp, raw)
         # A test or developer may keep the exchange under /tmp. Its ACL still applies.
         if self.exchange:
-            literal = to_slashes(os.path.abspath(p))
             area = relative_to(absp, self.exchange)
             named = relative_to(literal, self.exchange)
             if area is not None or named is not None:

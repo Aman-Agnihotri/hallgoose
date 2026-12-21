@@ -110,6 +110,33 @@ history = [
 
 The gate applies in every scope and mode to **all** new files there, including nested paths and non-SQL files. Only the released basename can pass. A release grants no scope rights. The index and PR checks reject an addition paired with a migration deletion, including a rename with edits. Keep project rules that freeze existing migrations. Hooks inspect recognized writes. The Git checks decide what can land. Projects without this setting keep their existing migration policy.
 
+## Record local check evidence
+
+From a trusted checkout, opt in for one invocation. Substitute your attached branch and comparison base.
+
+```sh
+python -I .hallgoose/bin/hallgoose check ci --base origin/main --head HEAD --branch work/docs --record
+python -I .hallgoose/bin/hallgoose evidence show latest --base origin/main --head HEAD --branch work/docs
+```
+
+Replace `latest` with the printed run ID for a historical attempt. Add `--json` to the reader for structured output. The default is the newest start in this clone and worktree, including incomplete and failed attempts. An unreadable start or ambiguous newest timestamp leaves the result unverified. A specific ID describes only that attempt.
+
+**Local and advisory.** The check can run the candidate's project script. It loads policy from the candidate worktree. The record compares the committed `.hallgoose` trees at the candidate and base tip and warns on differences. A match cannot establish trusted CI. As in the ordinary check, `HALLGOOSE_CI_BASE_SHA` can supply the full base tip for a separate diff base. Use the same tip environment when inspecting the result. No recording occurs by default. Recording excludes `--repo` and `--policy-dir`. Existing trusted archive workflows stay separate.
+
+The checker receives resolved commit IDs. A current local pass requires a clean, stable checkout on the requested branch and candidate, matching base, tip, tree, policy, engine and checks, and an observed zero exit. Dirty includes staged, unstaged and non-ignored untracked changes. Two snapshots cannot detect a temporary edit between them or prove the absence of ignored inputs. The reader runs local Git inspection without invoking project checks or fetching. It rechecks the recorded remote-tracking base even when asked about an old SHA. If it moved or disappeared, fetch yourself and run a fresh check. A local ref can lag the server.
+
+| Exit | Recorded check |
+| --- | --- |
+| 0 | Check returned zero and completion was saved. Read the separate freshness verdict. |
+| 1 | Check blocked, including when saving its completion also failed. |
+| 2 | Usage, preflight, storage before execution, internal error or checker exit 2. A checker exception has no observed exit. |
+| 3 | Check returned zero but completion could not be saved. |
+| Interrupt | Ctrl-C during the check leaves an incomplete start and propagates the interrupt. |
+
+The reader exits 0 for a current local pass, 1 for failed, stale or unverified evidence and 2 for usage errors. A nonzero check stays failed even if its context also changed. Inspect the separate project process status and exit in the record. A shell filter's exit cannot substitute for the checker's.
+
+Starts and completions live under `~/.hallgoose/evidence/<clone>/<worktree>/<run>/` (or the configured personal home). Keep the directory outside the checkout, free of links and on a filesystem supporting atomic publication. Records contain identifiers, timestamps, digests, branch and ref metadata, change flags and results. They omit file lists, script output, chat and raw environment dumps. Keep them private. Like canary receipts, these files can be tampered with by a determined shell writer under the same OS account. They grant no permissions or approvals.
+
 ## Verify live hooks
 
 Run `doctor` in the exact project root where you intend to start the agent. A terminal and an editor may use different executables, environment variables or trust settings.

@@ -477,3 +477,9 @@ audit-cli-fly-indented-still-blocked	audit	docs	shell	  fly deploy	deny	cli-depl
 git-push-indented-blocked	standard	docs	shell	    git push origin work/docs	deny	git-push
 audit-terraform-indented-still-blocked	audit	docs	shell	  terraform apply	deny	terraform
 cli-vercel-indented-logs-allowed	standard	docs	shell	   vercel logs web	allow	-
+# Personal evidence is outside agent write rights, including a home under temporary storage.
+evidence-native	standard	tooling	write	{home}/evidence/run/start.json	deny	outside-repo
+evidence-redirect	audit	tooling	shell	echo x > "{home}/evidence/run/result.json"	deny	outside-repo
+evidence-tee	standard	docs	shell	echo x | tee "{home}/evidence/run/result.json"	deny	outside-repo
+evidence-powershell	audit	tooling	shell	Set-Content -Path "{home}/evidence/run/result.json" -Value x	deny	outside-repo
+evidence-default	standard	docs	write	~/.hallgoose/evidence/run/start.json	deny	outside-repo
