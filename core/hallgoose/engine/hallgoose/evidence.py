@@ -135,7 +135,7 @@ def _snapshot(root, base, head):
 
 
 def _directory(root):
-    path = repo.hallgoose_home().absolute() / "evidence" / repo.repo_id(root) / worktree_key(root)
+    path = repo.hallgoose_home().absolute() / "evidence" / "v2" / repo.repo_id(root) / worktree_key(root)
     _require(".." not in path.parts and not any(_is_link(p) for p in (path, *path.parents)))
     _require(not path.resolve().is_relative_to(Path(root).resolve()))
     return path
@@ -194,9 +194,11 @@ def _validate_snapshot(s):
 def _start(folder):
     _require(RUN.fullmatch(folder.name) and not _is_link(folder))
     start = _read(folder / "start.json")
-    _require(set(start) == {"schema", "run", "check", "started", "before", "remote"})
-    _require(type(start["schema"]) is int and start["schema"] == 1 and start["check"] == "ci")
+    _require(set(start) == {"schema", "run", "sequence", "check", "started", "before", "remote"})
+    _require(type(start["schema"]) is int and start["schema"] == 2 and start["check"] == "ci")
+    _require(type(start["sequence"]) is int and 0 < start["sequence"] < 2**64)
     _require(start["run"] == folder.name)
+    _require(int(folder.name[:16], 16) == start["sequence"])
     _timestamp(start["started"])
     ref = start["remote"]
     _require(ref is None or (isinstance(ref, str) and ref.startswith("refs/remotes/")
@@ -206,13 +208,28 @@ def _start(folder):
     return start
 
 
+def _reserve(directory):
+    # The prefix orders reservations, the random suffix keeps run IDs distinct.
+    # Concurrent writers can see the same predecessor. Never break ties by ID.
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    previous = 0
+    for folder in directory.iterdir():
+        _require(RUN.fullmatch(folder.name))
+        previous = max(previous, int(folder.name[:16], 16))
+    sequence = previous + 1
+    _require(sequence < 2**64)
+    folder = directory / (f"{sequence:016x}" + uuid.uuid4().hex[-16:])
+    folder.mkdir(mode=0o700)
+    return folder, sequence
+
+
 def _load(directory, run):
     if run == "latest":
         # Do not skip a broken or incomplete attempt to recover a green result.
         starts = [_start(p) for p in directory.iterdir()]
         _require(starts)
-        newest = max(s["started"] for s in starts)
-        start, = [s for s in starts if s["started"] == newest]
+        newest = max(s["sequence"] for s in starts)
+        start, = [s for s in starts if s["sequence"] == newest]
     else:
         _require(RUN.fullmatch(run))
         start = _start(directory / run)
@@ -223,7 +240,8 @@ def _load(directory, run):
     _require(files == {"start.json", "result.json"})
     result = _read(folder / "result.json")
     _require(set(result) == set(start) | {"finished", "elapsed_ms", "exit", "project", "project_exit", "after"})
-    _require(type(result["schema"]) is int and all(result[k] == v for k, v in start.items()))
+    _require(type(result["schema"]) is int and type(result["sequence"]) is int)
+    _require(all(result[k] == v for k, v in start.items()))
     _validate_snapshot(result["before"])
     if result["after"] is not None:
         _validate_snapshot(result["after"])
@@ -314,8 +332,6 @@ def _display(start, result, assessment, as_json):
 @G.evidence_git()
 def record(base, head, branch):
     try:
-        if "GIT_INDEX_FILE" in os.environ:
-            raise IndexUnavailable("Evidence cannot use GIT_INDEX_FILE.")
         root = checks._toplevel(None)
         b, h = _resolve(root, base), _resolve(root, head)
         if os.environ.get("HALLGOOSE_CI_BASE_SHA", b) != b:
@@ -326,13 +342,13 @@ def record(base, head, branch):
         if not branch or branch != before["branch"] or before["checkout"] != h:
             print("Recording requires an attached HEAD matching --head and --branch.")
             return 2
-        run = uuid.uuid4().hex
-        start = dict(schema=1, run=run, check="ci", started=_utc(), before=before, remote=_remote(root, base))
+        remote = _remote(root, base)
         _validate_snapshot(before)
-        folder = _directory(root) / run
-        folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+        folder, sequence = _reserve(_directory(root))
+        run = folder.name
+        start = dict(schema=2, run=run, sequence=sequence, check="ci", started=_utc(), before=before, remote=remote)
         _publish(folder, "start.json", start)
-    except IndexUnavailable as exc:
+    except (IndexUnavailable, G.EvidenceOverride) as exc:
         print(f"{exc} Check did not run.")
         return 2
     except ERRORS as exc:
@@ -376,8 +392,8 @@ def show(run, base, head, branch, as_json):
     try:
         root = checks._toplevel(None)
         start, result = _load(_directory(root), run)
-    except ERRORS:
-        msg = "Missing, invalid or conflicting local evidence."
+    except ERRORS as exc:
+        msg = str(exc) if isinstance(exc, G.EvidenceOverride) else "Missing, invalid or conflicting local evidence."
         if as_json:
             print(json.dumps(dict(local_advisory=True, verdict="unverified", reasons=[msg])))
         else:

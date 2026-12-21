@@ -14,6 +14,10 @@ class GitError(RuntimeError):
     pass
 
 
+class EvidenceOverride(GitError):
+    pass
+
+
 _evidence = ContextVar("evidence_git", default=False)
 
 
@@ -34,8 +38,9 @@ def git_env(env=None):
     if env:
         e.update(env)
     if _evidence.get():
-        if "GIT_INDEX_FILE" in e:
-            raise GitError("evidence requires the worktree's default index")
+        for name in ("GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+            if name in e:
+                raise EvidenceOverride(f"Evidence cannot use {name}.")
         e.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     return e
 

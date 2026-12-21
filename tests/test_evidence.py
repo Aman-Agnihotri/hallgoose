@@ -16,7 +16,25 @@ from hallgoose import checks, evidence as E, selftest
 from hallgoose.engine import decide
 
 
+class EvidenceEnvironment(unittest.TestCase):
+    def test_override_rejection_includes_empty_values_and_project_env(self):
+        for key in ("GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
+                self.assertIn(key, E.G.git_env())
+                with E.G.evidence_git():
+                    for helper in (E.G.git_env, E.G.project_env):
+                        with self.assertRaisesRegex(E.G.GitError, key):
+                            helper()
+                self.assertIsNone(E.G.project_env())
+
+
 class Evidence(ProjectTest):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if subprocess.run(["git", "--no-lazy-fetch", "version"], capture_output=True).returncode:
+            raise unittest.SkipTest("evidence integration requires Git with --no-lazy-fetch")
+
     def setUp(self):
         super().setUp()
         self.env = patch.dict(os.environ, {"HALLGOOSE_HOME": self.p.home})
@@ -86,6 +104,73 @@ class Evidence(ProjectTest):
         self.assertIn("fetch", str(stale["reasons"]))
         git(self.root, "update-ref", "-d", ref)
         self.assertEqual(self.show()["verdict"], "unverified")
+
+    def test_other_clone_cannot_supply_remote_refs(self):
+        ref = "refs/remotes/origin/main"
+        git(self.root, "update-ref", ref, self.base)
+        self.args[1] = "origin/main"
+        self.assertEqual(self.record().returncode, 0)
+        other = Path(self.p.tmp, "other")
+        git(self.root, "clone", "--no-hardlinks", self.root, str(other))
+        self.assertEqual(git(other, "rev-parse", ref).stdout.strip(), self.base)
+        self.assertEqual(git(other, "rev-parse", "HEAD").stdout.strip(), self.head)
+        git(self.root, "update-ref", ref, self.head)
+        self.assertEqual(self.show()["verdict"], "stale")
+        env = {"GIT_COMMON_DIR": str(other / ".git")}
+        report = self.show(env=env)
+        self.assertEqual(report["verdict"], "unverified")
+        self.assertIn("GIT_COMMON_DIR", str(report["reasons"]))
+        out = self.record(env=env)
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("GIT_COMMON_DIR", out.stdout)
+        self.assertEqual(len(list(self.directory.iterdir())), 1)
+        self.assertEqual(self.show()["verdict"], "stale")
+
+    def test_rollback_before_failed_attempt(self):
+        with patch.object(E, "_utc", return_value="2026-12-22T10:00:00.000000+00:00"):
+            self.assertEqual(self.call(), 0)
+        first = self.show()["run"]
+        with patch.object(E, "_utc", return_value="2026-12-22T09:51:00.000000+00:00"), \
+                patch.object(checks, "ci", return_value=1):
+            self.assertEqual(self.call(), 1)
+        item = self.show()
+        self.assertEqual(item["verdict"], "failed")
+        self.assertEqual(item["exit"], 1)
+        self.assertNotEqual(item["run"], first)
+        self.assertEqual(self.show(first)["verdict"], "current local pass")
+
+    def test_in_process_restores_environment(self):
+        for outcome in (0, RuntimeError(), KeyboardInterrupt()):
+            def check(*args, observation, **kwargs):
+                self.assertEqual(E.G.project_env()["GIT_NO_LAZY_FETCH"], "1")
+                if outcome:
+                    raise outcome
+                observation.update(project="absent")
+                return 0
+
+            with self.subTest(outcome=outcome), patch.object(checks, "ci", check):
+                if isinstance(outcome, KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.call()
+                else:
+                    self.assertEqual(self.call(), 2 if outcome else 0)
+                self.assertIsNone(E.G.project_env())
+                with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(E.show("latest", "main", "HEAD", "work/docs", True), 1 if outcome else 0)
+                self.assertIsNone(E.G.project_env())
+
+    def test_rollback_before_interrupted_attempt(self):
+        with patch.object(E, "_utc", return_value="2026-12-22T10:00:00.000000+00:00"):
+            self.assertEqual(self.call(), 0)
+        with patch.object(E, "_utc", return_value="2026-12-22T09:51:00.000000+00:00"), \
+                patch.object(checks, "ci", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.call()
+        item = self.show()
+        self.assertEqual(item["verdict"], "unverified")
+        self.assertIn("incomplete attempt", item["reasons"])
+        with patch.object(E, "_utc", return_value="2026-12-22T09:52:00.000000+00:00"):
+            self.assertEqual(self.call(), 0)
+        self.assertIn("09:52", self.show()["started"])
 
     def test_raw_base_sha_and_missing_policy_tree(self):
         self.args[1] = self.base
@@ -210,7 +295,7 @@ class Evidence(ProjectTest):
         probe = git(self.root, "--no-lazy-fetch", "cat-file", "-e", oid, check=False)
         self.assertNotEqual(probe.returncode, 0)
 
-    def test_invalid_chronology_and_tied_starts(self):
+    def test_invalid_chronology_and_equal_clock_readings(self):
         self.assertEqual(self.call(), 0)
         folder, = self.directory.iterdir()
         path = folder / "result.json"
@@ -220,10 +305,33 @@ class Evidence(ProjectTest):
                 path.write_text(json.dumps(dict(data, finished=stamp)))
                 self.assertEqual(self.show()["verdict"], "unverified")
         path.write_text(json.dumps(data))
-        with patch.object(E, "_utc", return_value=data["started"]):
+        with patch.object(E, "_utc", return_value=data["started"]), patch.object(checks, "ci", return_value=1):
+            self.assertEqual(self.call(), 1)
+        self.assertEqual(self.show()["verdict"], "failed")
+        self.assertEqual(self.show(folder.name)["verdict"], "current local pass")
+
+    def test_tied_reservations_and_invalid_sequence(self):
+        self.assertEqual(self.call(), 0)
+        first, = self.directory.iterdir()
+        # Simulate two writers scanning the same predecessor before either mkdir.
+        reserve = E._reserve
+
+        def simultaneous(directory):
+            with patch.object(Path, "iterdir", return_value=iter(())):
+                return reserve(directory)
+
+        with patch.object(E, "_reserve", simultaneous):
             self.assertEqual(self.call(), 0)
         self.assertEqual(self.show()["verdict"], "unverified")
-        self.assertEqual(self.show(folder.name)["verdict"], "current local pass")
+        self.assertEqual(self.show(first.name)["verdict"], "current local pass")
+        self.assertEqual(self.call(), 0)
+        latest = self.show()
+        self.assertEqual((latest["sequence"], latest["verdict"]), (2, "current local pass"))
+        path = self.directory / latest["run"] / "start.json"
+        data = json.loads(path.read_bytes())
+        for value in (True, 0, 3, 2.0):
+            path.write_text(json.dumps(dict(data, sequence=value)))
+            self.assertEqual(self.show()["verdict"], "unverified")
 
     def test_success_dirtying_checkout_stays_unverified(self):
         def dirty(*args, observation, **kwargs):
@@ -392,11 +500,14 @@ class Evidence(ProjectTest):
             with self.assertRaises(ValueError):
                 E._directory(self.root)
 
+
+class EvidencePolicy(ProjectTest):
     def test_tmp_evidence_denied_in_both_installations(self):
         for enabled in (False, True):
-            with patch("hallgoose.exchange.enabled", return_value=enabled):
+            with patch.dict(os.environ, {"HALLGOOSE_HOME": self.p.home}), \
+                    patch("hallgoose.exchange.enabled", return_value=enabled):
                 for case in selftest.load_cases(self.p.hg / "tests/policy-cases.tsv"):
                     if case.id.startswith("evidence-"):
                         self.p.set_mode(case.mode)
-                        v = decide(selftest.make_request(case, self.root))
+                        v = decide(selftest.make_request(case, self.p.root))
                         self.assertEqual((v.decision, v.rule), ("deny", "outside-repo"), case.id)
