@@ -17,6 +17,17 @@ from hallgoose.engine import decide
 
 
 class EvidenceEnvironment(unittest.TestCase):
+    def test_invalid_graft_bytes_never_mean_absence(self):
+        raw = os.fsencode(Path.cwd()) + b"/bad-\xff/info/grafts\n"
+
+        def reply(root, *args, text=True):
+            if "--is-shallow-repository" in args:
+                return "false\n"
+            return raw.decode("utf-8", "replace") if text else raw
+
+        with patch.object(E.G, "git", reply), self.assertRaisesRegex(E.EvidenceUnavailable, "info/grafts"):
+            E._history(".")
+
     def test_unsupported_git_fails_closed(self):
         unsupported = subprocess.CompletedProcess(["git"], 129, b"", b"unknown option: --no-lazy-fetch")
         with patch.object(subprocess, "run", return_value=unsupported) as run, \
@@ -126,6 +137,68 @@ class Evidence(ProjectTest):
         self.assertIn("fetch", str(stale["reasons"]))
         git(self.root, "update-ref", "-d", ref)
         self.assertEqual(self.show()["verdict"], "unverified")
+
+    def test_symbolic_remote_base(self):
+        prefix = "refs/remotes/origin/"
+        git(self.root, "update-ref", prefix + "main", self.base)
+        git(self.root, "update-ref", prefix + "next", self.head)
+        git(self.root, "symbolic-ref", prefix + "HEAD", prefix + "main")
+        for name in ("origin/HEAD", prefix + "HEAD", "remotes/origin/HEAD", "origin"):
+            self.args[1] = name
+            out = self.record()
+            self.assertEqual(out.returncode, 2, out.stdout)
+            self.assertIn("direct", out.stdout)
+        self.assertFalse(self.directory.exists())
+        git(self.root, "symbolic-ref", prefix + "HEAD", prefix + "next")
+        self.args[1] = self.base
+        self.assertEqual(self.show()["verdict"], "unverified")
+        git(self.root, "symbolic-ref", "--delete", prefix + "HEAD")
+        self.assertEqual(self.show()["verdict"], "unverified")
+
+    def test_replacement_clone_at_same_path(self):
+        self.assertEqual(self.call(), 0)
+        old = self.show()["run"]
+        original = Path(self.p.tmp, "original")
+        Path(self.root).rename(original)
+        git(original, "clone", "--no-hardlinks", "-c", "core.autocrlf=false", str(original), self.root)
+        git(self.root, "branch", "main", self.base)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD").stdout.strip(), self.head)
+        self.assertFalse(git(self.root, "status", "--porcelain").stdout)
+        self.assertNotEqual(self.show()["verdict"], "current local pass")
+        self.assertNotEqual(self.show(old)["verdict"], "current local pass")
+        self.assertEqual(self.call(), 0)
+        self.assertEqual(self.show()["verdict"], "current local pass")
+
+    def _overtaken(self, interrupt):
+        mkdir = Path.mkdir
+        overtaken = []
+
+        def delayed(path, *args, **kwargs):
+            if path.parent == self.directory and not overtaken:
+                overtaken.append(path)
+                for _ in range(2):
+                    self.assertEqual(self.record().returncode, 0)
+                self.assertEqual(self.show()["verdict"], "current local pass")
+            return mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", delayed), patch.object(checks, "ci", return_value=1,
+                side_effect=KeyboardInterrupt if interrupt else None), \
+                patch.object(E, "_utc", return_value="2000-01-01T00:00:00.000000+00:00"):
+            if interrupt:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.call()
+            else:
+                self.assertEqual(self.call(), 1)
+        self.assertTrue(overtaken)
+        item = self.show()
+        self.assertEqual(item["verdict"], "unverified" if interrupt else "failed")
+        self.assertEqual(item["sequence"], 3)
+
+    def test_delayed_writer_failure(self):
+        self._overtaken(False)
+
+    def test_delayed_writer_interrupt(self):
+        self._overtaken(True)
 
     def test_other_clone_cannot_supply_remote_refs(self):
         ref = "refs/remotes/origin/main"
@@ -277,7 +350,7 @@ class Evidence(ProjectTest):
                 item = self.show(env=env)
                 self.assertEqual(item["verdict"], "current local pass")
                 self.assertEqual(item["tip_source"], source)
-                folder = self.directory / item["run"]
+                folder = self.directory / item["run"][:16]
                 start = json.loads((folder / "start.json").read_bytes())
                 result = json.loads((folder / "result.json").read_bytes())
                 for snapshot in (start["before"], result["before"], result["after"]):
@@ -382,11 +455,11 @@ class Evidence(ProjectTest):
         with patch.object(E, "_utc", return_value=data["started"]), patch.object(checks, "ci", return_value=1):
             self.assertEqual(self.call(), 1)
         self.assertEqual(self.show()["verdict"], "failed")
-        self.assertEqual(self.show(folder.name)["verdict"], "current local pass")
+        self.assertEqual(self.show(data["run"])["verdict"], "current local pass")
 
-    def test_tied_reservations_and_invalid_sequence(self):
+    def test_collision_and_invalid_sequence(self):
         self.assertEqual(self.call(), 0)
-        first, = self.directory.iterdir()
+        first = self.show()["run"]
         # Simulate two writers scanning the same predecessor before either mkdir.
         reserve = E._reserve
 
@@ -396,16 +469,33 @@ class Evidence(ProjectTest):
 
         with patch.object(E, "_reserve", simultaneous):
             self.assertEqual(self.call(), 0)
-        self.assertEqual(self.show()["verdict"], "unverified")
-        self.assertEqual(self.show(first.name)["verdict"], "current local pass")
-        self.assertEqual(self.call(), 0)
+        self.assertEqual(self.show(first)["verdict"], "current local pass")
+        wrong_id = first[:-1] + ("1" if first[-1] == "0" else "0")
+        self.assertEqual(self.show(wrong_id)["verdict"], "unverified")
         latest = self.show()
         self.assertEqual((latest["sequence"], latest["verdict"]), (2, "current local pass"))
-        path = self.directory / latest["run"] / "start.json"
+        path = self.directory / latest["run"][:16] / "start.json"
         data = json.loads(path.read_bytes())
         for value in (True, 0, 3, 2.0):
             path.write_text(json.dumps(dict(data, sequence=value)))
             self.assertEqual(self.show()["verdict"], "unverified")
+
+    def test_reverse_completion_and_sequence_exhaustion(self):
+        def late_pass(*args, observation, **kwargs):
+            with patch.object(checks, "ci", return_value=1):
+                self.assertEqual(self.call(), 1)
+            observation.update(project="absent")
+            return 0
+
+        with patch.object(checks, "ci", late_pass):
+            self.assertEqual(self.call(), 0)
+        item = self.show()
+        self.assertEqual((item["sequence"], item["verdict"]), (2, "failed"))
+        (self.directory / ("f" * 16)).mkdir()
+        with patch.object(checks, "ci") as ci:
+            self.assertEqual(self.call(), 2)
+            ci.assert_not_called()
+        self.assertEqual(self.show()["verdict"], "unverified")
 
     def test_success_dirtying_checkout_stays_unverified(self):
         def dirty(*args, observation, **kwargs):
@@ -548,21 +638,23 @@ class Evidence(ProjectTest):
             self.assertEqual([p.returncode for p in pool.map(lambda _: self.record(), range(2))], [0, 0])
         dirs = list(self.directory.iterdir())
         self.assertEqual(len(dirs), 2)
-        for d in dirs:
-            self.assertEqual(self.show(d.name)["verdict"], "current local pass")
+        runs = [E._start(d)["run"] for d in dirs]
+        self.assertEqual(self.show()["sequence"], 2)
+        for run in runs:
+            self.assertEqual(self.show(run)["verdict"], "current local pass")
         d = dirs[0]
         with self.assertRaises(FileExistsError):
             E._publish(d, "result.json", {})
-        self.assertEqual(self.show(d.name)["verdict"], "unverified")
+        self.assertEqual(self.show(runs[0])["verdict"], "unverified")
         self.assertEqual(self.show("../invalid")["verdict"], "unverified")
         path = dirs[1] / "result.json"
         data = json.loads(path.read_bytes())
-        for invalid in [dict(data, run=d.name), dict(data, schema=100), dict(data, exit=False),
+        for invalid in [dict(data, run=runs[0]), dict(data, schema=100), dict(data, exit=False),
                         dict(data, project_exit=1), dict(data, before={})]:
             path.write_text(json.dumps(invalid))
-            self.assertEqual(self.show(dirs[1].name)["verdict"], "unverified")
+            self.assertEqual(self.show(runs[1])["verdict"], "unverified")
         path.write_text("{")
-        self.assertEqual(self.show(dirs[1].name)["verdict"], "unverified")
+        self.assertEqual(self.show(runs[1])["verdict"], "unverified")
 
     def test_linked_worktree_cannot_claim_original(self):
         self.assertEqual(self.call(), 0)
@@ -576,6 +668,35 @@ class Evidence(ProjectTest):
 
 
 class EvidencePolicy(ProjectTest):
+    def test_separate_git_directory_graft(self):
+        # Run the real POSIX byte-path fixture even on Git without --no-lazy-fetch.
+        root = self.p.root
+        name = os.fsdecode(b"git-\xff") if os.name == "posix" else "git-unicode-\u00e9"
+        metadata = Path(self.p.tmp, name)
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", str(metadata)],
+                       cwd=root, capture_output=True, check=True)
+        base = git(root, "rev-parse", "HEAD").stdout.strip()
+        trailer = "Co-Authored-By: Example <author@example.invalid>"
+        git(root, "commit", "--allow-empty", "-m", "middle", "-m", trailer)
+        git(root, "commit", "--allow-empty", "-m", "tip")
+        tip = git(root, "rev-parse", "HEAD").stdout.strip()
+        log = ["--no-replace-objects", "log", "--format=%B", base + ".." + tip]
+        self.assertIn(trailer, git(root, *log).stdout)
+        (metadata / "info").mkdir(exist_ok=True)
+        (metadata / "info/grafts").write_text(f"{tip} {base}\n")
+        self.assertEqual(git(root, *log).stdout.strip(), "tip")
+        with self.assertRaisesRegex(E.EvidenceUnavailable, "info/grafts"):
+            E._history(root)
+        if subprocess.run(["git", "--no-lazy-fetch", "version"], capture_output=True).returncode == 0:
+            args = ["--base", base, "--head", tip, "--branch", "main"]
+            out = self.p.bin("check", "ci", "--record", *args)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn("info/grafts", out.stdout)
+            self.assertFalse((Path(self.p.home) / "evidence").exists())
+            read = self.p.bin("evidence", "show", "latest", *args)
+            self.assertEqual(read.returncode, 1)
+            self.assertIn("info/grafts", read.stdout)
+
     def test_tmp_evidence_denied_in_both_installations(self):
         for enabled in (False, True):
             with patch.dict(os.environ, {"HALLGOOSE_HOME": self.p.home}), \

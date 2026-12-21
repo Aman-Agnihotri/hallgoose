@@ -17,6 +17,7 @@ from .canary import worktree_key
 from .install import _is_link
 
 RUN = re.compile("[0-9a-f]{32}")
+SLOT = re.compile("[0-9a-f]{16}")
 SHA = re.compile("[0-9a-f]{40}|[0-9a-f]{64}")
 SOURCE = "candidate-worktree"
 LIMIT = 16384
@@ -51,14 +52,37 @@ def compare(check, base, head):
     return "current"
 
 
+def _git_path(root, *args):
+    raw = G.git(root, "rev-parse", "--path-format=absolute", *args, text=False).removesuffix(b"\n")
+    try:
+        name = raw.decode("utf-8")
+        if os.name == "posix" and os.fsencode(name) != raw:
+            raise EvidenceUnavailable(f"Cannot represent {args[-1]} path on this filesystem.")
+    except UnicodeError as exc:
+        raise EvidenceUnavailable(f"Cannot verify {args[-1]} path as UTF-8.") from exc
+    path = Path(name)
+    _require(path.is_absolute())
+    return path
+
+
+def _physical(root):
+    """Distinguish replacement checkouts without changing shared Hallgoose IDs."""
+    ids = []
+    for path in (Path(root), _git_path(root, "--git-dir"), _git_path(root, "--git-common-dir")):
+        info = path.stat()
+        if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+            raise EvidenceUnavailable("Evidence needs filesystem identifiers for the checkout.")
+        ids.append((info.st_dev, info.st_ino))
+    return hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+
+
 def _history(root):
     # Both mechanisms change the attribution range even with replacements disabled.
     if G.git(root, "rev-parse", "--is-shallow-repository").strip() != "false":
         raise EvidenceUnavailable("Evidence requires full history. Use a non-shallow checkout.")
-    path = G.git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/grafts").rstrip("\n")
-    _require(Path(path).is_absolute())
+    path = _git_path(root, "--git-path", "info/grafts")
     try:
-        Path(path).lstat()
+        path.lstat()
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -74,7 +98,7 @@ def _evidence_root():
         raise
     except G.GitError as exc:
         raise EvidenceUnavailable("Evidence requires Git 2.45 or newer with --no-lazy-fetch.") from exc
-    root = checks._toplevel(None)
+    root = str(_git_path(os.getcwd(), "--show-toplevel"))
     _history(root)
     return root
 
@@ -86,7 +110,20 @@ def _resolve(root, name):
 
 
 def _remote(root, name):
-    ref = G.git(root, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name).strip()
+    # rev-parse follows symbolic refs, losing the original alias (including origin -> origin/HEAD).
+    candidates = {f"refs/remotes/{name}", f"refs/remotes/{name}/HEAD"}
+    if name.startswith("remotes/"):
+        candidates.add("refs/" + name)
+    if name.startswith("refs/remotes/"):
+        candidates.add(name)
+    refs = G.git(root, "for-each-ref", "--format=%(refname) %(symref)", "--", *sorted(candidates),
+                 text=False).decode("utf-8")
+    for line in refs.splitlines():
+        alias, _, target = line.partition(" ")
+        if alias in candidates and target:
+            raise EvidenceUnavailable("Use a direct remote-tracking base such as origin/main, or its full SHA.")
+    ref = G.git(root, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name,
+                text=False).decode("utf-8").strip()
     _require(len(ref) <= 512 and (not ref or ref.isprintable()))
     return ref if ref.startswith("refs/remotes/") else None
 
@@ -152,7 +189,7 @@ def _snapshot(root, base, head):
     comparison = "unknown"
     if all(t.startswith("040000 tree ") for t in trees):
         comparison = "same" if trees[0] == trees[1] else "different"
-    return dict(clone=repo.repo_id(root), worktree=worktree_key(root), version=__version__,
+    return dict(clone=repo.repo_id(root), worktree=worktree_key(root), physical=_physical(root), version=__version__,
                 platform=os.name, branch=_branch(root), base=base, head=head,
                 checkout=_resolve(root, "HEAD"), tree=G.git(root, "rev-parse", head + "^{tree}").strip(),
                 tip=tip, tip_source="base" if override is None else "environment",
@@ -163,7 +200,7 @@ def _snapshot(root, base, head):
 
 
 def _directory(root):
-    path = repo.hallgoose_home().absolute() / "evidence" / "v2" / repo.repo_id(root) / worktree_key(root)
+    path = repo.hallgoose_home().absolute() / "evidence" / "v3" / repo.repo_id(root) / worktree_key(root)
     _require(".." not in path.parts and not any(_is_link(p) for p in (path, *path.parents)))
     _require(not path.resolve().is_relative_to(Path(root).resolve()))
     return path
@@ -204,7 +241,7 @@ def _read(path):
 
 def _validate_snapshot(s):
     ids = ("base", "head", "checkout", "tree", "tip")
-    hashes = ("engine", "policy", "scripts")
+    hashes = ("engine", "policy", "scripts", "physical")
     flags = ("staged", "unstaged", "untracked")
     labels = ("version", "platform", "branch")
     _require(isinstance(s, dict) and set(s) == set(ids + hashes + flags + labels) |
@@ -220,13 +257,13 @@ def _validate_snapshot(s):
 
 
 def _start(folder):
-    _require(RUN.fullmatch(folder.name) and not _is_link(folder))
+    _require(SLOT.fullmatch(folder.name) and not _is_link(folder))
     start = _read(folder / "start.json")
     _require(set(start) == {"schema", "run", "sequence", "check", "started", "before", "remote"})
-    _require(type(start["schema"]) is int and start["schema"] == 2 and start["check"] == "ci")
+    _require(type(start["schema"]) is int and start["schema"] == 3 and start["check"] == "ci")
     _require(type(start["sequence"]) is int and 0 < start["sequence"] < 2**64)
-    _require(start["run"] == folder.name)
-    _require(int(folder.name[:16], 16) == start["sequence"])
+    _require(RUN.fullmatch(start["run"]) and start["run"][:16] == folder.name)
+    _require(int(folder.name, 16) == start["sequence"])
     _timestamp(start["started"])
     ref = start["remote"]
     _require(ref is None or (isinstance(ref, str) and ref.startswith("refs/remotes/")
@@ -237,18 +274,22 @@ def _start(folder):
 
 
 def _reserve(directory):
-    # The prefix orders reservations, the random suffix keeps run IDs distinct.
-    # Concurrent writers can see the same predecessor. Never break ties by ID.
+    # The scan is a hint. Only exclusive creation of the numeric slot reserves it.
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     previous = 0
     for folder in directory.iterdir():
-        _require(RUN.fullmatch(folder.name))
-        previous = max(previous, int(folder.name[:16], 16))
+        _require(SLOT.fullmatch(folder.name))
+        previous = max(previous, int(folder.name, 16))
     sequence = previous + 1
-    _require(sequence < 2**64)
-    folder = directory / (f"{sequence:016x}" + uuid.uuid4().hex[-16:])
-    folder.mkdir(mode=0o700)
-    return folder, sequence
+    while sequence < 2**64:
+        folder = directory / f"{sequence:016x}"
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            sequence += 1
+        else:
+            return folder, sequence
+    raise EvidenceUnavailable("Evidence sequence exhausted.")
 
 
 def _load(directory, run):
@@ -256,12 +297,12 @@ def _load(directory, run):
         # Do not skip a broken or incomplete attempt to recover a green result.
         starts = [_start(p) for p in directory.iterdir()]
         _require(starts)
-        newest = max(s["sequence"] for s in starts)
-        start, = [s for s in starts if s["sequence"] == newest]
+        start = max(starts, key=lambda s: s["sequence"])
     else:
         _require(RUN.fullmatch(run))
-        start = _start(directory / run)
-    folder = directory / start["run"]
+        start = _start(directory / run[:16])
+        _require(start["run"] == run)
+    folder = directory / start["run"][:16]
     files = {p.name for p in folder.iterdir()}
     if files in ({"start.json"}, {"start.json", "result.json.pending"}):
         return start, None
@@ -328,7 +369,8 @@ def _assessment(start, result, current, branch, remote_state):
 def _remote_state(root, start):
     if start["remote"]:
         try:
-            if _resolve(root, start["remote"]) != start["before"]["base"]:
+            if (_remote(root, start["remote"]) != start["remote"] or
+                    _resolve(root, start["remote"]) != start["before"]["base"]):
                 return "moved"
         except ERRORS:
             return "missing"
@@ -373,8 +415,8 @@ def record(base, head, branch):
         remote = _remote(root, base)
         _validate_snapshot(before)
         folder, sequence = _reserve(_directory(root))
-        run = folder.name
-        start = dict(schema=2, run=run, sequence=sequence, check="ci", started=_utc(), before=before, remote=remote)
+        run = folder.name + uuid.uuid4().hex[-16:]
+        start = dict(schema=3, run=run, sequence=sequence, check="ci", started=_utc(), before=before, remote=remote)
         _publish(folder, "start.json", start)
     except (EvidenceUnavailable, G.EvidenceOverride) as exc:
         print(f"{exc} Check did not run.")
