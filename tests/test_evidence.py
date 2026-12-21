@@ -92,9 +92,41 @@ class Evidence(ProjectTest):
         self.assertEqual(self.show()["verdict"], "current local pass")
         tree = git(self.root, "rev-parse", "HEAD:docs").stdout.strip()
         tip = git(self.root, "commit-tree", tree, "-m", "no policy").stdout.strip()
-        os.environ["HALLGOOSE_CI_BASE_SHA"] = tip
-        self.assertEqual(self.call(), 0)
+        git(self.root, "switch", "-c", "feature")
+        self.args[1], self.args[-1] = tip, "feature"
+        self.assertEqual(self.record().returncode, 0)
         self.assertEqual(self.show()["verdict"], "unverified")
+
+    def test_tip_source_and_mismatched_preflight(self):
+        tree = git(self.root, "rev-parse", "HEAD^{tree}").stdout.strip()
+        sibling = git(self.root, "commit-tree", tree, "-p", self.base, "-m", "sibling").stdout.strip()
+        denied = self.record(env={"HALLGOOSE_CI_BASE_SHA": sibling})
+        self.assertEqual(denied.returncode, 2)
+        self.assertIn("HALLGOOSE_CI_BASE_SHA", denied.stdout)
+        self.assertFalse(self.directory.exists())
+        with patch.dict(os.environ, {"HALLGOOSE_CI_BASE_SHA": ""}), patch.object(checks, "ci") as ci:
+            self.assertEqual(self.call(), 2)
+            ci.assert_not_called()
+        self.assertFalse(self.directory.exists())
+
+        for source, env in (("base", {}), ("environment", {"HALLGOOSE_CI_BASE_SHA": self.base})):
+            with self.subTest(source=source):
+                out = self.record(env=env)
+                self.assertEqual(out.returncode, 0, out.stdout)
+                self.assertIn("tip_source=" + source, out.stdout)
+                item = self.show(env=env)
+                self.assertEqual(item["verdict"], "current local pass")
+                self.assertEqual(item["tip_source"], source)
+                folder = self.directory / item["run"]
+                start = json.loads((folder / "start.json").read_bytes())
+                result = json.loads((folder / "result.json").read_bytes())
+                for snapshot in (start["before"], result["before"], result["after"]):
+                    self.assertEqual(snapshot["tip"], self.base)
+                    self.assertEqual(snapshot["tip_source"], source)
+                text = self.p.bin("evidence", "show", item["run"], *self.args, env=env)
+                self.assertEqual(text.returncode, 0, text.stdout)
+                self.assertIn("tip_source=" + source, text.stdout)
+        self.assertEqual(self.show()["verdict"], "stale")
 
     def test_check_input_changes_even_when_ignored(self):
         self.p.write(".git/info/exclude", "/scripts/checks/extra.py\n")
@@ -186,6 +218,11 @@ class Evidence(ProjectTest):
             for status, expected in [(0, 3), (1, 1), (2, 2)]:
                 with patch.object(checks, "ci", return_value=status):
                     self.assertEqual(self.call(), expected)
+            output = io.StringIO()
+            with contextlib.chdir(self.root), contextlib.redirect_stdout(output), \
+                    patch.object(checks, "ci", side_effect=RuntimeError()):
+                self.assertEqual(E.record("main", "HEAD", "work/docs"), 2)
+            self.assertIn("Local check exit unknown. Completion not saved", output.getvalue())
 
     def test_concurrent_and_corrupt_records(self):
         with ThreadPoolExecutor(2) as pool:

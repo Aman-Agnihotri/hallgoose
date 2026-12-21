@@ -91,7 +91,8 @@ def _fingerprint(directory, *, engine=False):
 
 
 def _snapshot(root, base, head):
-    tip = os.environ.get("HALLGOOSE_CI_BASE_SHA") or base
+    override = os.environ.get("HALLGOOSE_CI_BASE_SHA")
+    tip = base if override is None else override
     _require(SHA.fullmatch(tip) and _resolve(root, tip) == tip)
     policy = Path(root, ".hallgoose")
     scripts = Path(root, "scripts")
@@ -103,7 +104,8 @@ def _snapshot(root, base, head):
     return dict(clone=repo.repo_id(root), worktree=worktree_key(root), version=__version__,
                 platform=os.name, branch=G.current_branch(root), base=base, head=head,
                 checkout=_resolve(root, "HEAD"), tree=G.git(root, "rev-parse", head + "^{tree}").strip(),
-                tip=tip, policy_source=SOURCE, policy_comparison=comparison,
+                tip=tip, tip_source="base" if override is None else "environment",
+                policy_source=SOURCE, policy_comparison=comparison,
                 engine=_fingerprint(Path(__file__).parent, engine=True),
                 policy=_fingerprint(policy), scripts=_fingerprint(scripts / "checks"),
                 **_status(root))
@@ -155,7 +157,9 @@ def _validate_snapshot(s):
     flags = ("staged", "unstaged", "untracked")
     labels = ("version", "platform", "branch")
     _require(isinstance(s, dict) and set(s) == set(ids + hashes + flags + labels) |
-             {"clone", "worktree", "policy_source", "policy_comparison"})
+             {"clone", "worktree", "tip_source", "policy_source", "policy_comparison"})
+    _require(s["tip_source"] in ("base", "environment"))
+    _require(s["tip_source"] != "base" or s["tip"] == s["base"])
     _require(all(SHA.fullmatch(s[k]) for k in ids))
     _require(all(re.fullmatch("[0-9a-f]{64}", s[k]) for k in hashes))
     _require(all(re.fullmatch("[0-9a-f]{16}", s[k]) for k in ("clone", "worktree")))
@@ -176,6 +180,7 @@ def _start(folder):
     _require(ref is None or (isinstance(ref, str) and ref.startswith("refs/remotes/")
                              and len(ref) <= 512 and ref.isprintable()))
     _validate_snapshot(start["before"])
+    _require(start["before"]["tip"] == start["before"]["base"])
     return start
 
 
@@ -265,7 +270,7 @@ def _remote_state(root, start):
 def _display(start, result, assessment, as_json):
     before = start["before"]
     if as_json:
-        print(json.dumps(dict(local_advisory=True, policy_source=SOURCE,
+        print(json.dumps(dict(local_advisory=True, policy_source=SOURCE, tip_source=before["tip_source"],
                               policy_comparison=before["policy_comparison"],
                               **(result or start), **assessment)))
         return
@@ -273,7 +278,8 @@ def _display(start, result, assessment, as_json):
     print(f"Local advisory only (not trusted CI) | {start['run']} | {assessment['verdict']} | "
           f"check exit {code if code is not None else 'unknown'}")
     print(f"base {before['base']}  head {before['head']}")
-    print(f"policy {before['policy_source']} | .hallgoose vs tip {before['tip']}: {before['policy_comparison']}")
+    print(f"policy {before['policy_source']} | tip_source={before['tip_source']} | "
+          f".hallgoose vs tip {before['tip']}: {before['policy_comparison']}")
     if before["policy_comparison"] == "different":
         print("WARNING: candidate policy tree differs from the base tip.")
     if result:
@@ -287,6 +293,10 @@ def record(base, head, branch):
     try:
         root = checks._toplevel(None)
         b, h = _resolve(root, base), _resolve(root, head)
+        if os.environ.get("HALLGOOSE_CI_BASE_SHA", b) != b:
+            print("Recording requires HALLGOOSE_CI_BASE_SHA to be unset or equal to the full "
+                  "resolved --base SHA. Check did not run.")
+            return 2
         before = _snapshot(root, b, h)
         if not branch or branch != before["branch"] or before["checkout"] != h:
             print("Recording requires an attached HEAD matching --head and --branch.")
@@ -322,7 +332,8 @@ def record(base, head, branch):
         _require(folder.parent == _directory(root) and _start(folder) == start)
         _publish(folder, "result.json", result)
     except ERRORS as exc:
-        print(f"Local check exit {code}. Completion not saved ({type(exc).__name__}). Run {run} unverified.")
+        status = code if code is not None else "unknown"
+        print(f"Local check exit {status}. Completion not saved ({type(exc).__name__}). Run {run} unverified.")
         return 2 if code is None else code or 3
     assessment = _assessment(start, result, after, branch, _remote_state(root, start))
     _display(start, result, assessment, False)
