@@ -189,6 +189,22 @@ class Evidence(ProjectTest):
         self.assertEqual(self.record().returncode, 0)
         self.assertEqual(self.show()["remote"], ref)
 
+    def test_ambiguous_inspection_of_pinned_base(self):
+        self.args[1] = self.base
+        self.assertEqual(self.record().returncode, 0)
+        pinned = self.show()
+        self.assertIsNone(pinned["remote"])
+        ref = "refs/remotes/origin/main"
+        git(self.root, "tag", "origin/main", self.base)
+        git(self.root, "update-ref", ref, self.head)
+        git(self.root, "config", "core.warnAmbiguousRefs", "false")
+        for run in ("latest", pinned["run"]):
+            for base, verdict in (("origin/main", "unverified"), (ref, "stale"),
+                                  (self.base, "current local pass")):
+                with self.subTest(run=run, base=base):
+                    self.args[1] = base
+                    self.assertEqual(self.show(run)["verdict"], verdict)
+
     @unittest.skipUnless(BASH, "needs bash")
     def test_exact_recorded_worktree(self):
         # Windows trims ordinary spaces from filenames but supports a no-break space.

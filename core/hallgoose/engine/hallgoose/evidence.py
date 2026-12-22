@@ -109,6 +109,15 @@ def _resolve(root, name):
     return oid
 
 
+def _base_ref(root, name):
+    code, ref, error = G.run(root, "-c", "core.warnAmbiguousRefs=true", "rev-parse",
+                             "--symbolic-full-name", "--verify", "--end-of-options", name)
+    # Ambiguity can produce empty stdout and exit zero. A pinned SHA normally prints nothing.
+    if code or (not ref and error) or "\ufffd" in ref:
+        raise EvidenceUnavailable("Use an unambiguous base such as refs/remotes/origin/main or its full SHA.")
+    return ref.removesuffix("\n")
+
+
 def _remote(root, name):
     # rev-parse follows symbolic refs, losing the original alias (including origin -> origin/HEAD).
     candidates = {f"refs/remotes/{name}", f"refs/remotes/{name}/HEAD"}
@@ -122,12 +131,7 @@ def _remote(root, name):
         code, _, _ = G.run(root, "symbolic-ref", "-q", "--no-recurse", candidate)
         if code != 1:  # 0 means symbolic. Only 1 means non-symbolic or absent.
             raise EvidenceUnavailable(diagnostic)
-    code, ref, error = G.run(root, "-c", "core.warnAmbiguousRefs=true", "rev-parse",
-                             "--symbolic-full-name", "--verify", "--end-of-options", name)
-    # Ambiguity can produce empty stdout and exit zero. A pinned SHA normally prints nothing.
-    if code or (not ref and error) or "\ufffd" in ref:
-        raise EvidenceUnavailable(diagnostic)
-    ref = ref.removesuffix("\n")
+    ref = _base_ref(root, name)
     _require(len(ref) <= 512 and (not ref or ref.isprintable()))
     if ref.lower().startswith("refs/remotes/") and ref not in candidates:
         raise EvidenceUnavailable(diagnostic)
@@ -478,6 +482,8 @@ def show(run, base, head, branch, as_json):
     try:
         root = _evidence_root()
         start, result = _load(_directory(root), run)
+        # The requested base can be ambiguous even when the recorded base was pinned.
+        _base_ref(root, base)
     except ERRORS as exc:
         msg = (str(exc) if isinstance(exc, (EvidenceUnavailable, G.EvidenceOverride))
                else "Missing, invalid or conflicting local evidence.")
