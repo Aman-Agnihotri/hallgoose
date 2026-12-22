@@ -661,3 +661,20 @@ h37-b2-tick-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}E
 h37-b2-tick-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
 h37-b2-tick-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
 h37-b2-tick-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+
+# H37: ordinary quote pairs can hide a message command across lines.
+h37-boundary-comment-git	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-git	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -F docs/a.md{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-git	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -F docs/a.md ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-pr	standard	docs	shell	# it's{LF}gh pr new -F file{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-pr	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr new -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-pr	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr new -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-repo	standard	docs	shell	# it's{LF}gh pr -R o/r comment 4 -F file{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-repo	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr -R o/r comment 4 -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-repo	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr -R o/r comment 4 -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-merge	standard	docs	shell	# it's{LF}gh pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-boundary-heredoc-merge	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr -R o/r merge 4{LF}cat <<'E'{LF}it's{LF}E	deny	gh-human-only
+h37-boundary-prefix-merge	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr -R o/r merge 4 ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	gh-human-only

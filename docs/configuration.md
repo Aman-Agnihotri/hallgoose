@@ -95,7 +95,10 @@ ordinary messages, prefer simple quoted arguments. Line continuations can
 hide the end of a block during parsing. If the command contains a backslash
 or backtick immediately before a newline, use simple quoted arguments
 instead of block messages. An unmatched double quote in a heredoc can
-also trigger a parse error. Use repeated inline `-m` arguments in that case.
+also trigger a parse error. If a multi-line command mixes comments, blocks
+or continued lines with command-like text inside ordinary quotes, the guard
+can refuse it when the command boundaries are unclear. Prefer separate
+commands and repeated inline `-m` arguments or a literal `--body`.
 
 For portability, keep apostrophes out of single-quoted here-string bodies.
 In Bash an apostrophe ends the quote and can expose a live command. When

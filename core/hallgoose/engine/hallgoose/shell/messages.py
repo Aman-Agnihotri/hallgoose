@@ -139,26 +139,54 @@ def _target(words):
     start, head = _head(words)
     if head in _TEXT:
         return None
+    return next(_actions(words, start), None)
+
+
+def _actions(words, start=0):
     for i in range(start, len(words)):
         name = re.split(r"[/\\]", words[i])[-1].lower().removesuffix(".exe")
         if name == "git" and i + 1 < len(words) and words[i + 1].lower() == "commit":
-            return "commit", i + 2
+            yield "commit", i + 2
         if name == "gh":
             j = _skip_repo(words, i + 1)
             if j >= len(words) or words[j].lower() != "pr":
                 continue
             j = _skip_repo(words, j + 1)
             if j < len(words) and words[j].lower() in ("create", "new", "edit", "comment", "merge"):
-                return words[j].lower(), j + 1
-    return None
+                yield words[j].lower(), j + 1
+
+
+def _ambiguous_quotes(command, hidden, forbid_attribution):
+    """Recheck command heads after boundaries swallowed by ordinary quotes.
+
+    An apostrophe in a comment or body can pair with another on a later
+    line. Proven literal blocks never contribute boundaries to this pass.
+    """
+    for start in hidden:
+        end = tokens.BOUNDARY.search(command, start)
+        part = command[start:end.start() if end else None]
+        if not re.search(r"git|gh", part, re.I):
+            continue
+        for line in gitnorm.normalize(part).lines:
+            for action, _ in _actions(re.split(r"[\s<>]+", line)):
+                if action == "merge":
+                    return V.deny("gh-human-only", "Merging a pull request is human-only.", V.HUMAN_ONLY)
+                if forbid_attribution:
+                    return V.deny("commit-message-source",
+                                  "Uncertain command boundary. Use separate commands and inline -m or --body.",
+                                  V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
 
 def check(command: str, forbid_attribution=True, *, original: str):
     # Git normalisation joins continuations even in quoted bodies. The first
     # terminator may already be gone. Never infer a block from joined lines.
     allow_blocks = gitnorm.join_continuations(original) == original
+    # Separate ordinary multiline prose from inputs where the two shells
+    # can disagree about a comment, a continuation or a block delimiter.
+    ambiguous = not allow_blocks or any(x in original for x in ("#", "<<", "@'", '@"'))
+    hidden = [] if ambiguous and "\n" in original else None
     try:
-        for argv in tokens.invocations(command, allow_blocks=allow_blocks):
+        for argv in tokens.invocations(command, allow_blocks=allow_blocks, hidden=hidden):
             words = [gitnorm.dequote(w) for w, _ in argv]
             # pswrite independently denies nested shell launchers. A quoted
             # command substitution can also hide an invocation inside data.
@@ -188,3 +216,6 @@ def check(command: str, forbid_attribution=True, *, original: str):
                 return result
     except ValueError:
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+
+    if hidden:
+        return _ambiguous_quotes(command, hidden, forbid_attribution)

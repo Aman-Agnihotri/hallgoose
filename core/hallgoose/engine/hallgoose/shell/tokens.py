@@ -128,6 +128,7 @@ def shell_words(cmd: str) -> list[str] | None:
 # boundary, and between a literal '$MSG' and an expansion. shell_words loses both.
 _HEREDOC = re.compile(r'''"\$\(cat[ \t]+<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*\r?\n''')
 _BOUNDARY = ";&|(){}\r\n"
+BOUNDARY = re.compile("[" + _BOUNDARY + "]")
 _REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>?|<)(?:&[0-9]+)?")
 
 
@@ -162,7 +163,7 @@ def literal_block(s, i):
     return None
 
 
-def invocations(s: str, *, allow_blocks=True):
+def invocations(s: str, *, allow_blocks=True, hidden=None):
     """Yield argv groups as (value, literal) pairs, excluding redirections.
 
     Input is the quote-preserving Git normalisation. This pass never replaces
@@ -212,6 +213,12 @@ def invocations(s: str, *, allow_blocks=True):
                     j = _read_quoted(s, i + 1, ch, buf)
                     if j is None:
                         raise ValueError(PARSE_ERROR)
+                    if hidden is not None:
+                        # A quote from a comment or heredoc can hide a boundary.
+                        # Keep the rest of that command even if an inner quote
+                        # appears to close the outer one, as in: git 'commit'.
+                        for sep in BOUNDARY.finditer(s, i + 1, j - 1):
+                            hidden.append(sep.end())
                     if ch == '"' and re.search(r"[$`]", s[i:j]):
                         literal = False
                     i = j

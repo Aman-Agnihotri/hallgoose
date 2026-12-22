@@ -63,6 +63,31 @@ class Messages(unittest.TestCase):
                             self.check("git commit -m " + block, "commit-message-source", tool)
                             self.check("gh pr create --body " + block, "commit-message-source", tool)
 
+    def test_fallback_quotes_do_not_hide_message_commands(self):
+        for nl in ("\n", "\r\n"):
+            for tail in ("\\", "\\\\", "`", ""):
+                block = nl.join(["$(cat <<'END'", 'a "' + tail, "END", ')"'])
+                for prefix in ("prefix ", ""):
+                    for action in ("git commit -F file", "git commit -m 'Co-Authored-By: X'",
+                                   "gh pr new -F file", "gh pr -R o/r edit 2 -F file"):
+                        cmd = 'echo "' + prefix + block + ' ; ' + action + ' ; echo "prefix ' + block
+                        with self.subTest(command=cmd):
+                            verdict = decide(harness.claude_request(
+                                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": self.fx.root}, {}))
+                            self.assertTrue(verdict.denied)
+                            self.assertIn(verdict.rule, {"commit-message-source", "attribution"})
+
+    def test_ordinary_multiline_data_and_proven_blocks(self):
+        self.check("echo 'ok'\ngit commit -m 'explain git commit -F'")
+        self.check("git commit -m \"$(cat <<'EOF'\ngit commit -F example\nEOF\n)\"")
+        self.check("git commit -m 'Examples\ngit commit -F file\ngh pr edit 1 -F file'")
+        self.check("# it's\ngit 'commit' -F file\n# it's", "commit-message-source")
+        self.check("# it's\ngh pr -R o/r 'merge' 4\n# it's", "gh-human-only")
+        self.check("echo 'first\nsecond'\ngit commit -m ok")
+        self.check("grep -c x README.md\ngh pr create --body 'see gh pr edit'")
+        self.check("# it's\ngit -C . commit -F file\n# it's", "commit-message-source")
+        self.check("# it's\ngh pr -R o/r merge 1\n# it's", "gh-human-only")
+
     def test_heredoc_quote_suggests_literal_paragraphs(self):
         reason = self.check('git commit -m "$(cat <<\'E\'\na " character\nE\n)"', "parse-error")
         self.assertIn("-m", reason)
@@ -139,6 +164,8 @@ END
         self.fx.set("standard", "docs")
         self.check("git commit -F msg && gh pr create --fill")
         self.check("gh pr -R o/r merge 1", "gh-human-only")
+        self.check("# it's\ngh pr -R o/r merge 1\n# it's", "gh-human-only")
+        self.check("# it's\ngit commit -F file\n# it's")
         self.check("git -c foo=bar commit -m clean", "git-global-option")
 
     def test_wrapped_commands_and_text_operands(self):
