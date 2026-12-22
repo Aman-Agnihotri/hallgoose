@@ -164,7 +164,10 @@ def analyze(command: str, ctx) -> V.Verdict:
                                     policy=".hallgoose/scope-active.txt (missing)"))
     elif _first(GIT_RM_MV, cmd_lines):
         for w in words:
-            if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find") or w in OPERATORS or REDIR_WORD.match(w):
+            if not isinstance(w, tokens.BlockWord) and (
+                w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find")
+                or w in OPERATORS or REDIR_WORD.match(w)
+            ):
                 continue
             m = take(ctx.check_target("git rm/mv", w))
             if m:
@@ -195,8 +198,14 @@ def _args_after(words: list[str], command: str) -> list[str]:
     while i < len(words):
         if re.split(r"[\\/]", words[i].lower())[-1] in (command, command + ".exe"):
             j = i + 1
-            while j < len(words) and words[j] not in OPERATORS:
+            while j < len(words):
                 w = words[j]
+                if isinstance(w, tokens.BlockWord):
+                    out.append(w)
+                    j += 1
+                    continue
+                if w in OPERATORS:
+                    break
                 if REDIR_WORD.match(w):
                     j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
                     continue
@@ -217,8 +226,14 @@ def _sed_files(words: list[str]) -> list[str]:
             j = i + 1
             script_given = False
             args = []
-            while j < len(words) and words[j] not in OPERATORS:
+            while j < len(words):
                 w = words[j]
+                if isinstance(w, tokens.BlockWord):
+                    args.append(w)
+                    j += 1
+                    continue
+                if w in OPERATORS:
+                    break
                 if REDIR_WORD.match(w):
                     j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
                     continue

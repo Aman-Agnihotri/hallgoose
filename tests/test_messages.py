@@ -42,6 +42,15 @@ class Messages(unittest.TestCase):
                 self.assertIn(("WORD", "git"), pswrite.tokenize_stmts(cmd)[1])
                 self.check(cmd, "commit-message-source")
 
+    def test_block_values_cannot_terminate_write_checks(self):
+        for value in (";", "|", "&&", ">", "2>", "&1", "&name"):
+            for block in (f"@'\n{value}\n'@", f'"$(cat <<\'EOF\'\n{value}\nEOF\n)"'):
+                with self.subTest(block=block):
+                    self.assertEqual(tokens.redirect_targets("echo data > " + block), [value])
+                    self.check(f"echo data | tee {block} .env", "secret-file")
+                    self.check(f"sed -i {block} .env", "secret-file")
+        self.check("echo data > @'\n.env\n'@", "secret-file")
+
     def test_ambiguous_here_string_without_attribution_policy(self):
         self.fx.config = self.fx.config.replace("forbid_attribution = true", "forbid_attribution = false")
         self.fx.mode = None

@@ -13,6 +13,10 @@ PARSE_ERROR = "__PARSE_ERROR__"
 _REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&[0-9]+)?")
 
 
+class BlockWord(str):
+    """A decoded block used as an operand, never as shell syntax."""
+
+
 def _read_quoted(s: str, i: int, q: str, buf: list[str]) -> int | None:
     """Reads a quoted run starting after the opening quote; returns the index after it."""
     n = len(s)
@@ -46,7 +50,7 @@ def redirect_targets(cmd: str) -> list[str] | None:
         block = literal_block(s, i)
         if block:
             value, i = block
-            toks.append(("WORD", value))
+            toks.append(("BLOCK", value))
             continue
         if c in ("'", '"'):
             buf: list[str] = []
@@ -92,7 +96,7 @@ def redirect_targets(cmd: str) -> list[str] | None:
         nkind, target = toks[idx + 1]
         if nkind == "OP" and target == "&" and idx + 2 < len(toks) and toks[idx + 2][1].isdigit():
             continue
-        if target.startswith("&"):
+        if nkind != "BLOCK" and target.startswith("&"):
             continue
         out.append(target)
     return out
@@ -109,7 +113,7 @@ def shell_words(cmd: str) -> list[str] | None:
         block = literal_block(cmd, i)
         if block:
             value, i = block
-            toks.append(value)
+            toks.append(BlockWord(value))
             continue
         if cmd[i:i + 2] in ("&&", "||", "$(", "@("):
             toks.append(cmd[i:i + 2])

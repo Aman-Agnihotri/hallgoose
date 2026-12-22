@@ -606,3 +606,14 @@ h37-r2-script-string	standard	docs	shell	script -c 'git commit -F docs/a.md'	den
 h37-r2-text	standard	docs	shell	git commit -m 'git commit -F docs/a.md'	allow	-
 h37-r2-repo-title	standard	docs	shell	gh pr -R o/r new -t 'git commit -F' -b clean	allow	-
 h37-r2-second	standard	docs	shell	gh pr new --body ok && wrapper gh pr -R o/r edit 1 -Ffile	deny	commit-message-source
+h37-block-operand-283	standard	docs	shell	echo data | tee @'{LF};{LF}'@ .env	deny	secret-file
+h37-block-operand-284	standard	docs	shell	echo data | tee @'{LF};{LF}'@ .hallgoose/config.toml	deny	policy-file
+h37-block-operand-285	standard	docs	shell	echo data | tee @'{LF};{LF}'@ apps/out.ts	deny	tee-into-repo
+h37-block-operand-286	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" .env	deny	secret-file
+h37-block-operand-287	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" .hallgoose/config.toml	deny	policy-file
+h37-block-operand-288	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" apps/out.ts	deny	tee-into-repo
+h37-block-operand-289	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ .env	deny	secret-file
+h37-block-operand-290	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ .hallgoose/config.toml	deny	policy-file
+h37-block-operand-291	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ apps/out.ts	deny	tee-into-repo
+h37-block-operand-292	standard	docs	shell	echo data > @'{LF}&1{LF}'@	deny	shell-redirect
+h37-block-operand-293	standard	docs	shell	echo data > @'{LF}&name{LF}'@	deny	shell-redirect
