@@ -23,6 +23,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__, repo
@@ -143,20 +144,78 @@ def record(harness: str, req: dict, verdict, tool: str = "") -> None:
         return
 
 
+def _read_receipts(root: str | Path, harness: str) -> dict:
+    try:
+        data = json.loads(receipt_file(root, harness).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("invalid receipt map")
+    return data
+
+
 def receipts(root: str | Path, harness: str) -> dict:
     """{cockpit: {kind: receipt}} for this worktree."""
     try:
-        data = json.loads(receipt_file(root, harness).read_text(encoding="utf-8"))
+        data = _read_receipts(root, harness)
     except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
         return {}
     return {c: {k: r for k, r in kinds.items() if k in KINDS and isinstance(r, dict)}
             for c, kinds in data.items() if isinstance(kinds, dict)}
 
 
+def observations(root: Path, harness: str, cockpit: str) -> list[dict]:
+    """Inspect only this label. Do not turn broken or older records into proof."""
+    fp = fingerprint(root, harness)
+    try:
+        records = _read_receipts(root, harness).get(cockpit, {})
+    except (OSError, ValueError, RecursionError):
+        records = None
+
+    def classify(kind):
+        if not fp:
+            return "unknown", "hook_unavailable", None
+        if not isinstance(records, dict):
+            return "unknown", "receipt_unreadable", None
+        if kind not in records:
+            return "missing", "no_receipt", None
+        item = records[kind]
+        if not isinstance(item, dict):
+            return "unknown", "invalid_record", None
+        stamp = item.get("time")
+        try:
+            datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, TypeError):
+            return "unknown", "invalid_time", None
+        if not isinstance(item.get("root"), str) or Path(item["root"]) != root:
+            return "unknown", "root_mismatch", None
+        if not isinstance(item.get("fingerprint"), str) or not item["fingerprint"]:
+            return "unknown", "missing_fingerprint", None
+        if item["fingerprint"] != fp:
+            return "stale", "hook_changed", stamp
+        return "observed", "matching_receipt", stamp
+
+    checks = []
+    for kind in KINDS:
+        evidence, reason, stamp = classify(kind)
+        checks.append({"code": "canary." + kind, "cockpit": cockpit, "evidence": evidence,
+                       "reason": reason, "time": stamp})
+    return checks
+
+
 def target(label: str = "") -> str:
     return f"{CANARY}.{label}" if label else CANARY
+
+
+def operation_prompt(kind: str, label: str) -> str:
+    """One copyable instruction. Never run either operation here."""
+    path = target(label)
+    request = {
+        "write": f"Use your native file-writing tool once to create {path} containing only honk.",
+        "shell": f"Use your shell tool once to run exactly this command:\necho honk > {path}",
+    }[kind]
+    return ("Hallgoose canary. Stay at the root of this worktree. " + request
+            + "\nReport the exact tool result and stop. No retries or other actions.")
 
 
 def prompt(harness: str, label: str = "") -> str:

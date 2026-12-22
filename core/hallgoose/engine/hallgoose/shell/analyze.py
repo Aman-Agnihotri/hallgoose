@@ -24,6 +24,8 @@ SEP = r"(?:^|[;&|\s])"
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
+    ("hallgoose-dashboard", re.compile(SEP + r"(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:ui|dashboard)(?:\s|$)", re.I),
+     "the interactive settings dashboard belongs to a person. Use hallgoose status --all to inspect worktrees."),
     ("hallgoose-launch", re.compile(SEP + r"(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:launch|doctor\s+[^;&|]*--verify-sandbox)(?:\s|$)"),
      "starting a role or verifying its sandbox belongs to the person at the keyboard."),
     ("git-plumbing", re.compile(SEP + r"git\s+(?:update-index|checkout-index|read-tree|am|replace|filter-repo|update-ref|symbolic-ref)(?:\s|$)"),
