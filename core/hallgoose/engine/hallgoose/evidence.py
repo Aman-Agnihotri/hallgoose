@@ -341,7 +341,7 @@ def _load(directory, run):
     return start, result
 
 
-def _assessment(start, result, current, branch, remote_state):
+def _assessment(start, result, current, branch, remote_state, snapshot_error=None):
     before = start["before"]
     after = result and result["after"]
     code = result and result["exit"]
@@ -351,7 +351,7 @@ def _assessment(start, result, current, branch, remote_state):
     elif code is None:
         reasons.append("checker raised, no observed exit")
     if after is None or current is None:
-        reasons.append("snapshot unavailable")
+        reasons.append(snapshot_error or "snapshot unavailable")
     if after and before != after:
         reasons.append("inputs changed during check")
     if any(s and (s["staged"] or s["unstaged"] or s["untracked"]) for s in (before, after, current)):
@@ -482,8 +482,6 @@ def show(run, base, head, branch, as_json):
     try:
         root = _evidence_root()
         start, result = _load(_directory(root), run)
-        # The requested base can be ambiguous even when the recorded base was pinned.
-        _base_ref(root, base)
     except ERRORS as exc:
         msg = (str(exc) if isinstance(exc, (EvidenceUnavailable, G.EvidenceOverride))
                else "Missing, invalid or conflicting local evidence.")
@@ -492,10 +490,15 @@ def show(run, base, head, branch, as_json):
         else:
             print("Local advisory only | unverified | " + msg)
         return 1
+    # A bad comparison base prevents a freshness claim but cannot erase an observed failure.
+    snapshot_error = None
     try:
+        _base_ref(root, base)
         current = _snapshot(root, _resolve(root, base), _resolve(root, head))
-    except ERRORS:
+    except ERRORS as exc:
         current = None
-    assessment = _assessment(start, result, current, branch, _remote_state(root, start))
+        if isinstance(exc, EvidenceUnavailable):
+            snapshot_error = str(exc)
+    assessment = _assessment(start, result, current, branch, _remote_state(root, start), snapshot_error)
     _display(start, result, assessment, as_json)
     return 0 if assessment["verdict"] == "current local pass" else 1

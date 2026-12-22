@@ -206,6 +206,44 @@ class Evidence(ProjectTest):
                     self.assertEqual(self.show(run)["verdict"], verdict)
 
     @unittest.skipUnless(BASH, "needs bash")
+    def test_failed_check_survives_unverifiable_base(self):
+        ref = "refs/remotes/origin/main"
+        git(self.root, "update-ref", ref, self.base)
+        git(self.root, "switch", "-c", "feature")
+        script = "scripts/checks/project-rules.sh"
+        self.p.write(script, "exit 17\n")
+        git(self.root, "add", script)
+        git(self.root, "commit", "-m", "failing project check")
+        self.args[1], self.args[-1] = "origin/main", "feature"
+        self.assertEqual(self.record().returncode, 1)
+        item = self.show()
+        self.assertEqual((item["remote"], item["exit"], item["project_exit"]), (ref, 1, 17))
+
+        git(self.root, "config", "core.warnAmbiguousRefs", "false")
+        git(self.root, "tag", "origin/main", self.head)
+        for condition in ("ambiguous", "missing"):
+            if condition == "missing":
+                git(self.root, "tag", "-d", "origin/main")
+                git(self.root, "update-ref", "-d", ref)
+            for run in ("latest", item["run"]):
+                with self.subTest(condition=condition, run=run, output="json"):
+                    data = self.show(run)
+                    self.assertEqual(data["verdict"], "failed")
+                    self.assertEqual((data["run"], data["exit"], data["project"], data["project_exit"]),
+                                     (item["run"], 1, "exited", 17))
+                    self.assertIn("unambiguous base", " ".join(data["reasons"]))
+                    if condition == "missing":
+                        self.assertIn("remote-tracking ref unavailable", " ".join(data["reasons"]))
+                with self.subTest(condition=condition, run=run, output="text"):
+                    out = self.p.bin("evidence", "show", run, *self.args)
+                    self.assertEqual(out.returncode, 1)
+                    self.assertIn(f"{item['run']} | failed | check exit 1", out.stdout)
+                    self.assertIn("project rules: exited (exit 17)", out.stdout)
+                    self.assertIn("unambiguous base", out.stdout)
+                    if condition == "missing":
+                        self.assertIn("remote-tracking ref unavailable", out.stdout)
+
+    @unittest.skipUnless(BASH, "needs bash")
     def test_exact_recorded_worktree(self):
         # Windows trims ordinary spaces from filenames but supports a no-break space.
         candidate = self.root + ("\u00a0" if os.name == "nt" else " ")
