@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -755,9 +756,10 @@ class RoundTwo(unittest.TestCase):
         r = p.installer("install", "--harness", "claude", "--adopt")
         self.assertEqual(r.returncode, 0, r.stdout)
         git(p.root, "add", "-A")
-        staged = git(p.root, "diff", "--cached").stdout
-        self.assertIn(".hallgoose/manifest.json", staged)
-        self.assertNotIn("dummy-private-value-123", staged)
+        # The staged diff can contain bytes outside the Windows console code page.
+        staged = subprocess.check_output(["git", "diff", "--cached"], cwd=p.root, timeout=120)
+        self.assertIn(b".hallgoose/manifest.json", staged)
+        self.assertNotIn(b"dummy-private-value-123", staged)
         for rel, data in tree(p.root).items():
             if rel != ".claude/settings.json":
                 self.assertNotIn(b"dummy-private-value-123", data, rel)
