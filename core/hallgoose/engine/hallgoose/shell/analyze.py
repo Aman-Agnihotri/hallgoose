@@ -17,15 +17,13 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, messages, pswrite, tokens
+from . import commands, gitnorm, messages, pswrite, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|\s])"
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
-    ("hallgoose-launch", re.compile(SEP + r"(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:launch|doctor\s+[^;&|]*--verify-sandbox)(?:\s|$)"),
-     "starting a role or verifying its sandbox belongs to the person at the keyboard."),
     ("git-plumbing", re.compile(SEP + r"git\s+(?:update-index|checkout-index|read-tree|am|replace|filter-repo|update-ref|symbolic-ref)(?:\s|$)"),
      "git plumbing that rewrites the index, refs or working tree is not allowed for any agent."),
     ("dd-write", re.compile(SEP + r"dd\s[^|;&]*of="),
@@ -83,6 +81,10 @@ def analyze(command: str, ctx) -> V.Verdict:
     if pol.commit_mode == "human" and _first(GIT_COMMIT, lines):
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
+
+    denied = commands.check(cmd, original=command)
+    if denied:
+        return denied
 
     denied = messages.check(cmd, pol.forbid_attribution, original=command)
     if denied:

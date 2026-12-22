@@ -2079,9 +2079,12 @@ def run(a, kit: Path | None, out=print) -> int:
 def kit_main(argv: list[str], kit: Path) -> int:
     """The kit's own launcher (installer/hallgoose)."""
     import argparse
-    ap = argparse.ArgumentParser(prog="hallgoose-install", description="Installs hallgoose into a project.")
+    ap = argparse.ArgumentParser(prog="hallgoose-install", description="Installs hallgoose into a project.", allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     add_arguments(sub, from_kit=True)
-    a = ap.parse_args(argv)
+    args = list(argv)
+    if args and args[0] == "--":
+        ap.error("unexpected '--' before subcommand")
+    a = ap.parse_args(args)
     return run(a, kit)

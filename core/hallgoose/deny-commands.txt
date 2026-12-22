@@ -27,7 +27,9 @@ helm             (?:^|[;&|\s])helm\s+(?:install|upgrade|uninstall|rollback)  => 
 docker-publish   (?:^|[;&|\s])docker\s+(?:push|login)  => docker push/login is a release step for CI or a person, not an agent.
 sudo             (?:^|[;&|\s])sudo(?:\s|$)  => sudo is not allowed in agent sessions.
 pipe-to-shell    (?:curl|wget)[^|]*\|\s*(?:ba|z|da)?sh  => piping a download into a shell is not allowed.
-hallgoose-admin  (?:^|[;&|\s])(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:set-scope|set-roles|worktree|orchestration|install|add|remove|upgrade|uninstall)(?:\s|$)  => changing scopes, roles, worktrees or the hallgoose install is human-only.
+# Human-only Hallgoose commands (hallgoose-admin, hallgoose-launch, leading options and
+# dynamic subcommands) are built into the engine (shell/commands.py) so customised deny
+# lists cannot weaken them and plain-text mentions do not trigger false denials.
 
 # ---- Project rules (examples) ----
 # db-migrate-prod  (?:^|[;&|\s])npx\s+prisma\s+migrate\s+deploy  => production migrations are human-only.
