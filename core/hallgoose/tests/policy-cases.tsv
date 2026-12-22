@@ -779,7 +779,9 @@ h43-r2-brace-subcmd	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose {set
 h43-r2-brace-prefix-subcmd	standard	docs	shell	hallgoose set-{scope,roles} tooling	deny	hallgoose-dynamic-subcommand
 h43-r2-glob-subcmd	standard	docs	shell	hallgoose set-scop? tooling	deny	hallgoose-dynamic-subcommand
 h43-r2-gh-brace-subcmd	standard	docs	shell	gh {pr,issue} merge 1	deny	gh-dynamic-subcommand
-h43-r2-gh-pr-brace-action	standard	docs	shell	gh pr {merge,view} 1	deny	gh-dynamic-subcommand
+h43-r2-gh-pr-brace-action	standard	docs	shell	gh pr {merge,view} 1	deny	gh-human-only
+h43-r2-gh-pr-brace-action-order	standard	docs	shell	gh pr {view,merge} 1	deny	gh-dynamic-subcommand
+h43-b1-awk-system-dash-dash	standard	docs	shell	awk 'BEGIN{system("hallgoose -- set-scope tooling")}'	deny	hallgoose-global-option
 h43-r2-py-glob-program	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos? set-scope tooling	deny	hallgoose-dynamic-program
 h43-r2-py-star-launch	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos* launch	deny	hallgoose-dynamic-program
 h43-r2-py-brace-program	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos{e,x} set-scope tooling	deny	hallgoose-dynamic-program

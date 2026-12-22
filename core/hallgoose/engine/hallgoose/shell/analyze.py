@@ -24,6 +24,8 @@ SEP = r"(?:^|[;&|\s])"
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
+    ("hallgoose-launch", re.compile(SEP + r"(?:\S*[/\\])?hallgoose(?:\.py)?\s+(?:launch|doctor\s+[^;&|]*--verify-sandbox)(?:\s|$)"),
+     "starting a role or verifying its sandbox belongs to the person at the keyboard."),
     ("git-plumbing", re.compile(SEP + r"git\s+(?:update-index|checkout-index|read-tree|am|replace|filter-repo|update-ref|symbolic-ref)(?:\s|$)"),
      "git plumbing that rewrites the index, refs or working tree is not allowed for any agent."),
     ("dd-write", re.compile(SEP + r"dd\s[^|;&]*of="),
@@ -77,6 +79,11 @@ def analyze(command: str, ctx) -> V.Verdict:
     for rule in pol.deny_rules:
         if _first(rule.regex, lines):
             return V.deny(rule.id, rule.reason, V.HUMAN_ONLY, policy=".hallgoose/deny-commands.txt")
+
+    # Built-in backstops for hallgoose-admin and gh-human-only run whatever deny-commands.txt says.
+    for rid, rx, msg in commands.BACKSTOP_DENY:
+        if _first(rx, lines):
+            return V.deny(rid, msg, V.HUMAN_ONLY)
 
     if pol.commit_mode == "human" and _first(GIT_COMMIT, lines):
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",

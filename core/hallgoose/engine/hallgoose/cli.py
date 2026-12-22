@@ -244,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "--":
         ap.error("unexpected '--' before subcommand")
+    if len(args) >= 2 and args[0] in ("policy", "worktree", "check", "evidence") and args[1] == "--":
+        ap.error(f"unexpected '--' before '{args[0]}' action")
     a = ap.parse_args(args)
     if a.cmd in ("orchestration", "exchange", "roles", "set-roles", "worktree", "launch"):
         return orchestration.run(a)
