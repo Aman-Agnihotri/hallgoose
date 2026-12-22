@@ -201,12 +201,22 @@ def main(argv: list[str] | None = None) -> int:
     csub.add_parser("pre-commit")
     cm = csub.add_parser("commit-msg")
     cm.add_argument("file")
-    cc = csub.add_parser("ci")
+    cc = csub.add_parser("ci", epilog="0 pass, 1 blocked, 2 usage, preflight or error, "
+                         "3 check passed but completion not saved. Interrupts propagate.")
     cc.add_argument("--base", required=True)
     cc.add_argument("--head", required=True)
     cc.add_argument("--branch", required=True)
     cc.add_argument("--policy-dir")
     cc.add_argument("--repo")
+    cc.add_argument("--record", action="store_true", help="save local advisory evidence for this checkout")
+    ev = sub.add_parser("evidence", help="inspect local check records")
+    show = ev.add_subparsers(dest="action", required=True).add_parser(
+        "show", description="Local advisory evidence only. Exit 0 current local pass, 1 otherwise, 2 usage.")
+    show.add_argument("run", nargs="?", default="latest", help="run ID or latest (default)")
+    show.add_argument("--base", required=True)
+    show.add_argument("--head", required=True)
+    show.add_argument("--branch", required=True)
+    show.add_argument("--json", action="store_true")
     cf = csub.add_parser("config")
     cf.add_argument("--root")
 
@@ -263,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
         if not a.clear and not a.scope:
             ap.error("set-scope needs a scope name, or --clear")
         return set_scope(a.scope, a.root, a.branch, a.clear)
+    if a.cmd == "evidence":
+        from . import evidence
+        return evidence.show(a.run, a.base, a.head, a.branch, a.json)
     if a.cmd == "check":
         from . import checks
         if a.check == "pre-commit":
@@ -270,6 +283,11 @@ def main(argv: list[str] | None = None) -> int:
         if a.check == "commit-msg":
             return checks.commit_msg(a.file)
         if a.check == "ci":
+            if a.record:
+                from . import evidence
+                if a.policy_dir is not None or a.repo is not None:
+                    ap.error("--record uses the current checkout only. Omit --policy-dir and --repo.")
+                return evidence.record(a.base, a.head, a.branch)
             return checks.ci(a.base, a.head, a.branch, a.policy_dir, a.repo)
         return checks.config(a.root)
     if a.cmd == "selftest":

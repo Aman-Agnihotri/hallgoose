@@ -85,18 +85,19 @@ def _secret_scan(rep: Reporter, policy, added: list[str], files: list[str], root
 def _project_rules(rep: Reporter, checks_dir: Path, args: list[str], root: str):
     script = checks_dir / "project-rules.sh"
     if not script.is_file():
-        return
+        return "absent", None
     bash = project.bash_executable()
     if not bash:
         rep.block("scripts/checks/project-rules.sh requires bash (Git Bash on Windows).", "project rules")
-        return
+        return "launch-error", None
     try:
         status = project.run(root, bash, script, args, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
         rep.block(f"Project checks could not finish ({type(exc).__name__}).", "project rules")
-        return
+        return ("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "launch-error"), None
     if status != 0:
         rep.block("project rules failed (scripts/checks/project-rules.sh).", "project rules")
+    return "exited", status
 
 
 def _executables(*manifests: str) -> set[str]:
@@ -212,9 +213,11 @@ def commit_msg(path: str, repo: str | None = None) -> int:
     return 0
 
 
-def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: str | None = None) -> int:
+def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: str | None = None,
+       *, observation: dict | None = None) -> int:
     rep = Reporter()
-    root = _toplevel(repo)
+    # Evidence already verified the exact root. Rediscovery can trim a real path suffix.
+    root = repo if observation is not None and repo is not None else _toplevel(repo)
     pd = Path(policy_dir) if policy_dir else Path(root) / ".hallgoose"
     policy = load_policy(pd)
     if policy.errors:
@@ -228,6 +231,8 @@ def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: s
     except G.GitError as e:
         print(f"hallgoose ci: {e}")
         return 2
+    if observation is not None and (b, h) != (base, head):
+        raise ValueError("recorded revisions changed during resolution")
     paths = G.z_list(G.git(root, "diff", "--name-only", "-z", "--no-renames", b, h))
     _holds(rep, root, policy, paths, branch, b, h)
     m = WORK_BRANCH.match(branch)
@@ -264,8 +269,10 @@ def ci(base: str, head: str, branch: str, policy_dir: str | None = None, repo: s
         am = ATTRIBUTION.search(msgs)
         if am:
             rep.block(f"a commit message in this pull request contains attribution text ('{am.group(0)}').", "attribution")
-    _project_rules(rep, pd.parent / "scripts" / "checks" if policy_dir else Path(root) / "scripts" / "checks",
-                   ["--range", b, h], root)
+    state, status = _project_rules(rep, pd.parent / "scripts" / "checks" if policy_dir else Path(root) / "scripts" / "checks",
+                                   ["--range", b, h], root)
+    if observation is not None:
+        observation.update(project=state, project_exit=status)
     if rep.blocked:
         print(f"hallgoose ci: blocked ({rep.blocked} finding(s)).")
         return 1

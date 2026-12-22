@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from helpers import InstalledProject, git
-from hallgoose import holds
+from hallgoose import evidence, holds
 
 
 def findings(events, verdicts):
@@ -122,3 +122,26 @@ history = [{{date=2026-12-20, status="open", evidence="{event['requires']}"}}]
                                ({"exit": 1}, "unverified"), ({"run": "other"}, "unverified")):
             with self.subTest(change=change):
                 self.assertEqual(list(findings([dict(fresh, **change), claim], {})), [(reason, claim["run"])])
+
+    def test_engine_and_independent_spec_agree_on_every_claim(self):
+        roles = {"architect": "deny", "implementer": "allow"}
+        expected = list(findings(self.events, roles))
+        self.assertEqual(expected, [("held", "F-2"), ("held", "F-2"),
+                                    ("rerouted", "research"), ("stale", "first")])
+        claim = next(e for e in self.events if e["event"] == "claim")
+        fresh = dict(claim, event="check", exit=0)
+        for events in (self.events, [claim], [fresh, claim], [dict(fresh, exit=1), claim],
+                       [dict(fresh, head="older"), claim], [dict(fresh, base="older"), claim]):
+            checks = {}
+            actual = []
+            for event in events:
+                if event["event"] == "check":
+                    checks[event["run"]] = event
+                if event["event"] == "claim":
+                    verdict = evidence.compare(checks.get(event["run"]), event["base"], event["head"])
+                    if verdict != "current":
+                        actual.append((verdict, event["run"]))
+            # Session-level findings remain spec-only until session collection.
+            claims = [finding for finding in findings(events, roles)
+                      if finding[0] in ("stale", "unverified")]
+            self.assertEqual(actual, claims)

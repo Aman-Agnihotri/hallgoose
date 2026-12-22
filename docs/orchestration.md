@@ -73,6 +73,8 @@ Omitting `--packet` uses the scope name as the packet ID. Without a matching pac
 
 ## Carry decisions through a handoff
 
+The implementer can include the run ID, full base and candidate IDs, checker exit and policy source from [local check evidence](configuration.md#record-local-check-evidence). Inspect it in the originating worktree. A reviewer in another worktree needs a separate check. Keep application tests, hosted CI, device observations, review and owner acceptance separate. A local pass cannot clear a hold or establish that a blocked objective stayed stopped.
+
 Keep the packet's three assignment lines first. Follow them with the objective, scope of work, checks, acceptance criteria and a **Holds** section. For each hold, name the affected work, what can still proceed, the required evidence and the person who can release it. Link the project's decision record. Before starting or resuming work, each worker reports outstanding holds to the lead. Only a direct decision by the designated human can release a hold.
 
 Choose direct Git queries for inspection and native file tools for permitted edits before making a call. If Hallgoose denies a call, stop that objective across the team. Report the rule and carry the stop into the handoff. Changing workers or tools does not reopen it. Unrelated approved work may continue.

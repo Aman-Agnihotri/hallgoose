@@ -19,6 +19,8 @@ jobs:
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Git version
+        run: git --version
       - name: Keep line endings as committed (a stray CR once broke a guard)
         run: git config --global core.autocrlf true
       - uses: actions/checkout@v7
@@ -27,8 +29,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Shared policy cases
         run: python -I core/hallgoose/bin/hallgoose selftest --quiet
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
+      - name: Unit tests with required evidence coverage
+        run: python -I tests/run_ci.py
 
   # The phase 3 gate: 7 combinations of harnesses on 2 systems, 14 jobs. Each job installs its
   # combination with the shipped installer, feeds every shared case through each installed
@@ -49,6 +51,8 @@ jobs:
     name: install ${{ matrix.harnesses }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Git version
+        run: git --version
       - name: Keep line endings as committed
         run: git config --global core.autocrlf true
       - uses: actions/checkout@v7

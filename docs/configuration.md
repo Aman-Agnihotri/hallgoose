@@ -106,9 +106,56 @@ history = [
 
 1. Keep IDs stable (lowercase letters, digits and hyphens, starting with a letter). Use `review` for decisions checked by people. Review events never name a file. A migration release names one exact, case-sensitive SQL basename, starting with a letter or digit and using only ASCII letters, digits, hyphens and underscores before `.sql`.
 2. Append dated events in order and set the status to match the last event. To withdraw a release, append another open event. Keep previous events intact. A human checks the decision in the owner's own words, the plan or candidate revision and the evidence. Hallgoose checks record structure and history but cannot authenticate the speaker.
-3. Land the release separately. Update `origin/main` and bring the release into the working branch before creating the migration. Use a native file tool. The hook checks committed HEAD and the local remote-tracking ref. Local refs may be stale. Pre-commit checks the index. CI reads the register directly from the PR base tip's Git object and compares the PR with its merge base. A release must be present at both revisions. For local `check ci`, `--base` serves both purposes unless `HALLGOOSE_CI_BASE_SHA` supplies the full trusted tip ID.
+3. Land the release separately. Update `origin/main` and bring the release into the working branch before creating the migration. Use a native file tool. The hook checks committed HEAD and the local remote-tracking ref. Local refs may be stale. Pre-commit checks the index. CI reads the register directly from the PR base tip's Git object and compares the PR with its merge base. A release must be present at both revisions. For unrecorded `check ci`, `--base` serves both purposes unless `HALLGOOSE_CI_BASE_SHA` supplies the full trusted tip ID.
 
 The gate applies in every scope and mode to **all** new files there, including nested paths and non-SQL files. Only the released basename can pass. A release grants no scope rights. The index and PR checks reject an addition paired with a migration deletion, including a rename with edits. Keep project rules that freeze existing migrations. Hooks inspect recognized writes. The Git checks decide what can land. Projects without this setting keep their existing migration policy.
+
+## Record local check evidence
+
+From a trusted checkout, opt in for one invocation. Substitute your attached branch and comparison base.
+
+```sh
+python -I .hallgoose/bin/hallgoose check ci --base origin/main --head HEAD --branch work/docs --record
+python -I .hallgoose/bin/hallgoose evidence show latest --base origin/main --head HEAD --branch work/docs
+```
+
+Replace `latest` with the printed run ID for a historical attempt. Add `--json` to the reader for structured output. The default is the newest reservation in this clone and worktree, including incomplete and failed attempts. An unreadable start leaves the result unverified. A specific ID describes only that attempt.
+
+**Local and advisory.** The check can run the candidate's project script. It loads policy from the candidate worktree. The record compares the committed `.hallgoose` trees at the candidate and base tip and warns on differences. A match cannot establish trusted CI. No recording occurs by default. Recording excludes `--repo` and `--policy-dir`.
+
+**One base for recorded checks.** Leave `HALLGOOSE_CI_BASE_SHA` unset for `tip_source=base`. If set, it must equal the full commit ID resolved from `--base`, and the record shows `tip_source=environment`. A different or empty value exits 2 before the check runs or a record is created. Keep the same source when using `evidence show`. Changing only the source makes a previous pass stale. Unrecorded CI can still use a separate merge base and trusted branch tip.
+
+The checker receives resolved commit IDs. A current local pass requires a clean, stable checkout on the requested branch and candidate, matching base, tip, tree, policy, engine and checks, and an observed zero exit. Dirty includes staged, unstaged and non-ignored untracked changes. Two snapshots cannot detect a temporary edit between them or prove the absence of ignored inputs. The reader runs local Git inspection without invoking project checks or fetching. It rechecks the recorded remote-tracking base even when asked about an old SHA. If it moved or disappeared, fetch yourself and run a fresh check. A local ref can lag the server.
+
+**Remote bases.** Record against a direct remote-tracking ref such as `origin/main`. Symbolic aliases such as `origin/HEAD` or `origin` can change targets independently of the underlying branch. Recording rejects them before allocating an attempt. A full commit ID pins a revision without tracking any remote ref. Recording rejects revision expressions such as `HEAD~1` and `origin/main^{commit}`, so resolve them to a full commit ID before passing it to `--base`.
+
+**Git view.** Both evidence commands require Git 2.45 or newer with `--no-lazy-fetch`. Hallgoose probes the option before inspecting the checkout. If the probe fails, recording exits 2 without running the check and the reader reports unverified (exit 1). Local test discovery skips the integration class on older Git. Hallgoose CI requires the evidence tests to run.
+
+**History.** Use a full checkout without `info/grafts`. Shallow boundaries and grafts can hide commits from the attribution check even when replacement objects are disabled. Both evidence commands refuse shallow repositories and any existing graft file at the path Git resolves for the worktree, including an empty file. Leave `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE` unset. The same exit codes apply as for the Git version check. Obtain a complete, unmodified history separately and rerun the check.
+
+Hallgoose disables replacement objects and lazy fetching for its Git inspection and recorded comparison. A missing required object leaves the result unverified. Obtain missing objects separately before recording again. Project scripts inherit the Git settings during recording but can run arbitrary code. Ordinary unrecorded checks keep their existing environment. Branch identity comes from the full symbolic HEAD under `refs/heads/`. Use `work/docs` even when a tag has the same name.
+
+**Checkout.** Leave `GIT_COMMON_DIR` and `GIT_INDEX_FILE` unset, including empty overrides. Evidence requires the checkout's own shared Git directory and default index. Unmerged entries, assume-unchanged or skip-worktree flags also prevent verification. This includes sparse checkouts with skipped files. Recording stops at preflight with exit 2 and inspection returns unverified. Choose a complete checkout before running again. Hallgoose does not change index flags. Cleanliness describes Git's observations at snapshot time, without guarantees about ignored files or concurrent changes.
+
+**Physical checkout.** Git paths for the checkout, Git directories and graft inspection must decode as UTF-8. Snapshots include a digest of device and file identifiers for the root, worktree Git directory and common Git directory. Replacing a clone at the same path invalidates its earlier pass when those identifiers change. Missing file identifiers prevent verification. Filesystems may reuse identifiers, and a restored filesystem snapshot can preserve them. These local observations cannot authenticate a clone.
+
+**Attempt order.** Each writer reserves a numeric sequence by exclusively creating its directory before running the check. If another writer already claimed that number, the delayed writer tries the next number until it obtains its own directory. The first 16 hex digits of a run ID encode that sequence. The random suffix distinguishes historical IDs even if a slot is later reused after manual cleanup. Completion order, equal timestamps and clock corrections between runs never determine which attempt is latest. Wait for active writers to finish before drawing a final conclusion. If the reader reports `Latest attempt changed during inspection. Check again.`, wait for the newer attempt to finish and rerun `evidence show latest`.
+
+**Clock.** Start and finish use canonical UTC timestamps with six fractional digits and a `+00:00` offset. A completion earlier than its start is invalid. If the clock moves backwards past the start during a run, Hallgoose leaves the attempt incomplete and applies the completion failure codes below. Correct the clock and repeat the check.
+
+| Exit | Recorded check |
+| --- | --- |
+| 0 | Check returned zero and completion was saved. Read the separate freshness verdict. |
+| 1 | Check blocked, including when saving its completion also failed. |
+| 2 | Usage, preflight, storage before execution, internal error or checker exit 2. A checker exception has no observed exit. |
+| 3 | Check returned zero but completion could not be saved. |
+| Interrupt | Ctrl-C during the check leaves an incomplete start and propagates the interrupt. |
+
+The reader exits 0 for a current local pass, 1 for failed, stale or unverified evidence and 2 for usage errors. A nonzero check stays failed even if its context also changed. Inspect the separate project process status and exit in the record. A shell filter's exit cannot substitute for the checker's.
+
+Starts and completions live under `~/.hallgoose/evidence/v3/<clone>/<worktree>/<sequence>/` (or the configured personal home). Earlier preview records remain separate. Run a fresh check after upgrading. Keep the directory outside the checkout, free of links and on a filesystem supporting exclusive directory creation and atomic publication. Records contain identifiers, sequence numbers, timestamps, digests, branch and ref metadata, change flags and results. They omit file lists, script output, chat and raw environment dumps. Keep them private. Like canary receipts, these files can be tampered with by a determined shell writer under the same OS account. They grant no permissions or approvals.
+
+**Recovering an unreadable start.** A crash after creating a run directory but before publishing `start.json` can leave `latest` unverified even after newer runs. A person should first confirm no recording is still running, then identify the specific run with a missing or unreadable start. Move just that run directory outside the evidence store for inspection or remove it manually. Rerun the recorded check and inspect the new ID. Agents cannot perform this cleanup. A readable start without a completion is a valid incomplete attempt. Leave it in place and run a new check.
 
 ## Verify live hooks
 

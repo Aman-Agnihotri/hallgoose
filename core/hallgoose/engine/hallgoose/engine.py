@@ -37,6 +37,7 @@ class Context:
         self.resolver = Resolver(request["project_root"], request.get("cwd") or None)
         self.root = self.resolver.root
         self.orchestration = exchange.enabled(self.root)
+        self.resolver.evidence = (repo.hallgoose_home() / "evidence").resolve().as_posix()
         if self.orchestration:
             self.resolver.exchange = exchange.directory(self.root).as_posix()
             self.resolver.personal = repo.hallgoose_home().resolve().as_posix()
