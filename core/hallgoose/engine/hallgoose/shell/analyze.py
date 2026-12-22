@@ -17,10 +17,10 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, pswrite, tokens
+from . import gitnorm, messages, pswrite, tokens
+from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|\s])"
-ATTRIBUTION = re.compile(r"co-authored-by\s*:|generated\s+with\s.{0,8}(?:claude|antigravity|gemini|copilot|codex)", re.I)
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
@@ -39,9 +39,6 @@ BUILTIN = [
 ]
 
 GIT_COMMIT = re.compile(SEP + r"git\s+commit", re.I)
-COMMIT_MSG_SOURCE = re.compile(r"(?:^|\s)(?:-F|--file(?:=|\s)|-t|--template(?:=|\s)|-C|--reuse-message|-c\s)")
-GH_PR = re.compile(SEP + r"gh\s+pr\s+(?:create|edit|comment|merge)", re.I)
-GH_BODY_FILE = re.compile(r"(?:^|\s)(?:--body-file|-F)(?:\s|=)")
 
 SED_I = re.compile(SEP + r"sed\s[^|;&]*-i")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
@@ -88,19 +85,9 @@ def analyze(command: str, ctx) -> V.Verdict:
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
     if pol.forbid_attribution:
-        for l in lines:
-            if GIT_COMMIT.search(l):
-                if ATTRIBUTION.search(l):
-                    return V.deny("attribution", "commit messages must not contain attribution trailers (Co-Authored-By, Generated with ...). Commit again with a plain message.",
-                                  V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-                if COMMIT_MSG_SOURCE.search(l):
-                    return V.deny("commit-message-source", "git commit must use an inline -m message (message files, templates and reused messages cannot be checked for attribution).",
-                                  V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-            if GH_PR.search(l):
-                if ATTRIBUTION.search(l):
-                    return V.deny("attribution", "pull request text must not contain attribution text.", V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-                if GH_BODY_FILE.search(l):
-                    return V.deny("commit-message-source", "gh pr must use an inline --body (body files cannot be checked for attribution).", V.HUMAN_ONLY, policy=".hallgoose/config.toml")
+        denied = messages.check(cmd)
+        if denied:
+            return denied
 
     for rid, rx, msg in BUILTIN:
         if _first(rx, lines):

@@ -81,6 +81,25 @@ Set `commits.mode` to `agent` to allow scoped implementation commits or `human` 
 
 Validate changes with `python -I .hallgoose/bin/hallgoose check config`. Review the [upgrade process](installation.md#review-changed-defaults) for changes to customized defaults.
 
+### Commit and pull request text
+
+With `commits.forbid_attribution = true`, the shell guard checks each Git
+commit and GitHub CLI pull request separately. Use a literal message, repeating
+`-m` for additional paragraphs. Give `gh pr create` and `gh pr comment` an
+inline `--body`. A metadata-only `gh pr edit` can omit the body.
+
+The guard checks all lines of each message, including trailers, PR titles and
+bodies. It accepts a quoted Bash heredoc as the sole input to `cat` in a
+double-quoted substitution and a PowerShell single-quoted here-string. For
+ordinary messages, prefer simple quoted arguments.
+
+A bare `git commit` can open an editor after inspection, so it is blocked.
+Message files, templates, reused or generated messages, editor input, variables
+and other substitutions are also unverifiable. A denial stops the task.
+Separate project rules, including the human-only hook bypass rule, still apply
+to the command. This static check cannot verify text changed later by a hook
+or a remote service.
+
 ### Require a reviewed release for each new migration
 
 For projects with SQL migrations under `db/migrations/`, add both settings to the existing `[paths]` table in `.hallgoose/config.toml`. Keep any existing protected paths.

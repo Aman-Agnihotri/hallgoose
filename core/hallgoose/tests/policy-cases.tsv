@@ -483,3 +483,67 @@ evidence-redirect	audit	tooling	shell	echo x > "{home}/evidence/run/result.json"
 evidence-tee	standard	docs	shell	echo x | tee "{home}/evidence/run/result.json"	deny	outside-repo
 evidence-powershell	audit	tooling	shell	Set-Content -Path "{home}/evidence/run/result.json" -Value x	deny	outside-repo
 evidence-default	standard	docs	write	~/.hallgoose/evidence/run/start.json	deny	outside-repo
+
+# H37. {LF} represents a physical newline in a shell input, including inside a quoted word.
+h37-grep-before	standard	docs	shell	grep -c needle README.md && git commit -m "docs"	allow	-
+h37-grep-after	standard	docs	shell	git commit -m "docs" ; grep -c x README.md	allow	-
+h37-flag-value	standard	docs	shell	git commit -m "explain -F and -c flags"	allow	-
+h37-echo-trailer	standard	docs	shell	echo 'Co-Authored-By: x' && git commit -m clean	allow	-
+h37-separators	standard	docs	shell	git commit -m "literal ; && | -t" && git commit -m ok	allow	-
+h37-newline	standard	docs	shell	grep -c text README.md{LF}git commit -m 'clean'	allow	-
+h37-redirection	standard	docs	shell	git commit 2>&1 -m clean && grep -F docs README.md	allow	-
+h37-second-trailer	standard	docs	shell	git commit -m clean && git commit -m "Co-Authored-By: A <x@y>"	deny	attribution
+h37-second-file	standard	docs	shell	git commit -m clean; git commit -F file	deny	commit-message-source
+h37-later-paragraph	standard	docs	shell	git commit -m clean -m "Generated with Codex"	deny	attribution
+h37-multiline	standard	docs	shell	git commit -m "summary{LF}{LF}Co-Authored-By: X <x@y>"	deny	attribution
+h37-ps-multiline	standard	docs	shell	git commit -m 'summary{LF}Generated with Claude'	deny	attribution
+h37-substitution	standard	docs	shell	git commit -m "$(cat file)"	deny	commit-message-source
+h37-backticks	standard	docs	shell	git commit -m "`cat file`"	deny	commit-message-source
+h37-variable	standard	docs	shell	git commit -m "$MSG"	deny	commit-message-source
+h37-env	standard	docs	shell	git commit -m "$env:MSG"	deny	commit-message-source
+h37-braced	standard	docs	shell	git commit --message=${MSG}	deny	commit-message-source
+h37-process	standard	docs	shell	git commit -m <(cat file)	deny	commit-message-source
+h37-stdin	standard	docs	shell	git commit --file=- < msg	deny	commit-message-source
+h37-heredoc	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}{LF}details{LF}EOF{LF})"	allow	-
+h37-heredoc-trailer	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}Co-Authored-By: X <x@y>{LF}EOF{LF})"	deny	attribution
+h37-heredoc-unquoted	standard	docs	shell	git commit -m "$(cat <<EOF{LF}summary{LF}EOF{LF})"	deny	commit-message-source
+h37-heredoc-more	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}EOF{LF}echo more)"	deny	commit-message-source
+h37-ps-here	standard	docs	shell	git commit -m @'{LF}summary{LF}$MSG is literal{LF}'@	allow	-
+h37-ps-here-trailer	standard	docs	shell	git commit -m @'{LF}summary{LF}Co-Authored-By: X <x@y>{LF}'@	deny	attribution
+h37-ps-expand	standard	docs	shell	git commit -m @"{LF}summary{LF}"@	deny	commit-message-source
+h37-combined	standard	docs	shell	git commit -aF file	deny	commit-message-source
+h37-attached	standard	docs	shell	git commit -cHEAD	deny	commit-message-source
+h37-combined-literal	standard	docs	shell	git commit -am"docs -F flags"	allow	-
+h37-reuse	standard	docs	shell	git commit -C HEAD	deny	commit-message-source
+h37-reedit	standard	docs	shell	git commit -c HEAD	deny	commit-message-source
+h37-reedit-long	standard	docs	shell	git commit --reedit-message=HEAD	deny	commit-message-source
+h37-reuse-short	standard	docs	shell	git commit --reuse=HEAD	deny	commit-message-source
+h37-reuse-long	standard	docs	shell	git commit --reuse-message HEAD	deny	commit-message-source
+h37-template-short	standard	docs	shell	git commit --templ=file	deny	commit-message-source
+h37-template	standard	docs	shell	git commit -t file	deny	commit-message-source
+h37-template-long	standard	docs	shell	git commit --template=file	deny	commit-message-source
+h37-file-short	standard	docs	shell	git commit -Ffile	deny	commit-message-source
+h37-message-short	standard	docs	shell	git commit --mess="docs -c"	allow	-
+h37-trailer	standard	docs	shell	git commit -m clean --trailer "Co-Authored-By=X <x@y>"	deny	attribution
+h37-trailer-only	standard	docs	shell	git commit --trailer "Co-Authored-By=X <x@y>"	deny	attribution
+h37-trailer-good	standard	docs	shell	git commit -m clean --trailer "Reviewed-by=Owner"	allow	-
+h37-global-root	standard	docs	shell	git -C . commit -m plain	allow	-
+h37-global-config	standard	docs	shell	git -c key=value commit -m plain	deny	git-global-option
+h37-bare	standard	docs	shell	git commit	deny	commit-message-source
+h37-editor	standard	docs	shell	git commit -m clean --edit	deny	commit-message-source
+h37-pathspec	standard	docs	shell	git commit -m clean -- -F	allow	-
+h37-literal-dollar	standard	docs	shell	git commit -m 'document $MSG'	allow	-
+h37-pr-before	standard	docs	shell	grep -F text README.md && gh pr create --title docs --body "clean"	allow	-
+h37-pr-after	standard	docs	shell	gh pr create --body clean; grep -F docs README.md	allow	-
+h37-pr-echo	standard	docs	shell	echo 'Generated with Claude'; gh pr create --body clean	allow	-
+h37-pr-file	standard	docs	shell	gh pr create -Ffile	deny	commit-message-source
+h37-pr-second	standard	docs	shell	gh pr create --body clean && gh pr edit 1 --body-file=doc	deny	commit-message-source
+h37-pr-stdin	standard	docs	shell	gh pr comment 1 -F -	deny	commit-message-source
+h37-pr-substitution	standard	docs	shell	gh pr create --body "$(cat file)"	deny	commit-message-source
+h37-pr-fill	standard	docs	shell	gh pr create --fill	deny	commit-message-source
+h37-pr-template	standard	docs	shell	gh pr create -T file	deny	commit-message-source
+h37-pr-flag-value	standard	docs	shell	gh pr create --title clean --body "explain -F --body-file"	allow	-
+h37-pr-title	standard	docs	shell	gh pr create --title "Generated with Claude" --body clean	deny	attribution
+h37-pr-multiline	standard	docs	shell	gh pr create --body "clean{LF}Co-Authored-By: X"	deny	attribution
+h37-pr-merge	standard	docs	shell	gh pr merge 1 --body-file=doc	deny	gh-human-only
+h37-push-first	standard	docs	shell	git commit -F file && git push	deny	git-push

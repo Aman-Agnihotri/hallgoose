@@ -1,0 +1,82 @@
+"""Exercise real hook inputs without running any of the supplied commands."""
+
+import unittest
+
+from helpers import CORE
+from hallgoose import harness, selftest
+from hallgoose.engine import decide
+
+
+class Messages(unittest.TestCase):
+    def setUp(self):
+        self.fx = selftest.Fixture(CORE / "hallgoose")
+        self.addCleanup(self.fx.close)
+        self.fx.set("standard", "docs")
+
+    def check(self, command, expected="", tool="Bash"):
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": self.fx.root}
+        v = decide(harness.claude_request(payload, {}))
+        self.assertEqual((v.decision, v.rule), ("deny" if expected else "allow", expected), command)
+        return v.reason
+
+    def test_shared_cases_through_claude_shell_tools(self):
+        cases = selftest.load_cases(CORE / "hallgoose/tests/policy-cases.tsv")
+        for c in cases:
+            if c.id.startswith("h37-"):
+                tool = "PowerShell" if c.id.startswith("h37-ps-") else "Bash"
+                with self.subTest(case=c.id, tool=tool):
+                    self.check(c.input.replace("{LF}", "\n"), "" if c.rule == "-" else c.rule, tool)
+
+    def test_invocations_and_quoting(self):
+        for tool in ("Bash", "PowerShell"):
+            for separator in (";", "&&", "||", "|", "\r\n"):
+                with self.subTest(tool=tool, separator=separator):
+                    self.check(f'grep -c "x" README.md {separator} git -C . commit -am "docs ; -t"', "", tool)
+                    self.check(f'git commit -m ok {separator} git commit -m "docs\r\nCo-Authored-By: X"',
+                               "attribution", tool)
+                    self.check(f'gh pr edit 1 --body "example -F" {separator} gh pr comment 2 -Fx',
+                               "commit-message-source", tool)
+
+    def test_only_entire_quoted_cat_is_literal(self):
+        block = '''$(cat <<"END"
+$MSG and `date` are literal here
+END
+)'''
+        self.check(f'git commit -m "{block}"')
+        for unsafe in (block + " extra", block.replace("cat ", "cat file "),
+                       block.replace("END\n)", "END\ncat file\n)"), "$(cat file)", "$MSG"):
+            with self.subTest(unsafe=unsafe):
+                self.check(f'git commit -m ok -m "{unsafe}"', "commit-message-source")
+
+    def test_powershell_here_strings(self):
+        self.check("git commit -m @'\r\nliteral $env:MSG\r\n'@", "", "PowerShell")
+        self.check("gh pr edit 1 --body @'\r\nbody\r\nGenerated with Codex\r\n'@", "attribution", "PowerShell")
+        self.check('gh pr edit 1 --body @"\n$env:MSG\n"@', "commit-message-source", "PowerShell")
+
+    def test_attached_values_and_option_terminator(self):
+        self.check('git commit --author "A <a@b>" -qam"docs --template" -- -cHEAD')
+        self.check('git commit -m clean --trai="Co-authored-by=X"', "attribution")
+        self.check('git commit --message="Generated with Claude"', "attribution")
+        self.check('git commit -m clean --fixup=HEAD', "commit-message-source")
+        self.check('gh pr create -tDocs -b"mention --fill and -F"')
+        self.check('gh pr edit 12 --add-label docs')
+        self.check('gh pr create --body="$text"', "commit-message-source")
+
+    def test_nested_program_and_dynamic_paths(self):
+        for cmd in ("bash -c 'git commit -F input'", 'echo "$(git commit -F msg)"',
+                    "git commit --message=<(cat file)", "git commit -m ok $opts",
+                    "gh pr create --body=<(cat file)"):
+            self.check(cmd, "commit-message-source")
+
+    def test_denials_explain_alternative(self):
+        self.assertIn("-m", self.check("git commit", "commit-message-source"))
+        self.assertIn("--body", self.check("gh pr create --fill-first", "commit-message-source"))
+        self.check("git commit -m ok && git push", "git-push")
+        self.check("git commit -m ok > README.md", "shell-redirect")
+
+    def test_policy_switch(self):
+        self.fx.config = self.fx.config.replace("forbid_attribution = true", "forbid_attribution = false")
+        self.fx.mode = None
+        self.fx.set("standard", "docs")
+        self.check("git commit -F msg && gh pr create --fill")
+        self.check("git -c foo=bar commit -m clean", "git-global-option")
