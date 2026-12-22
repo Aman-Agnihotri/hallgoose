@@ -63,7 +63,8 @@ END
         self.check('gh pr create --body="$text"', "commit-message-source")
 
     def test_nested_program_and_dynamic_paths(self):
-        for cmd in ("bash -c 'git commit -F input'", 'echo "$(git commit -F msg)"',
+        self.check("bash -c 'git commit -F input'", "nested-shell")
+        for cmd in ('echo "$(git commit -F msg)"',
                     "git commit --message=<(cat file)", "git commit -m ok $opts",
                     "gh pr create --body=<(cat file)"):
             self.check(cmd, "commit-message-source")

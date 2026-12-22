@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, tokens
+from . import gitnorm, pswrite, tokens
 
 ATTRIBUTION = re.compile(r"co-authored-by\s*:|generated\s+with\s.{0,8}(?:claude|antigravity|gemini|copilot|codex)", re.I)
 
@@ -83,30 +83,48 @@ def _check(args, git, require_message):
 
 
 _NESTED_COMMAND = re.compile(r"\b(?:git\s+commit|gh\s+pr\s+(?:create|edit|comment|merge))\b", re.I)
+_PREFIXES = {"!", "if", "then", "else", "elif", "while", "until", "do", ".", "return"}
+_WRAPPERS = pswrite.WRAPPERS | {"sudo", "xargs", "start-process"}
+
+
+def _head(words):
+    """Locate the executable, skipping shell assignments and launch prefixes."""
+    i = 0
+    if len(words) > 2 and words[0].startswith("$") and words[1] == "=":
+        i = 2
+    while i < len(words):
+        name = re.split(r"[/\\]", words[i])[-1].removesuffix(".exe")
+        if name in _PREFIXES or re.match(r"^[a-z_]\w*=", words[i]):
+            i += 1
+        elif name in _WRAPPERS:
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", words[i])):
+                i += 1
+        else:
+            return i, name
+    return i, ""
 
 
 def check(command: str):
     try:
         for argv in tokens.invocations(command):
             words = [gitnorm.dequote(w).lower() for w, _ in argv]
-            # A quoted shell program or embedded substitution is not argv.
-            # Never silently drop a previously blocked nested command.
-            for i, (value, literal) in enumerate(argv):
-                script = i > 0 and words[i - 1] in ("-c", "-lc", "-command")
-                if (script or not literal) and _NESTED_COMMAND.search(value):
+            # pswrite independently denies nested shell launchers. A quoted
+            # command substitution can also hide an invocation inside data.
+            for value, literal in argv:
+                if not literal and _NESTED_COMMAND.search(value):
                     return V.deny("commit-message-source",
                                   "Use a direct command with repeated inline -m or an inline --body.",
                                   V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-            for i, word in enumerate(words):
-                if word == "git" and words[i + 1:i + 2] == ["commit"]:
-                    result = _check(argv[i + 2:], True, True)
-                elif (word in ("gh", "gh.exe") and words[i + 1:i + 2] == ["pr"]
-                      and i + 2 < len(words) and words[i + 2] in ("create", "edit", "comment", "merge")):
-                    result = _check(argv[i + 3:], False, words[i + 2] in ("create", "comment"))
-                else:
-                    continue
-                if result:
-                    return result
-                break
+            i, head = _head(words)
+            if head == "git" and words[i + 1:i + 2] == ["commit"]:
+                result = _check(argv[i + 2:], True, True)
+            elif (head == "gh" and i + 2 < len(words) and words[i + 1] == "pr"
+                  and words[i + 2] in ("create", "edit", "comment", "merge")):
+                result = _check(argv[i + 3:], False, words[i + 2] in ("create", "comment"))
+            else:
+                continue
+            if result:
+                return result
     except ValueError:
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)

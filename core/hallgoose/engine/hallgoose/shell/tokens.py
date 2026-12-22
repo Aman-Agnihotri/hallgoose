@@ -43,6 +43,11 @@ def redirect_targets(cmd: str) -> list[str] | None:
         if c.isspace():
             i += 1
             continue
+        block = literal_block(s, i)
+        if block:
+            value, i = block
+            toks.append(("WORD", value))
+            continue
         if c in ("'", '"'):
             buf: list[str] = []
             j = _read_quoted(s, i + 1, c, buf)
@@ -101,6 +106,11 @@ def shell_words(cmd: str) -> list[str] | None:
         if cmd[i].isspace():
             i += 1
             continue
+        block = literal_block(cmd, i)
+        if block:
+            value, i = block
+            toks.append(value)
+            continue
         if cmd[i:i + 2] in ("&&", "||", "$(", "@("):
             toks.append(cmd[i:i + 2])
             i += 2
@@ -131,7 +141,7 @@ _BOUNDARY = ";&|(){}\r\n"
 _REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>?|<)(?:&[0-9]+)?")
 
 
-def _literal_block(s, i):
+def literal_block(s, i):
     """Recognise only a complete literal argument. Stop at the FIRST terminator."""
     m = _HEREDOC.match(s, i)
     if m:
@@ -190,7 +200,7 @@ def invocations(s: str):
             redirect = not re.search(r"&\d+$", op[0])
             i = op.end()
             continue
-        block = _literal_block(s, i)
+        block = literal_block(s, i)
         if block:
             value, i = block
             literal = True
@@ -199,7 +209,12 @@ def invocations(s: str):
             literal = True
             while i < len(s) and not s[i].isspace() and s[i] not in _BOUNDARY + "<>":
                 ch = s[i]
-                if ch in "'\"":
+                variable = re.match(r"\$\{[A-Za-z_]\w*\}", s[i:]) if ch == "$" else None
+                if variable:
+                    literal = False
+                    buf.append(variable[0])
+                    i += len(variable[0])
+                elif ch in "'\"":
                     j = _read_quoted(s, i + 1, ch, buf)
                     if j is None:
                         raise ValueError(PARSE_ERROR)
@@ -214,6 +229,11 @@ def invocations(s: str):
             value = "".join(buf)
         if not redirect:
             argv.append((value, literal))
+        if i < len(s) and s[i] in "({" and not literal:
+            # An expansion can split the remaining options across groups.
+            # Keep an explicit unknown argument even if the partial word
+            # was consumed by a non-message option or a redirection.
+            argv.append(("$", False))
         redirect = False
     if argv:
         yield argv

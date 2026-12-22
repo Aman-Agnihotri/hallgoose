@@ -547,3 +547,14 @@ h37-pr-title	standard	docs	shell	gh pr create --title "Generated with Claude" --
 h37-pr-multiline	standard	docs	shell	gh pr create --body "clean{LF}Co-Authored-By: X"	deny	attribution
 h37-pr-merge	standard	docs	shell	gh pr merge 1 --body-file=doc	deny	gh-human-only
 h37-push-first	standard	docs	shell	git commit -F file && git push	deny	git-push
+h37-grep-pattern	standard	docs	shell	grep -c 'git commit' README.md && git commit -m clean	allow	-
+h37-echo-command	standard	docs	shell	echo git commit && git commit -m clean	allow	-
+h37-date-braces	standard	docs	shell	git commit -m clean --date=${DATE} -m 'Co-Authored-By: X <x@y>'	deny	attribution
+h37-date-substitution	standard	docs	shell	git commit -m clean --date=$(date) -m 'Co-Authored-By: X <x@y>'	deny	commit-message-source
+h37-date-policy	standard	docs	shell	git commit -m clean --date=$(date -Iseconds) -m 'Co-Authored-By: X <x@y>'	deny	git-no-verify
+h37-base-braces	standard	docs	shell	gh pr edit 1 --base ${BASE} --body-file file	deny	commit-message-source
+h37-ps-apostrophe	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@	allow	-
+h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > README.md	deny	shell-redirect
+h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	allow	-
+h37-heredoc-follow	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})" && git commit -F file	deny	commit-message-source
+h37-wrapper	standard	docs	shell	env TEST=1 git commit --file=msg	deny	commit-message-source
