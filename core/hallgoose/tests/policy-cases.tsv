@@ -689,3 +689,72 @@ h37-hidden-tick-pr	standard	docs	shell	# it's`{LF}g'h' pr new -F file{LF}# it's	
 h37-hidden-split-merge	standard	docs	shell	# it's{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
 h37-hidden-slash-merge	standard	docs	shell	# it's\{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
 h37-hidden-tick-merge	standard	docs	shell	# it's`{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+
+# H43: built-in hallgoose and gh command hardening (leading options, dynamic subcommands, plain-text mentions).
+h43-hg-dash-dash-set-scope	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-hg-dash-dash-orch	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose -- orchestration enable	deny	hallgoose-global-option
+h43-hg-dash-dash-set-roles	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose -- set-roles reviewer=codex:test	deny	hallgoose-global-option
+h43-hg-dash-dash-worktree	standard	-	shell	hallgoose -- worktree new reviewer	deny	hallgoose-global-option
+h43-hg-dash-dash-launch	standard	docs	shell	hallgoose -- launch	deny	hallgoose-global-option
+h43-hg-dash-dash-install	standard	docs	shell	hallgoose -- install --harness claude	deny	hallgoose-global-option
+h43-hg-dash-dash-upgrade	standard	docs	shell	hallgoose -- upgrade --from ../kit	deny	hallgoose-global-option
+h43-hg-dash-dash-uninstall	standard	docs	shell	hallgoose -- uninstall	deny	hallgoose-global-option
+h43-hg-dash-dash-doctor-verify	standard	docs	shell	hallgoose -- doctor --verify-sandbox	deny	hallgoose-global-option
+h43-hg-dash-dash-selftest	standard	docs	shell	hallgoose -- selftest --quiet	deny	hallgoose-global-option
+h43-hg-short-opt	standard	docs	shell	hallgoose -q set-scope tooling	deny	hallgoose-global-option
+h43-hg-version-then-cmd	standard	docs	shell	hallgoose --version set-scope tooling	deny	hallgoose-global-option
+h43-hg-plain-version	standard	docs	shell	hallgoose --version	allow	-
+h43-hg-plain-help	standard	docs	shell	hallgoose --help	allow	-
+h43-hg-py-plain-version	standard	docs	shell	python -I .hallgoose/bin/hallgoose --version	allow	-
+h43-hg-dyn-var	standard	docs	shell	X=set-scope; hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-hg-dyn-subst	standard	docs	shell	hallgoose $(echo set-scope) tooling	deny	hallgoose-dynamic-subcommand
+h43-hg-dyn-braced	standard	docs	shell	hallgoose ${CMD} tooling	deny	hallgoose-dynamic-subcommand
+h43-hg-dyn-splat	standard	docs	shell	hallgoose @args	deny	hallgoose-dynamic-subcommand
+h43-hg-py-dyn-var	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-hg-py-mod-admin	standard	docs	shell	python -I -m hallgoose set-scope tooling	deny	hallgoose-admin
+h43-hg-py-mod-dash-dash	standard	docs	shell	python -I -m hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-hg-py-mod-dyn	standard	docs	shell	python -I -m hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-hg-quote-split	standard	docs	shell	h"all"goose set-scope tooling	deny	hallgoose-admin
+h43-hg-backslash-split	standard	docs	shell	h\allgoose set-scope tooling	deny	hallgoose-admin
+h43-doctor-verify-sandbox	standard	docs	shell	hallgoose doctor --verify-sandbox	deny	hallgoose-launch
+h43-doctor-abbrev-v	standard	docs	shell	hallgoose doctor --v	deny	hallgoose-launch
+h43-doctor-dynamic-flag	standard	docs	shell	hallgoose doctor $FLAG	deny	hallgoose-launch
+h43-doctor-json-allowed	standard	docs	shell	hallgoose doctor --json	allow	-
+h43-policy-acknowledge	standard	docs	shell	hallgoose policy acknowledge --all	deny	hallgoose-admin
+h43-policy-dash-dash	standard	docs	shell	hallgoose policy -- acknowledge --all	deny	hallgoose-global-option
+h43-policy-dynamic	standard	docs	shell	hallgoose policy $ACT	deny	hallgoose-dynamic-subcommand
+h43-policy-status-allowed	standard	docs	shell	hallgoose policy status	allow	-
+h43-gh-dash-dash-merge	standard	docs	shell	gh -- pr merge 1	deny	gh-global-option
+h43-gh-pr-dash-dash-merge	standard	docs	shell	gh pr -- merge 1	deny	gh-global-option
+h43-gh-repo-dash-dash-delete	standard	docs	shell	gh repo -- delete o/r	deny	gh-global-option
+h43-gh-dyn-var	standard	docs	shell	gh $X	deny	gh-dynamic-subcommand
+h43-gh-dyn-subst	standard	docs	shell	gh $(echo pr) merge 1	deny	gh-dynamic-subcommand
+h43-gh-pr-dyn	standard	docs	shell	gh pr $X 1	deny	gh-dynamic-subcommand
+h43-gh-repo-dyn	standard	docs	shell	gh repo $X o/r	deny	gh-dynamic-subcommand
+h43-gh-dyn-splat	standard	docs	shell	gh @args	deny	gh-dynamic-subcommand
+h43-gh-repo-flag-release	standard	docs	shell	gh -R o/r release create v1	deny	gh-human-only
+h43-gh-repo-eq-secret	standard	docs	shell	gh --repo=o/r secret set K	deny	gh-human-only
+h43-gh-repo-flag-delete	standard	docs	shell	gh -R o/r repo delete o/r	deny	gh-human-only
+h43-gh-plain-version	standard	docs	shell	gh --version	allow	-
+h43-gh-repo-flag-view	standard	docs	shell	gh -R o/r pr view 12	allow	-
+h43-text-commit-launch	standard	docs	shell	git commit -m "docs: explain the hallgoose launch"	allow	-
+h43-text-commit-set-scope	standard	docs	shell	git commit -m "docs: explain hallgoose set-scope"	allow	-
+h43-text-grep-launch	standard	docs	shell	grep -rn "hallgoose launch" docs	allow	-
+h43-text-grep-set-scope	standard	docs	shell	grep -rn "hallgoose set-scope" docs	allow	-
+h43-text-echo-worktree	standard	docs	shell	echo "run hallgoose worktree new reviewer"	allow	-
+h43-text-pr-body-launch	standard	docs	shell	gh pr create --title "docs" --body "explain hallgoose launch"	allow	-
+h43-text-explain-set-scope	standard	docs	shell	hallgoose explain --command "hallgoose set-scope tooling"	allow	-
+h43-script-admin	standard	docs	shell	script -c "hallgoose set-scope tooling" /dev/null	deny	hallgoose-admin
+h43-script-dash-dash	standard	docs	shell	script -q -c "python3 -I .hallgoose/bin/hallgoose -- set-scope tooling" /dev/null	deny	hallgoose-global-option
+h43-script-dynamic	standard	docs	shell	script -c "hallgoose \$X tooling" /dev/null	deny	hallgoose-dynamic-subcommand
+h43-script-gh-dash-dash	standard	docs	shell	script -c "gh -- pr merge 1" /dev/null	deny	gh-global-option
+h43-strace-dash-dash	standard	docs	shell	strace hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-env-s-dash-dash	standard	docs	shell	env -S "hallgoose -- set-scope tooling"	deny	hallgoose-global-option
+h43-echo-subst-admin	standard	docs	shell	echo "$(hallgoose set-scope tooling)"	deny	hallgoose-admin
+h43-echo-backtick-dash-dash	standard	docs	shell	echo "`hallgoose -- set-scope tooling`"	deny	hallgoose-global-option
+h43-comment-hidden-dash-dash	standard	docs	shell	# it's{LF}hallgoose -- set-scope tooling{LF}# it's	deny	hallgoose-global-option
+h43-audit-dash-dash	audit	docs	shell	python3 -I .hallgoose/bin/hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-audit-dynamic	audit	docs	shell	hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-audit-gh-dash-dash	audit	docs	shell	gh -- pr merge 1	deny	gh-global-option
+h43-audit-gh-dynamic	audit	docs	shell	gh $X	deny	gh-dynamic-subcommand
+h43-audit-launch	audit	docs	shell	hallgoose launch	deny	hallgoose-launch
