@@ -111,6 +111,18 @@ class BuiltinCommands(unittest.TestCase):
             ("gh -R o/r release create v1", "gh-human-only"),
             ("gh -R o/r secret set K", "gh-human-only"),
             ("gh repo delete o/r", "gh-human-only"),
+            ("echo 'python3 -I .hallgoose/bin/hallgoose set-scope tooling' | bash", "hallgoose-admin"),
+            ("echo 'python3 -I .hallgoose/bin/hallgoose launch' | bash", "hallgoose-launch"),
+            ("echo 'gh pr merge 1' | bash", "gh-human-only"),
+            ("source <(echo 'python3 -I .hallgoose/bin/hallgoose set-scope tooling')", "hallgoose-admin"),
+            ("awk 'BEGIN{system(\"python3 -I .hallgoose/bin/hallgoose set-scope tooling\")}'", "hallgoose-admin"),
+            ("X='python3 -I .hallgoose/bin/hallgoose set-scope tooling'; $X", "hallgoose-admin"),
+            ("python3 -I .hallgoose/bin/hallgoose {set-scope,tooling}", "hallgoose-dynamic-subcommand"),
+            ("python3 -I .hallgoose/bin/hallgoos? set-scope tooling", "hallgoose-dynamic-program"),
+            ("h=.hallgoose/bin/hallgoose; python3 -I $h set-scope tooling", "hallgoose-dynamic-program"),
+            ("h=hallgoose; $h set-scope tooling", "hallgoose-dynamic-program"),
+            ("$'hallgoose' set-scope tooling", "hallgoose-admin"),
+            ("alias g=hallgoose; g set-scope tooling", "hallgoose-alias"),
         ]
         for mode in ("standard", "audit"):
             for cmd, want_rule in protected:
@@ -152,8 +164,12 @@ class InstalledHooksH43(unittest.TestCase):
             ("gh -- pr merge 1", "deny", "gh-global-option"),
             ("gh $X", "deny", "gh-dynamic-subcommand"),
             ('script -c "hallgoose set-scope tooling" /dev/null', "deny", "hallgoose-admin"),
-            ('git commit -m "docs: explain the hallgoose launch"', "allow", ""),
-            ('grep -rn "hallgoose launch" docs', "allow", ""),
+            ("echo 'python3 -I .hallgoose/bin/hallgoose set-scope tooling' | bash", "deny", "hallgoose-admin"),
+            ("python3 -I .hallgoose/bin/hallgoose {set-scope,tooling}", "deny", "hallgoose-dynamic-subcommand"),
+            ("python3 -I .hallgoose/bin/hallgoos? set-scope tooling", "deny", "hallgoose-dynamic-program"),
+            ("h=.hallgoose/bin/hallgoose; python3 -I $h set-scope tooling", "deny", "hallgoose-dynamic-program"),
+            ("ls hallgoose -la", "allow", ""),
+            ("hallgoose -h", "allow", ""),
         ]
         for mode in ("standard", "audit"):
             self.p.set_mode(mode)
