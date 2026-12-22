@@ -88,6 +88,19 @@ class Messages(unittest.TestCase):
         self.check("# it's\ngit -C . commit -F file\n# it's", "commit-message-source")
         self.check("# it's\ngh pr -R o/r merge 1\n# it's", "gh-human-only")
 
+    def test_hidden_heads_are_normalized_before_matching(self):
+        for nl in ("\n", "\r\n"):
+            for marker in ("\\", "`", ""):
+                for cmd, rule in (('g"it" commit -F file', "commit-message-source"),
+                                  ("g'h' pr new -F file", "commit-message-source"),
+                                  ('g"h" pr -R o/r merge 1', "gh-human-only"),
+                                  ("git " + "\\" + nl + "commit -F file", "commit-message-source")):
+                    with self.subTest(nl=nl, marker=marker, cmd=cmd):
+                        self.check(nl.join(["ls # don't" + marker, cmd, "# don't"]), rule)
+            self.check("grep -c x README.md && \\" + nl + "git commit -m clean")
+            self.check("git commit \\" + nl + "-m clean")
+            self.check("echo ok # comment" + nl + "git commit -m clean")
+
     def test_heredoc_quote_suggests_literal_paragraphs(self):
         reason = self.check('git commit -m "$(cat <<\'E\'\na " character\nE\n)"', "parse-error")
         self.assertIn("-m", reason)

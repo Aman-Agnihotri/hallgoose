@@ -156,19 +156,17 @@ def _actions(words, start=0):
                 yield words[j].lower(), j + 1
 
 
-def _ambiguous_quotes(command, hidden, forbid_attribution):
-    """Recheck command heads after boundaries swallowed by ordinary quotes.
+def _ambiguous_commands(parts, forbid_attribution):
+    """Recheck command heads after quotes or continuations hid a boundary.
 
     An apostrophe in a comment or body can pair with another on a later
     line. Proven literal blocks never contribute boundaries to this pass.
     """
-    for start in hidden:
-        end = tokens.BOUNDARY.search(command, start)
-        part = command[start:end.start() if end else None]
-        if not re.search(r"git|gh", part, re.I):
-            continue
+    for part in parts:
+        # Normalize before matching. Adjacent quoted and unquoted pieces
+        # can spell one executable name, including g"it" and g'h'.
         for line in gitnorm.normalize(part).lines:
-            for action, _ in _actions(re.split(r"[\s<>]+", line)):
+            for action, _ in _actions(re.split(r"[\s;&|<>]+", line)):
                 if action == "merge":
                     return V.deny("gh-human-only", "Merging a pull request is human-only.", V.HUMAN_ONLY)
                 if forbid_attribution:
@@ -177,13 +175,30 @@ def _ambiguous_quotes(command, hidden, forbid_attribution):
                                   V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
 
+def _hidden_parts(command, hidden):
+    for start in hidden:
+        end = tokens.BOUNDARY.search(command, start)
+        yield command[start:end.start() if end else None]
+
+
+def _continued_parts(original):
+    # A comment can end at a physical newline that normalization joined.
+    # Check the entire remaining logical line once, so later continuations
+    # cannot split the executable from its action or cause quadratic rescans.
+    for logical in re.split(r"(?<![\\`])\n", original.replace("\r\n", "\n")):
+        _, newline, rest = logical.partition("\n")
+        if newline:
+            yield rest
+
+
 def check(command: str, forbid_attribution=True, *, original: str):
     # Git normalisation joins continuations even in quoted bodies. The first
     # terminator may already be gone. Never infer a block from joined lines.
     allow_blocks = gitnorm.join_continuations(original) == original
     # Separate ordinary multiline prose from inputs where the two shells
     # can disagree about a comment, a continuation or a block delimiter.
-    ambiguous = not allow_blocks or any(x in original for x in ("#", "<<", "@'", '@"'))
+    has_markup = any(x in original for x in ("#", "<<", "@'", '@"'))
+    ambiguous = not allow_blocks or has_markup
     hidden = [] if ambiguous and "\n" in original else None
     try:
         for argv in tokens.invocations(command, allow_blocks=allow_blocks, hidden=hidden):
@@ -218,4 +233,8 @@ def check(command: str, forbid_attribution=True, *, original: str):
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
 
     if hidden:
-        return _ambiguous_quotes(command, hidden, forbid_attribution)
+        result = _ambiguous_commands(_hidden_parts(command, hidden), forbid_attribution)
+        if result:
+            return result
+    if not allow_blocks and has_markup:
+        return _ambiguous_commands(_continued_parts(original), forbid_attribution)

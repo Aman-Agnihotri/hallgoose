@@ -678,3 +678,14 @@ h37-boundary-prefix-repo	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{
 h37-boundary-comment-merge	standard	docs	shell	# it's{LF}gh pr -R o/r merge 4{LF}# it's	deny	gh-human-only
 h37-boundary-heredoc-merge	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr -R o/r merge 4{LF}cat <<'E'{LF}it's{LF}E	deny	gh-human-only
 h37-boundary-prefix-merge	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr -R o/r merge 4 ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	gh-human-only
+
+# H37: normalize split names and retain physical comment boundaries.
+h37-hidden-split-git	standard	docs	shell	# it's{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-slash-git	standard	docs	shell	# it's\{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-tick-git	standard	docs	shell	# it's`{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-split-pr	standard	docs	shell	# it's{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-slash-pr	standard	docs	shell	# it's\{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-tick-pr	standard	docs	shell	# it's`{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-split-merge	standard	docs	shell	# it's{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-hidden-slash-merge	standard	docs	shell	# it's\{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-hidden-tick-merge	standard	docs	shell	# it's`{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
