@@ -93,7 +93,16 @@ bodies. It accepts a quoted Bash heredoc as the sole input to `cat` in a
 double-quoted substitution and a PowerShell single-quoted here-string. For
 ordinary messages, prefer simple quoted arguments.
 
+For portability, keep apostrophes out of single-quoted here-string bodies.
+In Bash an apostrophe ends the quote and can expose a live command. When
+the two shells disagree, use repeated inline `-m` arguments instead.
+
 A bare `git commit` can open an editor after inspection, so it is blocked.
+The same conservative check applies to `git commit --help` and
+`git commit --dry-run` without a message. The guard checks Git and GitHub
+CLI invocations behind launchers, including `gh pr new` and a repository
+selector before the subcommand. A quoted command substitution containing
+command-like text may also be refused, even in an echo.
 Message files, templates, reused or generated messages, editor input, variables
 and other substitutions are also unverifiable. A denial stops the task.
 Separate project rules, including the human-only hook bypass rule, still apply

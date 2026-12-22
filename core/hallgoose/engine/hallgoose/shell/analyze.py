@@ -84,10 +84,9 @@ def analyze(command: str, ctx) -> V.Verdict:
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
-    if pol.forbid_attribution:
-        denied = messages.check(cmd)
-        if denied:
-            return denied
+    denied = messages.check(cmd, pol.forbid_attribution)
+    if denied:
+        return denied
 
     for rid, rx, msg in BUILTIN:
         if _first(rx, lines):

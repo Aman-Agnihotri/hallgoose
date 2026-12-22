@@ -82,7 +82,8 @@ def _check(args, git, require_message):
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
 
-_NESTED_COMMAND = re.compile(r"\b(?:git\s+commit|gh\s+pr\s+(?:create|edit|comment|merge))\b", re.I)
+_NESTED_COMMAND = re.compile(r"\b(?:git\s+commit|gh\s+(?:-\S+\s+)*pr\b)", re.I)
+_TEXT = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "write-output", "write-host"}
 _PREFIXES = {"!", "if", "then", "else", "elif", "while", "until", "do", ".", "return"}
 _WRAPPERS = pswrite.WRAPPERS | {"sudo", "xargs", "start-process"}
 _OPERANDS = {
@@ -116,26 +117,70 @@ def _head(words):
     return i, ""
 
 
-def check(command: str):
+def _skip_repo(words, i):
+    """The inherited gh --repo flag may occur on either side of 'pr'."""
+    while i < len(words):
+        word = words[i]
+        if word in ("-R", "--repo"):
+            i += 2
+        elif word.startswith(("-R", "--repo=")):
+            i += 1
+        else:
+            break
+    return i
+
+
+def _target(words):
+    """Search through unfamiliar launchers, stopping at the first real command.
+
+    Once the target is identified, its arguments belong to its option parser.
+    Do not interpret text operands or a message as a second command.
+    """
+    start, head = _head(words)
+    if head in _TEXT:
+        return None
+    for i in range(start, len(words)):
+        name = re.split(r"[/\\]", words[i])[-1].lower().removesuffix(".exe")
+        if name == "git" and i + 1 < len(words) and words[i + 1].lower() == "commit":
+            return "commit", i + 2
+        if name == "gh":
+            j = _skip_repo(words, i + 1)
+            if j >= len(words) or words[j].lower() != "pr":
+                continue
+            j = _skip_repo(words, j + 1)
+            if j < len(words) and words[j].lower() in ("create", "new", "edit", "comment", "merge"):
+                return words[j].lower(), j + 1
+    return None
+
+
+def check(command: str, forbid_attribution=True):
     try:
         for argv in tokens.invocations(command):
             words = [gitnorm.dequote(w) for w, _ in argv]
             # pswrite independently denies nested shell launchers. A quoted
             # command substitution can also hide an invocation inside data.
             for value, literal in argv:
-                if not literal and _NESTED_COMMAND.search(value):
+                if forbid_attribution and not literal and _NESTED_COMMAND.search(value):
                     return V.deny("commit-message-source",
                                   "Use a direct command with repeated inline -m or an inline --body.",
                                   V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-            i, head = _head(words)
-            words = [word.lower() for word in words]
-            if head == "git" and words[i + 1:i + 2] == ["commit"]:
-                result = _check(argv[i + 2:], True, True)
-            elif (head == "gh" and i + 2 < len(words) and words[i + 1] == "pr"
-                  and words[i + 2] in ("create", "edit", "comment", "merge")):
-                result = _check(argv[i + 3:], False, words[i + 2] in ("create", "comment"))
-            else:
+            # script -c can take a whole shell program in a single argument.
+            # It is unsafe to interpret that string as one literal message.
+            start, head = _head(words)
+            if forbid_attribution and head == "script" and any(
+                _NESTED_COMMAND.search(w) for w in words[start + 1:]
+            ):
+                return V.deny("commit-message-source", "Use a direct command with inline -m or --body.",
+                              V.HUMAN_ONLY, policy=".hallgoose/config.toml")
+            target = _target(words)
+            if not target:
                 continue
+            action, first = target
+            if action == "merge":
+                return V.deny("gh-human-only", "Merging a pull request is human-only.", V.HUMAN_ONLY)
+            if not forbid_attribution:
+                continue
+            result = _check(argv[first:], action == "commit", action != "edit")
             if result:
                 return result
     except ValueError:

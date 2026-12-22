@@ -102,4 +102,16 @@ END
         self.fx.mode = None
         self.fx.set("standard", "docs")
         self.check("git commit -F msg && gh pr create --fill")
+        self.check("gh pr -R o/r merge 1", "gh-human-only")
         self.check("git -c foo=bar commit -m clean", "git-global-option")
+
+    def test_wrapped_commands_and_text_operands(self):
+        for tool in ("Bash", "PowerShell"):
+            with self.subTest(tool=tool):
+                self.check('launcher --flag gh pr --repo o/r new -Ffile', "commit-message-source", tool)
+                self.check('launcher git commit -m "git commit -F docs/a.md"', "", tool)
+                self.check('echo git commit -F docs/a.md && launcher git commit -m clean', "", tool)
+                self.check('printf "%s" git commit -F msg ; winpty git commit -F file',
+                           "commit-message-source", tool)
+                self.check("gh pr new --body clean && gh pr -R o/r comment 1 -F file",
+                           "commit-message-source", tool)

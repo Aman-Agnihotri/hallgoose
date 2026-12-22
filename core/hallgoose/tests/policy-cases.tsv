@@ -573,3 +573,36 @@ h37-b1-locked-outside	standard	-	shell	echo @'{LF}' > /etc/hallgoose-probe ; ech
 h37-b1-locked-state	standard	-	shell	echo @'{LF}' > .hallgoose/scope-active.txt ; echo '{LF}'@	deny	hallgoose-state
 h37-b1-push	standard	docs	shell	echo @'{LF}' ; git push ; echo '{LF}'@	deny	git-push
 h37-b1-reset	standard	docs	shell	echo @'{LF}' ; git reset --hard ; echo '{LF}'@	deny	git-reset
+h37-wrapper-winpty	standard	docs	shell	winpty git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-setsid	standard	docs	shell	setsid git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-exec	standard	docs	shell	exec -a x git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-watch	standard	docs	shell	watch git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-parallel	standard	docs	shell	parallel git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-coproc	standard	docs	shell	coproc git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-strace	standard	docs	shell	strace git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-doas	standard	docs	shell	doas git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-busybox	standard	docs	shell	busybox git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-unbuffer	standard	docs	shell	unbuffer git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-flock	standard	docs	shell	flock f git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-script	standard	docs	shell	script -c git commit -F docs/a.md	deny	commit-message-source
+h37-r2-unknown	standard	docs	shell	custom-launch --flag x git commit -F docs/a.md	deny	commit-message-source
+h37-r2-literal	standard	docs	shell	winpty git commit -m clean	allow	-
+h37-r2-echo	standard	docs	shell	echo git commit -F docs/a.md	allow	-
+h37-r2-printf	standard	docs	shell	printf "%s" gh pr create -F file	allow	-
+h37-r2-grep	standard	docs	shell	grep -F git commit README.md	allow	-
+h37-r2-pr	standard	docs	shell	winpty gh pr create -F file	deny	commit-message-source
+h37-r2-pr-edit	standard	docs	shell	setsid gh pr edit 2 --body-file=file	deny	commit-message-source
+h37-r2-pr-comment	standard	docs	shell	flock f gh pr comment 2 -F file	deny	commit-message-source
+h37-r2-new	standard	docs	shell	gh pr new --title x -F file	deny	commit-message-source
+h37-r2-new-ok	standard	docs	shell	gh pr new --title x --body ok	allow	-
+h37-r2-repo	standard	docs	shell	gh pr -R o/r create -F file	deny	commit-message-source
+h37-r2-repo-ok	standard	docs	shell	gh pr -R o/r create --body ok	allow	-
+h37-r2-repo-new	standard	docs	shell	gh pr --repo=o/r new --fill	deny	commit-message-source
+h37-r2-repo-comment	standard	docs	shell	gh pr -Ro/r comment 4 -Ffile	deny	commit-message-source
+h37-r2-repo-edit	standard	docs	shell	gh pr --repo o/r edit 2 --body "Co-Authored-By: X"	deny	attribution
+h37-r2-repo-first	standard	docs	shell	gh -R o/r pr create -F file	deny	commit-message-source
+h37-r2-repo-merge	standard	docs	shell	gh pr -R o/r merge 1 --squash	deny	gh-human-only
+h37-r2-script-string	standard	docs	shell	script -c 'git commit -F docs/a.md'	deny	commit-message-source
+h37-r2-text	standard	docs	shell	git commit -m 'git commit -F docs/a.md'	allow	-
+h37-r2-repo-title	standard	docs	shell	gh pr -R o/r new -t 'git commit -F' -b clean	allow	-
+h37-r2-second	standard	docs	shell	gh pr new --body ok && wrapper gh pr -R o/r edit 1 -Ffile	deny	commit-message-source
