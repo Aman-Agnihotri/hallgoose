@@ -84,7 +84,7 @@ def analyze(command: str, ctx) -> V.Verdict:
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
-    denied = messages.check(cmd, pol.forbid_attribution)
+    denied = messages.check(cmd, pol.forbid_attribution, original=command)
     if denied:
         return denied
 
@@ -118,9 +118,13 @@ def analyze(command: str, ctx) -> V.Verdict:
         return V.deny(rule, message.format(target=raw, where=r.describe(ctx.root)), V.SCOPE,
                       paths=[r.rel or r.abs or raw])
 
+    parse_message = gitnorm.PARSE_MSG
+    if "<<" in command and _first(GIT_COMMIT, lines):
+        parse_message += " Use repeated inline -m arguments for commit messages."
+
     for kind, a, b in pswrite.check(cmd):
         if kind == "DENY":
-            return V.deny(a, b, V.EVASION)
+            return V.deny(a, parse_message if a == "parse-error" else b, V.EVASION)
         if kind == "CHECK_TMP":
             m = take(scratch_only(f"'{a}'", b, "shell-content-write",
                                   f"'{a}' writing to '{{target}}' is not allowed ({{where}}); use the file tools, or write only to /tmp or $null."))
@@ -131,10 +135,10 @@ def analyze(command: str, ctx) -> V.Verdict:
 
     targets = tokens.redirect_targets(cmd)
     if targets is None:
-        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+        return V.deny("parse-error", parse_message, V.EVASION)
     words = tokens.shell_words(cmd)
     if words is None:
-        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+        return V.deny("parse-error", parse_message, V.EVASION)
 
     for t in targets:
         m = take(scratch_only("shell redirection", t, "shell-redirect",
@@ -164,10 +168,7 @@ def analyze(command: str, ctx) -> V.Verdict:
                                     policy=".hallgoose/scope-active.txt (missing)"))
     elif _first(GIT_RM_MV, cmd_lines):
         for w in words:
-            if not isinstance(w, tokens.BlockWord) and (
-                w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find")
-                or w in OPERATORS or REDIR_WORD.match(w)
-            ):
+            if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find") or w in OPERATORS or REDIR_WORD.match(w):
                 continue
             m = take(ctx.check_target("git rm/mv", w))
             if m:
@@ -198,14 +199,8 @@ def _args_after(words: list[str], command: str) -> list[str]:
     while i < len(words):
         if re.split(r"[\\/]", words[i].lower())[-1] in (command, command + ".exe"):
             j = i + 1
-            while j < len(words):
+            while j < len(words) and words[j] not in OPERATORS:
                 w = words[j]
-                if isinstance(w, tokens.BlockWord):
-                    out.append(w)
-                    j += 1
-                    continue
-                if w in OPERATORS:
-                    break
                 if REDIR_WORD.match(w):
                     j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
                     continue
@@ -226,14 +221,8 @@ def _sed_files(words: list[str]) -> list[str]:
             j = i + 1
             script_given = False
             args = []
-            while j < len(words):
+            while j < len(words) and words[j] not in OPERATORS:
                 w = words[j]
-                if isinstance(w, tokens.BlockWord):
-                    args.append(w)
-                    j += 1
-                    continue
-                if w in OPERATORS:
-                    break
                 if REDIR_WORD.match(w):
                     j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
                     continue

@@ -13,10 +13,6 @@ PARSE_ERROR = "__PARSE_ERROR__"
 _REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&[0-9]+)?")
 
 
-class BlockWord(str):
-    """A decoded block used as an operand, never as shell syntax."""
-
-
 def _read_quoted(s: str, i: int, q: str, buf: list[str]) -> int | None:
     """Reads a quoted run starting after the opening quote; returns the index after it."""
     n = len(s)
@@ -46,11 +42,6 @@ def redirect_targets(cmd: str) -> list[str] | None:
         c = s[i]
         if c.isspace():
             i += 1
-            continue
-        block = literal_block(s, i)
-        if block:
-            value, i = block
-            toks.append(("BLOCK", value))
             continue
         if c in ("'", '"'):
             buf: list[str] = []
@@ -96,7 +87,7 @@ def redirect_targets(cmd: str) -> list[str] | None:
         nkind, target = toks[idx + 1]
         if nkind == "OP" and target == "&" and idx + 2 < len(toks) and toks[idx + 2][1].isdigit():
             continue
-        if nkind != "BLOCK" and target.startswith("&"):
+        if target.startswith("&"):
             continue
         out.append(target)
     return out
@@ -109,11 +100,6 @@ def shell_words(cmd: str) -> list[str] | None:
     while i < n:
         if cmd[i].isspace():
             i += 1
-            continue
-        block = literal_block(cmd, i)
-        if block:
-            value, i = block
-            toks.append(BlockWord(value))
             continue
         if cmd[i:i + 2] in ("&&", "||", "$(", "@("):
             toks.append(cmd[i:i + 2])
@@ -166,7 +152,6 @@ def literal_block(s, i):
         stop = start + end.start()
         # The adapters do not guarantee a shell dialect. In Bash the first
         # apostrophe closes the ordinary quote, exposing live operators.
-        # All scanners must fall back together instead of hiding that tail.
         if "'" in s[start:stop]:
             return None
         j = stop + 2
@@ -177,7 +162,7 @@ def literal_block(s, i):
     return None
 
 
-def invocations(s: str):
+def invocations(s: str, *, allow_blocks=True):
     """Yield argv groups as (value, literal) pairs, excluding redirections.
 
     Input is the quote-preserving Git normalisation. This pass never replaces
@@ -209,7 +194,7 @@ def invocations(s: str):
             redirect = not re.search(r"&\d+$", op[0])
             i = op.end()
             continue
-        block = literal_block(s, i)
+        block = literal_block(s, i) if allow_blocks else None
         if block:
             value, i = block
             literal = True

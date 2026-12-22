@@ -27,7 +27,7 @@ class Messages(unittest.TestCase):
                 tool = "PowerShell" if c.id.startswith("h37-ps-") else "Bash"
                 with self.subTest(case=c.id, tool=tool):
                     self.fx.set(c.mode, c.scope)
-                    self.check(c.input.replace("{LF}", "\n"), "" if c.rule == "-" else c.rule, tool)
+                    self.check(selftest.make_request(c, self.fx.root)["command"], "" if c.rule == "-" else c.rule, tool)
 
     def test_ambiguous_here_string_in_every_scanner(self):
         for nl in ("\n", "\r\n"):
@@ -46,10 +46,37 @@ class Messages(unittest.TestCase):
         for value in (";", "|", "&&", ">", "2>", "&1", "&name"):
             for block in (f"@'\n{value}\n'@", f'"$(cat <<\'EOF\'\n{value}\nEOF\n)"'):
                 with self.subTest(block=block):
-                    self.assertEqual(tokens.redirect_targets("echo data > " + block), [value])
+                    self.check("echo data > " + block, "shell-redirect")
                     self.check(f"echo data | tee {block} .env", "secret-file")
                     self.check(f"sed -i {block} .env", "secret-file")
-        self.check("echo data > @'\n.env\n'@", "secret-file")
+        self.check("echo data > @'\n.env\n'@", "shell-redirect")
+
+    def test_joined_blocks_are_unverified_message_sources(self):
+        for nl in ("\n", "\r\n"):
+            for suffix in ("\\", "\\\\", "`"):
+                for body in ("text" + suffix, "one" + suffix + nl + "two"):
+                    for tool, block in (
+                        ("Bash", nl.join(['"$(cat <<\'EOF\'', body, "EOF", ')"'])),
+                        ("PowerShell", nl.join(["@'", body, "'@"])),
+                    ):
+                        with self.subTest(tool=tool, block=block):
+                            self.check("git commit -m " + block, "commit-message-source", tool)
+                            self.check("gh pr create --body " + block, "commit-message-source", tool)
+
+    def test_heredoc_quote_suggests_literal_paragraphs(self):
+        reason = self.check('git commit -m "$(cat <<\'E\'\na " character\nE\n)"', "parse-error")
+        self.assertIn("-m", reason)
+
+    def test_write_scanners_ignore_message_block_recognition(self):
+        from unittest.mock import patch
+        for nl in ("\n", "\r\n"):
+            block = nl.join(['"$(cat <<\'EOF\'', "text\\", "EOF", ')"'])
+            cmd = gitnorm.join_continuations("echo " + block + " > .env ; echo " + block)
+            with patch.object(tokens, "literal_block", side_effect=AssertionError):
+                self.assertFalse(gitnorm.quoted_positions(cmd)[cmd.index(">")])
+                self.assertEqual(tokens.redirect_targets(cmd), [".env"])
+                self.assertIn(".env", tokens.shell_words(cmd))
+                self.assertIn(("WORD", ".env"), pswrite.tokenize_stmts(cmd)[0])
 
     def test_ambiguous_here_string_without_attribution_policy(self):
         self.fx.config = self.fx.config.replace("forbid_attribution = true", "forbid_attribution = false")

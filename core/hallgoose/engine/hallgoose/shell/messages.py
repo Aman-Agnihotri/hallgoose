@@ -153,9 +153,12 @@ def _target(words):
     return None
 
 
-def check(command: str, forbid_attribution=True):
+def check(command: str, forbid_attribution=True, *, original: str):
+    # Git normalisation joins continuations even in quoted bodies. The first
+    # terminator may already be gone. Never infer a block from joined lines.
+    allow_blocks = gitnorm.join_continuations(original) == original
     try:
-        for argv in tokens.invocations(command):
+        for argv in tokens.invocations(command, allow_blocks=allow_blocks):
             words = [gitnorm.dequote(w) for w, _ in argv]
             # pswrite independently denies nested shell launchers. A quoted
             # command substitution can also hide an invocation inside data.

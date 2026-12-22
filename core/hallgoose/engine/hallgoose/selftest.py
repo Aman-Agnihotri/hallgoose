@@ -55,7 +55,7 @@ def make_request(case: Case, root: str) -> dict:
     text = text.replace("{home}", (Path(root).parent / "home").as_posix())
     req = {"harness": "selftest", "event": "pre_tool", "kind": case.kind, "project_root": root, "cwd": root}
     if case.kind == "shell":
-        req["command"] = text.replace("{LF}", "\n")
+        req["command"] = text.replace("{LF}", "\n").replace("{CRLF}", "\r\n")
     elif case.kind == "write":
         req["paths"] = text.split("|")
     elif case.kind == "mcp":

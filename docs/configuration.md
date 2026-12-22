@@ -91,7 +91,11 @@ inline `--body`. A metadata-only `gh pr edit` can omit the body.
 The guard checks all lines of each message, including trailers, PR titles and
 bodies. It accepts a quoted Bash heredoc as the sole input to `cat` in a
 double-quoted substitution and a PowerShell single-quoted here-string. For
-ordinary messages, prefer simple quoted arguments.
+ordinary messages, prefer simple quoted arguments. Line continuations can
+hide the end of a block during parsing. If the command contains a backslash
+or backtick immediately before a newline, use simple quoted arguments
+instead of block messages. An unmatched double quote in a heredoc can
+also trigger a parse error. Use repeated inline `-m` arguments in that case.
 
 For portability, keep apostrophes out of single-quoted here-string bodies.
 In Bash an apostrophe ends the quote and can expose a live command. When

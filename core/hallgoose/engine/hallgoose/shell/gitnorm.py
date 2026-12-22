@@ -18,8 +18,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import tokens
-
 HEAD = re.compile(
     r"""(?P<pre>^|[\s;&|(){}])(?P<head>'(?:[^']*[/\\])?git(?:\.exe|\.cmd|\.bat)?'|"(?:[^"]*[/\\])?git(?:\.exe|\.cmd|\.bat)?"|(?:[^\s'";&|(){}<>]*[/\\])?git(?:\.exe|\.cmd|\.bat)?)(?=[\s;&|(){}]|$)""",
     re.I)
@@ -67,12 +65,6 @@ def quoted_positions(t: str) -> list[bool]:
     i, n = 0, len(t)
     while i < n:
         c = t[i]
-        block = tokens.literal_block(t, i) if c in ('@', '"') else None
-        if block:
-            end = block[1]
-            inside[i:end] = [True] * (end - i)
-            i = end
-            continue
         if c in "'\"":
             q = c
             j = i + 1

@@ -12,8 +12,6 @@ from __future__ import annotations
 import os
 import re
 
-from . import tokens
-
 WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
             "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
 
@@ -76,11 +74,6 @@ def tokenize_stmts(s: str):
             continue
         if c.isspace():
             i += 1
-            continue
-        block = tokens.literal_block(s, i)
-        if block:
-            value, i = block
-            cur.append(("QWORD", value))
             continue
         if c in ("(", ")"):
             cur.append(("OP", c))

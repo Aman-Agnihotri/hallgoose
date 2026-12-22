@@ -555,7 +555,7 @@ h37-date-policy	standard	docs	shell	git commit -m clean --date=$(date -Iseconds)
 h37-base-braces	standard	docs	shell	gh pr edit 1 --base ${BASE} --body-file file	deny	commit-message-source
 h37-ps-apostrophe	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@	deny	commit-message-source
 h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > README.md	deny	commit-message-source
-h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	allow	-
+h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	deny	parse-error
 h37-heredoc-follow	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})" && git commit -F file	deny	commit-message-source
 h37-wrapper	standard	docs	shell	env TEST=1 git commit --file=msg	deny	commit-message-source
 h37-wrapper-assignment	standard	docs	shell	GIT_EDITOR=/usr/bin/true git commit -F file	deny	commit-message-source
@@ -617,3 +617,47 @@ h37-block-operand-290	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ .hallgoo
 h37-block-operand-291	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ apps/out.ts	deny	tee-into-repo
 h37-block-operand-292	standard	docs	shell	echo data > @'{LF}&1{LF}'@	deny	shell-redirect
 h37-block-operand-293	standard	docs	shell	echo data > @'{LF}&name{LF}'@	deny	shell-redirect
+
+# H37 B2: a joined body line must never consume the first delimiter.
+h37-b2-slash-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-slash-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-slash-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-slash-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-slash-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-slash-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-slash-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-double-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-double-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-double-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-double-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-double-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-double-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-double-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-tick-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-tick-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-tick-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-tick-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-tick-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-tick-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-tick-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-slash-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-slash-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-slash-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-slash-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-slash-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-slash-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-slash-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+h37-b2-double-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-double-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-double-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-double-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-double-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-double-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-double-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+h37-b2-tick-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-tick-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-tick-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-tick-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-tick-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-tick-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-tick-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
