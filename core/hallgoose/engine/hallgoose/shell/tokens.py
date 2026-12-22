@@ -122,3 +122,119 @@ def shell_words(cmd: str) -> list[str] | None:
         if buf:
             toks.append("".join(buf))
     return toks
+
+
+# Message checks need the distinction between a quoted operator and a command
+# boundary, and between a literal '$MSG' and an expansion. shell_words loses both.
+_HEREDOC = re.compile(r'''"\$\(cat[ \t]+<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*\r?\n''')
+_BOUNDARY = ";&|(){}\r\n"
+BOUNDARY = re.compile("[" + _BOUNDARY + "]")
+_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>?|<)(?:&[0-9]+)?")
+
+
+def literal_block(s, i):
+    """Recognise only a complete literal argument. Stop at the FIRST terminator."""
+    m = _HEREDOC.match(s, i)
+    if m:
+        start = m.end()
+        end = re.search(r"(?m)^" + re.escape(m[2]) + r"\r?$", s[start:])
+        if not end:
+            return None
+        stop = start + end.start()
+        tail = re.match(r'\n[ \t]*\)"', s[start + end.end():])
+        if not tail:
+            return None
+        j = start + end.end() + tail.end()
+    elif s.startswith(("@'\n", "@'\r\n"), i):
+        start = s.index("\n", i) + 1
+        end = re.search(r"(?m)^'@", s[start:])
+        if not end:
+            return None
+        stop = start + end.start()
+        # The adapters do not guarantee a shell dialect. In Bash the first
+        # apostrophe closes the ordinary quote, exposing live operators.
+        if "'" in s[start:stop]:
+            return None
+        j = stop + 2
+    else:
+        return None
+    if j == len(s) or s[j].isspace() or s[j] in _BOUNDARY + "<>":
+        return s[start:stop].rstrip("\r\n"), j
+    return None
+
+
+def invocations(s: str, *, allow_blocks=True, hidden=None):
+    """Yield argv groups as (value, literal) pairs, excluding redirections.
+
+    Input is the quote-preserving Git normalisation. This pass never replaces
+    the independent checks on the original redirections and write targets.
+    """
+    argv = []
+    redirect = False
+    i = 0
+    while i < len(s):
+        if s[i] in _BOUNDARY and not s.startswith("&>", i):
+            if argv:
+                yield argv
+            argv = []
+            redirect = False
+            i += 1
+            continue
+        if s[i].isspace():
+            i += 1
+            continue
+        op = _REDIRECT.match(s, i)
+        if op:
+            # A process substitution supplies a path argument, including
+            # when concatenated to --message= or another word.
+            if s.startswith(("<(", ">("), i):
+                if argv and i and not s[i - 1].isspace():
+                    argv[-1] = (argv[-1][0], False)
+                else:
+                    argv.append(("", False))
+            redirect = not re.search(r"&\d+$", op[0])
+            i = op.end()
+            continue
+        block = literal_block(s, i) if allow_blocks else None
+        if block:
+            value, i = block
+            literal = True
+        else:
+            buf = []
+            literal = True
+            while i < len(s) and not s[i].isspace() and s[i] not in _BOUNDARY + "<>":
+                ch = s[i]
+                variable = re.match(r"\$\{[A-Za-z_]\w*\}", s[i:]) if ch == "$" else None
+                if variable:
+                    literal = False
+                    buf.append(variable[0])
+                    i += len(variable[0])
+                elif ch in "'\"":
+                    j = _read_quoted(s, i + 1, ch, buf)
+                    if j is None:
+                        raise ValueError(PARSE_ERROR)
+                    if hidden is not None:
+                        # A quote from a comment or heredoc can hide a boundary.
+                        # Keep the rest of that command even if an inner quote
+                        # appears to close the outer one, as in: git 'commit'.
+                        for sep in BOUNDARY.finditer(s, i + 1, j - 1):
+                            hidden.append(sep.end())
+                    if ch == '"' and re.search(r"[$`]", s[i:j]):
+                        literal = False
+                    i = j
+                else:
+                    if ch in "$`*?[\\" or s.startswith(('@"', "@(", "@'\n", "@'\r\n"), i):
+                        literal = False
+                    buf.append(ch)
+                    i += 1
+            value = "".join(buf)
+        if not redirect:
+            argv.append((value, literal))
+        if i < len(s) and s[i] in "({" and not literal:
+            # An expansion can split the remaining options across groups.
+            # Keep an explicit unknown argument even if the partial word
+            # was consumed by a non-message option or a redirection.
+            argv.append(("$", False))
+        redirect = False
+    if argv:
+        yield argv

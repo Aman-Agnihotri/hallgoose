@@ -17,10 +17,10 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, pswrite, tokens
+from . import gitnorm, messages, pswrite, tokens
+from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|\s])"
-ATTRIBUTION = re.compile(r"co-authored-by\s*:|generated\s+with\s.{0,8}(?:claude|antigravity|gemini|copilot|codex)", re.I)
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
@@ -39,9 +39,6 @@ BUILTIN = [
 ]
 
 GIT_COMMIT = re.compile(SEP + r"git\s+commit", re.I)
-COMMIT_MSG_SOURCE = re.compile(r"(?:^|\s)(?:-F|--file(?:=|\s)|-t|--template(?:=|\s)|-C|--reuse-message|-c\s)")
-GH_PR = re.compile(SEP + r"gh\s+pr\s+(?:create|edit|comment|merge)", re.I)
-GH_BODY_FILE = re.compile(r"(?:^|\s)(?:--body-file|-F)(?:\s|=)")
 
 SED_I = re.compile(SEP + r"sed\s[^|;&]*-i")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
@@ -87,20 +84,9 @@ def analyze(command: str, ctx) -> V.Verdict:
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
-    if pol.forbid_attribution:
-        for l in lines:
-            if GIT_COMMIT.search(l):
-                if ATTRIBUTION.search(l):
-                    return V.deny("attribution", "commit messages must not contain attribution trailers (Co-Authored-By, Generated with ...). Commit again with a plain message.",
-                                  V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-                if COMMIT_MSG_SOURCE.search(l):
-                    return V.deny("commit-message-source", "git commit must use an inline -m message (message files, templates and reused messages cannot be checked for attribution).",
-                                  V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-            if GH_PR.search(l):
-                if ATTRIBUTION.search(l):
-                    return V.deny("attribution", "pull request text must not contain attribution text.", V.HUMAN_ONLY, policy=".hallgoose/config.toml")
-                if GH_BODY_FILE.search(l):
-                    return V.deny("commit-message-source", "gh pr must use an inline --body (body files cannot be checked for attribution).", V.HUMAN_ONLY, policy=".hallgoose/config.toml")
+    denied = messages.check(cmd, pol.forbid_attribution, original=command)
+    if denied:
+        return denied
 
     for rid, rx, msg in BUILTIN:
         if _first(rx, lines):
@@ -132,9 +118,13 @@ def analyze(command: str, ctx) -> V.Verdict:
         return V.deny(rule, message.format(target=raw, where=r.describe(ctx.root)), V.SCOPE,
                       paths=[r.rel or r.abs or raw])
 
+    parse_message = gitnorm.PARSE_MSG
+    if "<<" in command and _first(GIT_COMMIT, lines):
+        parse_message += " Use repeated inline -m arguments for commit messages."
+
     for kind, a, b in pswrite.check(cmd):
         if kind == "DENY":
-            return V.deny(a, b, V.EVASION)
+            return V.deny(a, parse_message if a == "parse-error" else b, V.EVASION)
         if kind == "CHECK_TMP":
             m = take(scratch_only(f"'{a}'", b, "shell-content-write",
                                   f"'{a}' writing to '{{target}}' is not allowed ({{where}}); use the file tools, or write only to /tmp or $null."))
@@ -145,10 +135,10 @@ def analyze(command: str, ctx) -> V.Verdict:
 
     targets = tokens.redirect_targets(cmd)
     if targets is None:
-        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+        return V.deny("parse-error", parse_message, V.EVASION)
     words = tokens.shell_words(cmd)
     if words is None:
-        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+        return V.deny("parse-error", parse_message, V.EVASION)
 
     for t in targets:
         m = take(scratch_only("shell redirection", t, "shell-redirect",

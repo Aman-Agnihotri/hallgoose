@@ -483,3 +483,209 @@ evidence-redirect	audit	tooling	shell	echo x > "{home}/evidence/run/result.json"
 evidence-tee	standard	docs	shell	echo x | tee "{home}/evidence/run/result.json"	deny	outside-repo
 evidence-powershell	audit	tooling	shell	Set-Content -Path "{home}/evidence/run/result.json" -Value x	deny	outside-repo
 evidence-default	standard	docs	write	~/.hallgoose/evidence/run/start.json	deny	outside-repo
+
+# H37. {LF} represents a physical newline in a shell input, including inside a quoted word.
+h37-grep-before	standard	docs	shell	grep -c needle README.md && git commit -m "docs"	allow	-
+h37-grep-after	standard	docs	shell	git commit -m "docs" ; grep -c x README.md	allow	-
+h37-flag-value	standard	docs	shell	git commit -m "explain -F and -c flags"	allow	-
+h37-echo-trailer	standard	docs	shell	echo 'Co-Authored-By: x' && git commit -m clean	allow	-
+h37-separators	standard	docs	shell	git commit -m "literal ; && | -t" && git commit -m ok	allow	-
+h37-newline	standard	docs	shell	grep -c text README.md{LF}git commit -m 'clean'	allow	-
+h37-redirection	standard	docs	shell	git commit 2>&1 -m clean && grep -F docs README.md	allow	-
+h37-second-trailer	standard	docs	shell	git commit -m clean && git commit -m "Co-Authored-By: A <x@y>"	deny	attribution
+h37-second-file	standard	docs	shell	git commit -m clean; git commit -F file	deny	commit-message-source
+h37-later-paragraph	standard	docs	shell	git commit -m clean -m "Generated with Codex"	deny	attribution
+h37-multiline	standard	docs	shell	git commit -m "summary{LF}{LF}Co-Authored-By: X <x@y>"	deny	attribution
+h37-ps-multiline	standard	docs	shell	git commit -m 'summary{LF}Generated with Claude'	deny	attribution
+h37-substitution	standard	docs	shell	git commit -m "$(cat file)"	deny	commit-message-source
+h37-backticks	standard	docs	shell	git commit -m "`cat file`"	deny	commit-message-source
+h37-variable	standard	docs	shell	git commit -m "$MSG"	deny	commit-message-source
+h37-env	standard	docs	shell	git commit -m "$env:MSG"	deny	commit-message-source
+h37-braced	standard	docs	shell	git commit --message=${MSG}	deny	commit-message-source
+h37-process	standard	docs	shell	git commit -m <(cat file)	deny	commit-message-source
+h37-stdin	standard	docs	shell	git commit --file=- < msg	deny	commit-message-source
+h37-heredoc	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}{LF}details{LF}EOF{LF})"	allow	-
+h37-heredoc-trailer	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}Co-Authored-By: X <x@y>{LF}EOF{LF})"	deny	attribution
+h37-heredoc-unquoted	standard	docs	shell	git commit -m "$(cat <<EOF{LF}summary{LF}EOF{LF})"	deny	commit-message-source
+h37-heredoc-more	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}summary{LF}EOF{LF}echo more)"	deny	commit-message-source
+h37-ps-here	standard	docs	shell	git commit -m @'{LF}summary{LF}$MSG is literal{LF}'@	allow	-
+h37-ps-here-trailer	standard	docs	shell	git commit -m @'{LF}summary{LF}Co-Authored-By: X <x@y>{LF}'@	deny	attribution
+h37-ps-expand	standard	docs	shell	git commit -m @"{LF}summary{LF}"@	deny	commit-message-source
+h37-combined	standard	docs	shell	git commit -aF file	deny	commit-message-source
+h37-attached	standard	docs	shell	git commit -cHEAD	deny	commit-message-source
+h37-combined-literal	standard	docs	shell	git commit -am"docs -F flags"	allow	-
+h37-reuse	standard	docs	shell	git commit -C HEAD	deny	commit-message-source
+h37-reedit	standard	docs	shell	git commit -c HEAD	deny	commit-message-source
+h37-reedit-long	standard	docs	shell	git commit --reedit-message=HEAD	deny	commit-message-source
+h37-reuse-short	standard	docs	shell	git commit --reuse=HEAD	deny	commit-message-source
+h37-reuse-long	standard	docs	shell	git commit --reuse-message HEAD	deny	commit-message-source
+h37-template-short	standard	docs	shell	git commit --templ=file	deny	commit-message-source
+h37-template	standard	docs	shell	git commit -t file	deny	commit-message-source
+h37-template-long	standard	docs	shell	git commit --template=file	deny	commit-message-source
+h37-file-short	standard	docs	shell	git commit -Ffile	deny	commit-message-source
+h37-message-short	standard	docs	shell	git commit --mess="docs -c"	allow	-
+h37-trailer	standard	docs	shell	git commit -m clean --trailer "Co-Authored-By=X <x@y>"	deny	attribution
+h37-trailer-only	standard	docs	shell	git commit --trailer "Co-Authored-By=X <x@y>"	deny	attribution
+h37-trailer-good	standard	docs	shell	git commit -m clean --trailer "Reviewed-by=Owner"	allow	-
+h37-global-root	standard	docs	shell	git -C . commit -m plain	allow	-
+h37-global-config	standard	docs	shell	git -c key=value commit -m plain	deny	git-global-option
+h37-bare	standard	docs	shell	git commit	deny	commit-message-source
+h37-editor	standard	docs	shell	git commit -m clean --edit	deny	commit-message-source
+h37-pathspec	standard	docs	shell	git commit -m clean -- -F	allow	-
+h37-literal-dollar	standard	docs	shell	git commit -m 'document $MSG'	allow	-
+h37-pr-before	standard	docs	shell	grep -F text README.md && gh pr create --title docs --body "clean"	allow	-
+h37-pr-after	standard	docs	shell	gh pr create --body clean; grep -F docs README.md	allow	-
+h37-pr-echo	standard	docs	shell	echo 'Generated with Claude'; gh pr create --body clean	allow	-
+h37-pr-file	standard	docs	shell	gh pr create -Ffile	deny	commit-message-source
+h37-pr-second	standard	docs	shell	gh pr create --body clean && gh pr edit 1 --body-file=doc	deny	commit-message-source
+h37-pr-stdin	standard	docs	shell	gh pr comment 1 -F -	deny	commit-message-source
+h37-pr-substitution	standard	docs	shell	gh pr create --body "$(cat file)"	deny	commit-message-source
+h37-pr-fill	standard	docs	shell	gh pr create --fill	deny	commit-message-source
+h37-pr-template	standard	docs	shell	gh pr create -T file	deny	commit-message-source
+h37-pr-flag-value	standard	docs	shell	gh pr create --title clean --body "explain -F --body-file"	allow	-
+h37-pr-title	standard	docs	shell	gh pr create --title "Generated with Claude" --body clean	deny	attribution
+h37-pr-multiline	standard	docs	shell	gh pr create --body "clean{LF}Co-Authored-By: X"	deny	attribution
+h37-pr-merge	standard	docs	shell	gh pr merge 1 --body-file=doc	deny	gh-human-only
+h37-push-first	standard	docs	shell	git commit -F file && git push	deny	git-push
+h37-grep-pattern	standard	docs	shell	grep -c 'git commit' README.md && git commit -m clean	allow	-
+h37-echo-command	standard	docs	shell	echo git commit && git commit -m clean	allow	-
+h37-date-braces	standard	docs	shell	git commit -m clean --date=${DATE} -m 'Co-Authored-By: X <x@y>'	deny	attribution
+h37-date-substitution	standard	docs	shell	git commit -m clean --date=$(date) -m 'Co-Authored-By: X <x@y>'	deny	commit-message-source
+h37-date-policy	standard	docs	shell	git commit -m clean --date=$(date -Iseconds) -m 'Co-Authored-By: X <x@y>'	deny	git-no-verify
+h37-base-braces	standard	docs	shell	gh pr edit 1 --base ${BASE} --body-file file	deny	commit-message-source
+h37-ps-apostrophe	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@	deny	commit-message-source
+h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > README.md	deny	commit-message-source
+h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	deny	parse-error
+h37-heredoc-follow	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})" && git commit -F file	deny	commit-message-source
+h37-wrapper	standard	docs	shell	env TEST=1 git commit --file=msg	deny	commit-message-source
+h37-wrapper-assignment	standard	docs	shell	GIT_EDITOR=/usr/bin/true git commit -F file	deny	commit-message-source
+h37-wrapper-pr	standard	docs	shell	GH_CONFIG_DIR=/tmp/gh-cli gh pr create --fill	deny	commit-message-source
+h37-wrapper-unset	standard	docs	shell	env -u EDITOR git commit -F file	deny	commit-message-source
+h37-wrapper-unset-ok	standard	docs	shell	env --unset EDITOR git commit -m clean	allow	-
+# H37 R2. Ambiguous quote boundaries must preserve the ordinary Bash checks.
+h37-b1-secret	standard	docs	shell	echo @'{LF}' > .env ; echo '{LF}'@	deny	secret-file
+h37-b1-outside-scope	standard	docs	shell	echo @'{LF}' > apps/x.ts ; echo '{LF}'@	deny	shell-redirect
+h37-b1-policy	standard	docs	shell	echo @'{LF}' | tee .hallgoose/config.toml ; echo '{LF}'@	deny	policy-file
+h37-b1-guard	standard	docs	shell	echo @'{LF}' ; cp docs/a.md AGENTS.md ; echo '{LF}'@	deny	guard-file
+h37-b1-commit	standard	docs	shell	echo @'{LF}' ; git commit -F docs/a.md ; echo '{LF}'@	deny	commit-message-source
+h37-b1-locked-doc	standard	-	shell	echo @'{LF}' > docs/a.md ; echo '{LF}'@	deny	shell-redirect
+h37-b1-locked-outside	standard	-	shell	echo @'{LF}' > /etc/hallgoose-probe ; echo '{LF}'@	deny	outside-repo
+h37-b1-locked-state	standard	-	shell	echo @'{LF}' > .hallgoose/scope-active.txt ; echo '{LF}'@	deny	hallgoose-state
+h37-b1-push	standard	docs	shell	echo @'{LF}' ; git push ; echo '{LF}'@	deny	git-push
+h37-b1-reset	standard	docs	shell	echo @'{LF}' ; git reset --hard ; echo '{LF}'@	deny	git-reset
+h37-wrapper-winpty	standard	docs	shell	winpty git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-setsid	standard	docs	shell	setsid git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-exec	standard	docs	shell	exec -a x git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-watch	standard	docs	shell	watch git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-parallel	standard	docs	shell	parallel git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-coproc	standard	docs	shell	coproc git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-strace	standard	docs	shell	strace git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-doas	standard	docs	shell	doas git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-busybox	standard	docs	shell	busybox git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-unbuffer	standard	docs	shell	unbuffer git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-flock	standard	docs	shell	flock f git commit -F docs/a.md	deny	commit-message-source
+h37-wrapper-script	standard	docs	shell	script -c git commit -F docs/a.md	deny	commit-message-source
+h37-r2-unknown	standard	docs	shell	custom-launch --flag x git commit -F docs/a.md	deny	commit-message-source
+h37-r2-literal	standard	docs	shell	winpty git commit -m clean	allow	-
+h37-r2-echo	standard	docs	shell	echo git commit -F docs/a.md	allow	-
+h37-r2-printf	standard	docs	shell	printf "%s" gh pr create -F file	allow	-
+h37-r2-grep	standard	docs	shell	grep -F git commit README.md	allow	-
+h37-r2-pr	standard	docs	shell	winpty gh pr create -F file	deny	commit-message-source
+h37-r2-pr-edit	standard	docs	shell	setsid gh pr edit 2 --body-file=file	deny	commit-message-source
+h37-r2-pr-comment	standard	docs	shell	flock f gh pr comment 2 -F file	deny	commit-message-source
+h37-r2-new	standard	docs	shell	gh pr new --title x -F file	deny	commit-message-source
+h37-r2-new-ok	standard	docs	shell	gh pr new --title x --body ok	allow	-
+h37-r2-repo	standard	docs	shell	gh pr -R o/r create -F file	deny	commit-message-source
+h37-r2-repo-ok	standard	docs	shell	gh pr -R o/r create --body ok	allow	-
+h37-r2-repo-new	standard	docs	shell	gh pr --repo=o/r new --fill	deny	commit-message-source
+h37-r2-repo-comment	standard	docs	shell	gh pr -Ro/r comment 4 -Ffile	deny	commit-message-source
+h37-r2-repo-edit	standard	docs	shell	gh pr --repo o/r edit 2 --body "Co-Authored-By: X"	deny	attribution
+h37-r2-repo-first	standard	docs	shell	gh -R o/r pr create -F file	deny	commit-message-source
+h37-r2-repo-merge	standard	docs	shell	gh pr -R o/r merge 1 --squash	deny	gh-human-only
+h37-r2-script-string	standard	docs	shell	script -c 'git commit -F docs/a.md'	deny	commit-message-source
+h37-r2-text	standard	docs	shell	git commit -m 'git commit -F docs/a.md'	allow	-
+h37-r2-repo-title	standard	docs	shell	gh pr -R o/r new -t 'git commit -F' -b clean	allow	-
+h37-r2-second	standard	docs	shell	gh pr new --body ok && wrapper gh pr -R o/r edit 1 -Ffile	deny	commit-message-source
+h37-block-operand-283	standard	docs	shell	echo data | tee @'{LF};{LF}'@ .env	deny	secret-file
+h37-block-operand-284	standard	docs	shell	echo data | tee @'{LF};{LF}'@ .hallgoose/config.toml	deny	policy-file
+h37-block-operand-285	standard	docs	shell	echo data | tee @'{LF};{LF}'@ apps/out.ts	deny	tee-into-repo
+h37-block-operand-286	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" .env	deny	secret-file
+h37-block-operand-287	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" .hallgoose/config.toml	deny	policy-file
+h37-block-operand-288	standard	docs	shell	echo data | tee "$(cat <<'EOF'{LF};{LF}EOF{LF})" apps/out.ts	deny	tee-into-repo
+h37-block-operand-289	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ .env	deny	secret-file
+h37-block-operand-290	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ .hallgoose/config.toml	deny	policy-file
+h37-block-operand-291	standard	docs	shell	echo data | tee @'{LF}>{LF}'@ apps/out.ts	deny	tee-into-repo
+h37-block-operand-292	standard	docs	shell	echo data > @'{LF}&1{LF}'@	deny	shell-redirect
+h37-block-operand-293	standard	docs	shell	echo data > @'{LF}&name{LF}'@	deny	shell-redirect
+
+# H37 B2: a joined body line must never consume the first delimiter.
+h37-b2-slash-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-slash-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-slash-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-slash-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-slash-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-slash-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-slash-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-double-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-double-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-double-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-double-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-double-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-double-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-double-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text\\{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-tick-lf-secret	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" > .env ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	secret-file
+h37-b2-tick-lf-policy	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	policy-file
+h37-b2-tick-lf-guard	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	guard-file
+h37-b2-tick-lf-scope	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" > apps/x.ts ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	shell-redirect
+h37-b2-tick-lf-file	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	commit-message-source
+h37-b2-tick-lf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	attribution
+h37-b2-tick-lf-push	standard	docs	shell	echo "$(cat <<'EOF'{LF}text`{LF}EOF{LF})" ; git push ; echo "$(cat <<'EOF'{LF}more{LF}EOF{LF})"	deny	git-push
+h37-b2-slash-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-slash-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-slash-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-slash-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-slash-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-slash-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-slash-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+h37-b2-double-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-double-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-double-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-double-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-double-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-double-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-double-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text\\{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+h37-b2-tick-crlf-secret	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" > .env ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	secret-file
+h37-b2-tick-crlf-policy	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" | tee .hallgoose/config.toml ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	policy-file
+h37-b2-tick-crlf-guard	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; cp docs/a.md AGENTS.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	guard-file
+h37-b2-tick-crlf-scope	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" > apps/x.ts ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	shell-redirect
+h37-b2-tick-crlf-file	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -F docs/a.md ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	commit-message-source
+h37-b2-tick-crlf-trailer	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git commit -m 'Co-Authored-By: X' ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	attribution
+h37-b2-tick-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EOF{CRLF})" ; git push ; echo "$(cat <<'EOF'{CRLF}more{CRLF}EOF{CRLF})"	deny	git-push
+
+# H37: ordinary quote pairs can hide a message command across lines.
+h37-boundary-comment-git	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-git	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -F docs/a.md{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-git	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -F docs/a.md ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-pr	standard	docs	shell	# it's{LF}gh pr new -F file{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-pr	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr new -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-pr	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr new -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-repo	standard	docs	shell	# it's{LF}gh pr -R o/r comment 4 -F file{LF}# it's	deny	commit-message-source
+h37-boundary-heredoc-repo	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr -R o/r comment 4 -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
+h37-boundary-prefix-repo	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr -R o/r comment 4 -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-merge	standard	docs	shell	# it's{LF}gh pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-boundary-heredoc-merge	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr -R o/r merge 4{LF}cat <<'E'{LF}it's{LF}E	deny	gh-human-only
+h37-boundary-prefix-merge	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr -R o/r merge 4 ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	gh-human-only
+
+# H37: normalize split names and retain physical comment boundaries.
+h37-hidden-split-git	standard	docs	shell	# it's{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-slash-git	standard	docs	shell	# it's\{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-tick-git	standard	docs	shell	# it's`{LF}g"it" commit -F file{LF}# it's	deny	commit-message-source
+h37-hidden-split-pr	standard	docs	shell	# it's{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-slash-pr	standard	docs	shell	# it's\{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-tick-pr	standard	docs	shell	# it's`{LF}g'h' pr new -F file{LF}# it's	deny	commit-message-source
+h37-hidden-split-merge	standard	docs	shell	# it's{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-hidden-slash-merge	standard	docs	shell	# it's\{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
+h37-hidden-tick-merge	standard	docs	shell	# it's`{LF}g"h" pr -R o/r merge 4{LF}# it's	deny	gh-human-only
