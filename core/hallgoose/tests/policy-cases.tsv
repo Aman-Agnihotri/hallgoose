@@ -558,3 +558,7 @@ h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > READM
 h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	allow	-
 h37-heredoc-follow	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})" && git commit -F file	deny	commit-message-source
 h37-wrapper	standard	docs	shell	env TEST=1 git commit --file=msg	deny	commit-message-source
+h37-wrapper-assignment	standard	docs	shell	GIT_EDITOR=/usr/bin/true git commit -F file	deny	commit-message-source
+h37-wrapper-pr	standard	docs	shell	GH_CONFIG_DIR=/tmp/gh-cli gh pr create --fill	deny	commit-message-source
+h37-wrapper-unset	standard	docs	shell	env -u EDITOR git commit -F file	deny	commit-message-source
+h37-wrapper-unset-ok	standard	docs	shell	env --unset EDITOR git commit -m clean	allow	-

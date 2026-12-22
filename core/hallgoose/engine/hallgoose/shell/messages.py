@@ -85,6 +85,13 @@ def _check(args, git, require_message):
 _NESTED_COMMAND = re.compile(r"\b(?:git\s+commit|gh\s+pr\s+(?:create|edit|comment|merge))\b", re.I)
 _PREFIXES = {"!", "if", "then", "else", "elif", "while", "until", "do", ".", "return"}
 _WRAPPERS = pswrite.WRAPPERS | {"sudo", "xargs", "start-process"}
+_OPERANDS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"},
+    "sudo": {"-u", "--user", "-g", "--group", "-h", "--host"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "xargs": {"-n", "--max-args", "-P", "--max-procs", "-I"},
+}
 
 
 def _head(words):
@@ -93,13 +100,17 @@ def _head(words):
     if len(words) > 2 and words[0].startswith("$") and words[1] == "=":
         i = 2
     while i < len(words):
-        name = re.split(r"[/\\]", words[i])[-1].removesuffix(".exe")
-        if name in _PREFIXES or re.match(r"^[a-z_]\w*=", words[i]):
+        if re.match(r"^[A-Za-z_]\w*=", words[i]):
+            i += 1
+            continue
+        name = re.split(r"[/\\]", words[i])[-1].lower().removesuffix(".exe")
+        if name in _PREFIXES:
             i += 1
         elif name in _WRAPPERS:
             i += 1
+            operands = _OPERANDS.get(name, ())
             while i < len(words) and (words[i].startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", words[i])):
-                i += 1
+                i += 2 if words[i] in operands else 1
         else:
             return i, name
     return i, ""
@@ -108,7 +119,7 @@ def _head(words):
 def check(command: str):
     try:
         for argv in tokens.invocations(command):
-            words = [gitnorm.dequote(w).lower() for w, _ in argv]
+            words = [gitnorm.dequote(w) for w, _ in argv]
             # pswrite independently denies nested shell launchers. A quoted
             # command substitution can also hide an invocation inside data.
             for value, literal in argv:
@@ -117,6 +128,7 @@ def check(command: str):
                                   "Use a direct command with repeated inline -m or an inline --body.",
                                   V.HUMAN_ONLY, policy=".hallgoose/config.toml")
             i, head = _head(words)
+            words = [word.lower() for word in words]
             if head == "git" and words[i + 1:i + 2] == ["commit"]:
                 result = _check(argv[i + 2:], True, True)
             elif (head == "gh" and i + 2 < len(words) and words[i + 1] == "pr"
