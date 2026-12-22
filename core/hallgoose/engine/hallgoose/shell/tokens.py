@@ -160,6 +160,11 @@ def literal_block(s, i):
         if not end:
             return None
         stop = start + end.start()
+        # The adapters do not guarantee a shell dialect. In Bash the first
+        # apostrophe closes the ordinary quote, exposing live operators.
+        # All scanners must fall back together instead of hiding that tail.
+        if "'" in s[start:stop]:
+            return None
         j = stop + 2
     else:
         return None
@@ -222,7 +227,7 @@ def invocations(s: str):
                         literal = False
                     i = j
                 else:
-                    if ch in "$`*?[\\" or s.startswith(('@"', "@("), i):
+                    if ch in "$`*?[\\" or s.startswith(('@"', "@(", "@'\n", "@'\r\n"), i):
                         literal = False
                     buf.append(ch)
                     i += 1

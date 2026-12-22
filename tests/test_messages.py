@@ -5,6 +5,7 @@ import unittest
 from helpers import CORE
 from hallgoose import harness, selftest
 from hallgoose.engine import decide
+from hallgoose.shell import gitnorm, pswrite, tokens
 
 
 class Messages(unittest.TestCase):
@@ -25,7 +26,28 @@ class Messages(unittest.TestCase):
             if c.id.startswith("h37-"):
                 tool = "PowerShell" if c.id.startswith("h37-ps-") else "Bash"
                 with self.subTest(case=c.id, tool=tool):
+                    self.fx.set(c.mode, c.scope)
                     self.check(c.input.replace("{LF}", "\n"), "" if c.rule == "-" else c.rule, tool)
+
+    def test_ambiguous_here_string_in_every_scanner(self):
+        for nl in ("\n", "\r\n"):
+            cmd = f"echo @'{nl}' > .env ; git commit -F file ; echo '{nl}'@"
+            with self.subTest(newline=repr(nl)):
+                self.assertIsNone(tokens.literal_block(cmd, cmd.index("@")))
+                self.assertFalse(gitnorm.quoted_positions(cmd)[cmd.index("git")])
+                self.assertEqual(tokens.redirect_targets(cmd), [".env"])
+                self.assertIn("commit", tokens.shell_words(cmd))
+                groups = list(tokens.invocations(cmd))
+                self.assertEqual([v for v, _ in groups[1]], ["git", "commit", "-F", "file"])
+                self.assertIn(("WORD", "git"), pswrite.tokenize_stmts(cmd)[1])
+                self.check(cmd, "commit-message-source")
+
+    def test_ambiguous_here_string_without_attribution_policy(self):
+        self.fx.config = self.fx.config.replace("forbid_attribution = true", "forbid_attribution = false")
+        self.fx.mode = None
+        self.fx.set("standard", "docs")
+        self.check("echo @'\n' > .env ; echo '\n'@", "secret-file")
+        self.check("echo @'\n' ; cp docs/a.md AGENTS.md ; echo '\n'@", "guard-file")
 
     def test_invocations_and_quoting(self):
         for tool in ("Bash", "PowerShell"):

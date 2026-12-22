@@ -553,8 +553,8 @@ h37-date-braces	standard	docs	shell	git commit -m clean --date=${DATE} -m 'Co-Au
 h37-date-substitution	standard	docs	shell	git commit -m clean --date=$(date) -m 'Co-Authored-By: X <x@y>'	deny	commit-message-source
 h37-date-policy	standard	docs	shell	git commit -m clean --date=$(date -Iseconds) -m 'Co-Authored-By: X <x@y>'	deny	git-no-verify
 h37-base-braces	standard	docs	shell	gh pr edit 1 --base ${BASE} --body-file file	deny	commit-message-source
-h37-ps-apostrophe	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@	allow	-
-h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > README.md	deny	shell-redirect
+h37-ps-apostrophe	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@	deny	commit-message-source
+h37-ps-redirect	standard	docs	shell	git commit -m @'{LF}It's ready{LF}'@ > README.md	deny	commit-message-source
 h37-heredoc-quote	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})"	allow	-
 h37-heredoc-follow	standard	docs	shell	git commit -m "$(cat <<'EOF'{LF}a " character{LF}EOF{LF})" && git commit -F file	deny	commit-message-source
 h37-wrapper	standard	docs	shell	env TEST=1 git commit --file=msg	deny	commit-message-source
@@ -562,3 +562,14 @@ h37-wrapper-assignment	standard	docs	shell	GIT_EDITOR=/usr/bin/true git commit -
 h37-wrapper-pr	standard	docs	shell	GH_CONFIG_DIR=/tmp/gh-cli gh pr create --fill	deny	commit-message-source
 h37-wrapper-unset	standard	docs	shell	env -u EDITOR git commit -F file	deny	commit-message-source
 h37-wrapper-unset-ok	standard	docs	shell	env --unset EDITOR git commit -m clean	allow	-
+# H37 R2. Ambiguous quote boundaries must preserve the ordinary Bash checks.
+h37-b1-secret	standard	docs	shell	echo @'{LF}' > .env ; echo '{LF}'@	deny	secret-file
+h37-b1-outside-scope	standard	docs	shell	echo @'{LF}' > apps/x.ts ; echo '{LF}'@	deny	shell-redirect
+h37-b1-policy	standard	docs	shell	echo @'{LF}' | tee .hallgoose/config.toml ; echo '{LF}'@	deny	policy-file
+h37-b1-guard	standard	docs	shell	echo @'{LF}' ; cp docs/a.md AGENTS.md ; echo '{LF}'@	deny	guard-file
+h37-b1-commit	standard	docs	shell	echo @'{LF}' ; git commit -F docs/a.md ; echo '{LF}'@	deny	commit-message-source
+h37-b1-locked-doc	standard	-	shell	echo @'{LF}' > docs/a.md ; echo '{LF}'@	deny	shell-redirect
+h37-b1-locked-outside	standard	-	shell	echo @'{LF}' > /etc/hallgoose-probe ; echo '{LF}'@	deny	outside-repo
+h37-b1-locked-state	standard	-	shell	echo @'{LF}' > .hallgoose/scope-active.txt ; echo '{LF}'@	deny	hallgoose-state
+h37-b1-push	standard	docs	shell	echo @'{LF}' ; git push ; echo '{LF}'@	deny	git-push
+h37-b1-reset	standard	docs	shell	echo @'{LF}' ; git reset --hard ; echo '{LF}'@	deny	git-reset
