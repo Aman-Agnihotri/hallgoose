@@ -995,3 +995,22 @@ h43-r2e-rg-regexp-gh	standard	docs	shell	rg --regexp='gh pr merge' docs/	allow	-
 h43-r2e-alias-env-glob	standard	docs	shell	alias g='env /usr/bin/g[h]'; g pr merge 1	deny	hallgoose-alias
 h43-r2e-alias-exec-glob	standard	docs	shell	alias g='exec /usr/bin/g[h]'; g pr merge 1	deny	hallgoose-alias
 h43-r2e-alias-py-glob	standard	docs	shell	alias g='python3 -I .hallgoos?/bin/hallgoos?'; g set-scope tooling	deny	hallgoose-alias
+# H43 R2 R1/R2: unified $(...) scanning (herestrs/assigns/redirects) and bare >&/<& redirect operators.
+h43-r2f-herestr-cmdsub-true	standard	docs	shell	true <<<"$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-herestr-cmdsub-cat	standard	docs	shell	cat <<<"$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-herestr-cmdsub-assign	standard	docs	shell	X=1 <<<"$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-herestr-cmdsub-bare	standard	docs	shell	<<<"$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-assign-cmdsub-glob	standard	docs	shell	X="$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-env-assign-cmdsub	standard	docs	shell	env A="$(/usr/bin/g[h] pr merge 1)" true	deny	gh-dynamic-program
+h43-r2f-env-opt-cmdsub	standard	docs	shell	env -u "$(/usr/bin/g[h] pr merge 1)" true	deny	gh-dynamic-program
+h43-r2f-inredir-cmdsub	standard	docs	shell	true <"$(/usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2f-redir-greatand-hg	standard	docs	shell	hallgoose >&/dev/null set-scope tooling	deny	hallgoose-admin
+h43-r2f-redir-greatand-gh	standard	docs	shell	gh >&/dev/null pr merge 1	deny	gh-human-only
+h43-r2f-redir-greatand-sp-hg	standard	docs	shell	hallgoose 2>& 1 set-scope tooling	deny	hallgoose-admin
+h43-r2f-redir-greatand-dash-hg	standard	docs	shell	hallgoose 2>& - set-scope tooling	deny	hallgoose-admin
+h43-r2f-redir-lessand-dash-hg	standard	docs	shell	hallgoose <& - set-scope tooling	deny	hallgoose-admin
+h43-r2f-redir-prefix-greatand	standard	docs	shell	2>& 1 /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2f-redir-env-greatand	standard	docs	shell	env >&/dev/null /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2f-ctrl-squoted-cmdsub	standard	docs	shell	echo '$(/usr/bin/g[h] pr merge 1)'	allow	-
+h43-r2f-ctrl-safe-cmdsub	standard	docs	shell	echo "$(git status)"	allow	-
+h43-r2f-ctrl-ls-greatand	standard	docs	shell	ls >&/dev/null	allow	-
