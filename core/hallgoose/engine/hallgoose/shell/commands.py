@@ -100,7 +100,7 @@ _ANSIC_SPAN = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 
 _BOUNDARY_NOBRACE = ";&|()\r\n"
 _HERESTR = re.compile(r"(?:[0-9]+)?<<<")
-_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>|>\||<>|(?:>|<)(?:&(?:[0-9]+|-)?)?)")
+_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>|>\||<>|<<-?|(?:>|<)(?:&(?:[0-9]+-?|-)?)?)")
 MAX_ENV_SPLICES = 8
 _ANSIC_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -212,7 +212,7 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
                     argv[-1] = Tok(prev.val, False, prev.split_risk)
                 else:
                     argv.append(Tok("", False, False))
-            redirect = not re.search(r"&(?:\d+|-)$", op[0])
+            redirect = not re.search(r"&(?:\d+-?|-)$", op[0])
             herestr = False
             i = op.end()
             continue
@@ -974,6 +974,20 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
     return None
 
 
+def _skip_ansic(text: str, i: int) -> int:
+    """Advance past an ANSI-C $'...' string starting at index i."""
+    n = len(text)
+    j = i + 2
+    while j < n:
+        if text[j] == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if text[j] == "'":
+            return j + 1
+        j += 1
+    return j
+
+
 def _extract_unquoted_substitutions(text: str, *, allow_blocks: bool = True) -> list[str]:
     """Extract $(...) and backtick command substitution bodies outside single quotes and literal blocks."""
     out: list[str] = []
@@ -987,16 +1001,7 @@ def _extract_unquoted_substitutions(text: str, *, allow_blocks: bool = True) -> 
                 _, i = block
                 continue
         if not in_double and ch == "$" and i + 1 < n and text[i + 1] == "'":
-            j = i + 2
-            while j < n:
-                if text[j] == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if text[j] == "'":
-                    j += 1
-                    break
-                j += 1
-            i = j
+            i = _skip_ansic(text, i)
             continue
         if ch == "'" and not in_double:
             j = text.find("'", i + 1)
@@ -1023,6 +1028,9 @@ def _extract_unquoted_substitutions(text: str, *, allow_blocks: bool = True) -> 
                         continue
                     if c == quote:
                         quote = ""
+                elif c == "$" and j + 1 < n and text[j + 1] == "'":
+                    j = _skip_ansic(text, j)
+                    continue
                 elif c == "\\" and j + 1 < n:
                     j += 2
                     continue
@@ -1121,7 +1129,33 @@ def _mentions_target(text: str) -> bool:
 
 
 def _has_shell_sink(command: str) -> bool:
-    return any(tok in command for tok in ("|", "<(", ">(", "`", "$("))
+    """True when an unquoted pipe/process-substitution or live substitution appears in command."""
+    i, n = 0, len(command)
+    in_double = False
+    while i < n:
+        ch = command[i]
+        if not in_double and ch == "$" and i + 1 < n and command[i + 1] == "'":
+            i = _skip_ansic(command, i)
+            continue
+        if ch == "'" and not in_double:
+            j = command.find("'", i + 1)
+            if j == -1:
+                return True
+            i = j + 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            in_double = not in_double
+            i += 1
+            continue
+        if ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] == "("):
+            return True
+        if not in_double and (ch == "|" or command.startswith(("<(", ">("), i)):
+            return True
+        i += 1
+    return False
 
 
 def _is_text_inspect(argv: list[Tok], start: int) -> bool:
@@ -1175,7 +1209,7 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
           strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
     allow_blocks = gitnorm.join_continuations(original) == original
     # Check $(...) and backtick command substitutions outside single quotes and literal blocks first.
-    if ("$(" in command or "`" in command) and depth < MAX_DEPTH:
+    if not data_tail and ("$(" in command or "`" in command) and depth < MAX_DEPTH:
         for body in _extract_unquoted_substitutions(command, allow_blocks=allow_blocks):
             v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
             if v is not None:
