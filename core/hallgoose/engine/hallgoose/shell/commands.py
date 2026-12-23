@@ -368,20 +368,31 @@ def _splice_env_split(payload: str, tail_argv: list[Tok], extra: list[str]) -> l
     return None
 
 
-def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
+def _has_expansion_meta(tok: Tok) -> bool:
+    """True when a non-literal token contains shell expansion/glob/brace/splat metacharacters."""
+    return (not tok.literal) and (tok.split_risk or any(ch in tok.val for ch in "$`*?[{}@"))
+
+
+def _append_env_overflow(payload: str, tail_argv: list[Tok], extra: list[str]) -> None:
+    """Preserve remaining argv tokens when env -S splice depth reaches its cap."""
+    extra.append(" ".join([payload, *(t.val for t in tail_argv)]).strip())
+
+
+def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool]:
     """Skip leading assignments, shell keywords and transparent wrappers.
 
-    Returns (possibly spliced argv, head_index, strict_extra_strings, assign_rhs_strings).
+    Returns (possibly spliced argv, head_index, strict_extra_strings, assign_rhs_strings, saw_dot).
     """
     argv = list(argv)
     extra: list[str] = []
     assigns: list[str] = []
+    saw_dot = False
     i = 0
-    if len(argv) > 2 and gitnorm.dequote(argv[0].val).startswith("$") and gitnorm.dequote(argv[1].val) == "=":
+    if len(argv) > 2 and _posix_dequote(argv[0].val).startswith("$") and _posix_dequote(argv[1].val) == "=":
         i = 2
     while i < len(argv):
         raw = argv[i].val
-        w = gitnorm.dequote(raw)
+        w = _posix_dequote(raw)
         if _ENV_ASSIGN.match(w):
             _, rhs = raw.split("=", 1)
             if rhs:
@@ -389,6 +400,8 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
             i += 1
             continue
         if w in ("&", "."):
+            if w == ".":
+                saw_dot = True
             i += 1
             continue
         name = _head_name(raw)
@@ -404,7 +417,7 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
             env_splices = 0
             while i < len(argv):
                 traw = argv[i].val
-                tw = gitnorm.dequote(traw)
+                tw = _posix_dequote(traw)
                 if tw == "--":
                     i += 1
                     break
@@ -417,64 +430,81 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
                 if name == "env" and tw in ("-S", "--split-string"):
                     if i + 1 < len(argv):
                         payload = argv[i + 1].val
-                        merged = _splice_env_split(payload, argv[i + 2:], extra) if env_splices < 4 else None
+                        tail_argv = argv[i + 2:]
+                        merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
                         if merged is not None:
                             argv = argv[:i] + merged
                             env_splices += 1
                             continue
                         if env_splices >= 4:
-                            extra.append(payload)
+                            _append_env_overflow(payload, tail_argv, extra)
+                            i = len(argv)
+                            break
                         i += 2
                     else:
                         i += 1
                     continue
                 if name == "env" and tw.startswith("--split-string="):
                     payload = tw.split("=", 1)[1]
-                    merged = _splice_env_split(payload, argv[i + 1:], extra) if env_splices < 4 else None
+                    tail_argv = argv[i + 1:]
+                    merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
                     if merged is not None:
                         argv = argv[:i] + merged
                         env_splices += 1
                         continue
                     if env_splices >= 4:
-                        extra.append(payload)
+                        _append_env_overflow(payload, tail_argv, extra)
+                        i = len(argv)
+                        break
                     i += 1
                     continue
                 if name == "env" and tw.startswith("-") and not tw.startswith("--"):
                     # Walk short-option cluster accurately so -uS means --unset=S, not -S.
                     consumed_env = False
                     respliced = False
+                    overflowed = False
                     for idx_c, ch in enumerate(tw[1:], 1):
                         if ch in "uCa":
                             i += 1 if idx_c < len(tw) - 1 else (2 if i + 1 < len(argv) else 1)
                             consumed_env = True
                             break
                         if ch == "S":
-                            tail = traw[idx_c + 1:] if idx_c < len(traw) else ""
+                            tail = tw[idx_c + 1:]
                             if tail:
-                                merged = _splice_env_split(tail, argv[i + 1:], extra) if env_splices < 4 else None
+                                tail_argv = argv[i + 1:]
+                                merged = _splice_env_split(tail, tail_argv, extra) if env_splices < 4 else None
                                 if merged is not None:
                                     argv = argv[:i] + merged
                                     env_splices += 1
                                     respliced = True
                                 else:
                                     if env_splices >= 4:
-                                        extra.append(tail)
-                                    i += 1
+                                        _append_env_overflow(tail, tail_argv, extra)
+                                        i = len(argv)
+                                        overflowed = True
+                                    else:
+                                        i += 1
                             elif i + 1 < len(argv):
                                 payload = argv[i + 1].val
-                                merged = _splice_env_split(payload, argv[i + 2:], extra) if env_splices < 4 else None
+                                tail_argv = argv[i + 2:]
+                                merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
                                 if merged is not None:
                                     argv = argv[:i] + merged
                                     env_splices += 1
                                     respliced = True
                                 else:
                                     if env_splices >= 4:
-                                        extra.append(payload)
-                                    i += 2
+                                        _append_env_overflow(payload, tail_argv, extra)
+                                        i = len(argv)
+                                        overflowed = True
+                                    else:
+                                        i += 2
                             else:
                                 i += 1
                             consumed_env = True
                             break
+                    if overflowed:
+                        break
                     if respliced:
                         continue
                     if not consumed_env:
@@ -517,7 +547,7 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
                 break
             continue
         break
-    return argv, i, extra, assigns
+    return argv, i, extra, assigns, saw_dot
 
 
 def _is_hallgoose_module(mod_raw: str) -> bool:
@@ -530,7 +560,7 @@ def _extract_python_target(argv: list[Tok], start: int) -> tuple[str, list[Tok]]
     i = start
     while i < len(argv):
         tok = argv[i]
-        w = gitnorm.dequote(tok.val)
+        w = _posix_dequote(tok.val)
         if w == "--":
             i += 1
             break
@@ -552,7 +582,7 @@ def _extract_python_target(argv: list[Tok], start: int) -> tuple[str, list[Tok]]
                 return "dynamic", argv[i + 2:]
             return None
         if w.startswith("-m"):
-            tail = Tok(tok.val[2:], tok.literal, tok.split_risk)
+            tail = Tok(w[2:], tok.literal, tok.split_risk)
             if _is_hallgoose_module(tail.val):
                 return "hallgoose", argv[i + 1:]
             if _is_dynamic_program(tail):
@@ -670,15 +700,12 @@ def _check_policy_args(rest: list[Tok], *, strict_options: bool = True, data_tai
                     f"option '{aw}' before the hallgoose policy action is not allowed; run a plain 'hallgoose policy <action>'.",
                     V.EVASION,
                 )
-            if not data_tail and _is_dynamic(atok):
-                # Escaped or dynamic flag before policy action: normalize --all/--project if literal-escaped,
-                # or deny dynamic flag when non-escaped expansion is present.
-                if atok.split_risk:
-                    return V.deny(
-                        "hallgoose-dynamic-subcommand",
-                        "the hallgoose policy option must be literal.",
-                        V.EVASION,
-                    )
+            if not data_tail and _has_expansion_meta(atok):
+                return V.deny(
+                    "hallgoose-dynamic-subcommand",
+                    "the hallgoose policy option must be literal.",
+                    V.EVASION,
+                )
             if al.startswith("--p") and "=" not in al:
                 if j + 1 < len(rest) and not _posix_dequote(rest[j + 1].val).startswith("-"):
                     if not data_tail and rest[j + 1].split_risk:
@@ -1103,7 +1130,7 @@ def _is_text_inspect(argv: list[Tok], start: int) -> bool:
             # git grep -O / --open-files-in-pager executes a command, so never treat as plain data.
             if sub == "grep":
                 for tok in argv[start + 2:]:
-                    w = gitnorm.dequote(tok.val)
+                    w = _posix_dequote(tok.val)
                     if w == "-O" or w.startswith("-O") or w == "--open-files-in-pager" or w.startswith("--open-files-in-pager="):
                         return False
             return True
@@ -1155,9 +1182,9 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
     try:
         unwrapped = [_unwrap(raw_argv) for raw_argv in _scan_invocations(command, allow_blocks=allow_blocks, hidden=hidden) if raw_argv]
         has_strict_pipe = shell_sink and any(
-            s < len(a) and _head_name(a[s].val) in STRICT_LAUNCHERS for a, s, _, _ in unwrapped
+            sd or (s < len(a) and _head_name(a[s].val) in STRICT_LAUNCHERS) for a, s, _, _, sd in unwrapped
         )
-        for argv, start, extra, assigns in unwrapped:
+        for argv, start, extra, assigns, saw_dot in unwrapped:
             for payload in extra:
                 v = _check_embedded(payload, depth + 1, strict_options=True)
                 if v is not None:
@@ -1192,7 +1219,7 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                             return v
 
             head_name = _head_name(argv[start].val)
-            child_strict = head_name in STRICT_LAUNCHERS
+            child_strict = saw_dot or (head_name in STRICT_LAUNCHERS)
             is_assign_builtin = head_name in _ASSIGN_BUILTINS
             tail_is_data = data_tail or (_is_text_inspect(argv, start) and not shell_sink)
 
