@@ -3,7 +3,7 @@
 Enforces protections directly in the engine so customized deny-commands.txt files
 cannot weaken them, retains the original regex backstops (zero deny-to-allow relief
 in this patch), blocks leading options (such as '--'), dynamic/brace/glob subcommands,
-dynamic/glob/brace/variable program invocations, ANSI-C quoting, here-strings,
+dynamic/glob/brace/variable program invocations, ANSI-C/locale quoting, here-strings,
 export/declare assignments, unquoted option word-splitting and shell aliases, while
 avoiding false stops on ordinary flags, search patterns and dynamic args in routine
 non-executing commands.
@@ -25,7 +25,7 @@ SEP = r"(?:^|[;&|\s])"
 class Tok(NamedTuple):
     val: str
     literal: bool
-    split_risk: bool = False  # True when unquoted $, *, ?, [, {, or ` can word-split/expand
+    split_risk: bool = False  # True when unquoted $, *, ?, [, {, `, or leading @ can word-split/expand
 
 
 # Built-in regex backstops matching the shipped deny-commands.txt rules.
@@ -73,6 +73,7 @@ _PREFIXES = frozenset({"!", "if", "then", "else", "elif", "while", "until", "do"
 _WRAPPERS = pswrite.WRAPPERS | {"sudo", "strace", "ltrace", "setsid", "taskset", "chrt"}
 _WRAPPER_VALUE_OPTS = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}),
+    "exec": frozenset({"-a"}),
     "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
                        "-C", "--close-from", "-R", "--chroot", "-D", "--chdir", "-T", "--command-timeout"}),
     "nice": frozenset({"-n", "--adjustment"}),
@@ -90,6 +91,7 @@ _PYTHON_BASE = re.compile(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.(?:exe|cmd|bat))
 _GH_BASE = re.compile(r"gh(?:\.(?:exe|cmd|bat))?", re.I)
 _MENTIONS_TARGET = re.compile(r"hallgoose|\bgh\b|-[A-Za-z]gh\b", re.I)
 _DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+_HEX_MASK = re.compile(r"(?:0x)?[0-9a-fA-F]+")
 _ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 _PY_VER_FLAG = re.compile(r"-\d+(?:\.\d+)*(?:-(?:32|64|arm64))?", re.I)
 _ATTACHED_FLAG = re.compile(r"^(?:--[A-Za-z0-9_-]+=|-[A-Za-z])")
@@ -97,6 +99,7 @@ _WIN_DRIVE = re.compile(r"^[A-Za-z]:\\")
 _ANSIC_SPAN = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 
 _BOUNDARY_NOBRACE = ";&|()\r\n"
+_HERESTR = re.compile(r"(?:[0-9]+)?<<<")
 _REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>?|<)(?:&[0-9]+)?")
 _ANSIC_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -144,13 +147,21 @@ def _decode_ansic_spans(text: str) -> str:
     return _ANSIC_SPAN.sub(lambda m: _decode_ansic(m.group(1)), text)
 
 
+def _posix_dequote(raw: str) -> str:
+    """Normalize POSIX backslash escapes (e.g. \\., \\-, leading \\) and quotes."""
+    if "\\" in raw and not _WIN_DRIVE.match(raw):
+        return gitnorm.dequote(re.sub(r"\\([^\s])", r"\1", raw))
+    return gitnorm.dequote(raw)
+
+
 def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | None = None):
-    """Brace-preserving, here-string-preserving and ANSI-C-aware invocation splitter.
+    """Brace-preserving, here-string-preserving and ANSI-C/locale-aware invocation splitter.
 
     Standalone '{ ' and '}' remain command-group boundaries, while brace expansions
     such as '{set-scope,tooling}' and 'set-{scope,roles}' stay attached to their word
-    with literal=False and split_risk=True. Here-strings ('<<<') keep their payload word
-    in argv so embedded commands are scanned. ANSI-C $'...' words decode their body.
+    with literal=False and split_risk=True. Here-strings ('<<<' and '<fd><<<') keep their
+    payload word in argv so embedded commands are scanned. ANSI-C $'...' and Bash $"..."
+    strings decode their body; unquoted leading '@' splats set split_risk=True.
     """
     argv: list[Tok] = []
     redirect = False
@@ -181,8 +192,9 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
         if ch.isspace():
             i += 1
             continue
-        if s.startswith("<<<", i):
-            i += 3
+        hs = _HERESTR.match(s, i)
+        if hs:
+            i = hs.end()
             redirect = False
             continue
         op = _REDIRECT.match(s, i)
@@ -226,6 +238,16 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
                     buf.append(_decode_ansic("".join(body_chars)))
                     i = j + 1
                     continue
+                if c == "$" and i + 1 < n and s[i + 1] == '"':
+                    literal = False
+                    j = tokens._read_quoted(s, i + 2, '"', buf)
+                    if j is None:
+                        raise ValueError(tokens.PARSE_ERROR)
+                    if hidden is not None:
+                        for sep in tokens.BOUNDARY.finditer(s, i + 2, j - 1):
+                            hidden.append(sep.end())
+                    i = j
+                    continue
                 if c == "{" or (c == "$" and i + 1 < n and s[i + 1] == "{"):
                     literal = False
                     split_risk = True
@@ -262,6 +284,9 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
                 if c in "$`*?[{}":
                     literal = False
                     split_risk = True
+                elif not buf and c == "@" and not s.startswith(('@"', "@(", "@'\n", "@'\r\n"), i):
+                    literal = False
+                    split_risk = True
                 elif c == "\\" or s.startswith(('@"', "@(", "@'\n", "@'\r\n"), i):
                     literal = False
                 buf.append(c)
@@ -289,8 +314,7 @@ def _basenames(raw: str) -> tuple[str, ...]:
     b2 = re.split(r"[/\\]", dq)[-1]
     b3 = gitnorm.dequote(re.split(r"/", cleaned)[-1])
     if "\\" in cleaned and not _WIN_DRIVE.match(cleaned):
-        posix_dq = re.sub(r"\\([^\s])", r"\1", cleaned)
-        b4 = posix_dq.rsplit("/", 1)[-1]
+        b4 = _posix_dequote(cleaned).rsplit("/", 1)[-1]
         return (b1, b2, b3, b4)
     return (b1, b2, b3)
 
@@ -331,11 +355,25 @@ def _is_dynamic_program(tok: Tok) -> bool:
     return (not tok.literal) and any(ch in tok.val for ch in "*?[{}$`@")
 
 
-def _unwrap(argv: list[Tok]) -> tuple[int, list[str], list[str]]:
+def _splice_env_split(payload: str, tail_argv: list[Tok], extra: list[str]) -> list[Tok] | None:
+    """Parse an env -S payload and prepend its words onto tail_argv when it is a single invocation."""
+    try:
+        invs = list(_scan_invocations(payload, allow_blocks=False))
+    except ValueError:
+        extra.append(payload)
+        return None
+    if len(invs) == 1:
+        return invs[0] + tail_argv
+    extra.append(payload)
+    return None
+
+
+def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str]]:
     """Skip leading assignments, shell keywords and transparent wrappers.
 
-    Returns (head_index, strict_extra_strings, assign_rhs_strings).
+    Returns (possibly spliced argv, head_index, strict_extra_strings, assign_rhs_strings).
     """
+    argv = list(argv)
     extra: list[str] = []
     assigns: list[str] = []
     i = 0
@@ -360,9 +398,15 @@ def _unwrap(argv: list[Tok]) -> tuple[int, list[str], list[str]]:
         if name in _WRAPPERS:
             i += 1
             value_opts = _WRAPPER_VALUE_OPTS.get(name, frozenset())
+            saw_cpu_list = False
+            saw_positional = False
+            spliced = False
             while i < len(argv):
                 traw = argv[i].val
                 tw = gitnorm.dequote(traw)
+                if tw == "--":
+                    i += 1
+                    break
                 if name == "env" and _ENV_ASSIGN.match(tw):
                     _, rhs = traw.split("=", 1)
                     if rhs:
@@ -371,41 +415,87 @@ def _unwrap(argv: list[Tok]) -> tuple[int, list[str], list[str]]:
                     continue
                 if name == "env" and tw in ("-S", "--split-string"):
                     if i + 1 < len(argv):
-                        extra.append(argv[i + 1].val)
+                        payload = argv[i + 1].val
+                        merged = _splice_env_split(payload, argv[i + 2:], extra)
+                        if merged is not None:
+                            argv = argv[:i] + merged
+                            spliced = True
+                            break
                         i += 2
                     else:
                         i += 1
                     continue
                 if name == "env" and tw.startswith("--split-string="):
-                    extra.append(tw.split("=", 1)[1])
+                    payload = tw.split("=", 1)[1]
+                    merged = _splice_env_split(payload, argv[i + 1:], extra)
+                    if merged is not None:
+                        argv = argv[:i] + merged
+                        spliced = True
+                        break
                     i += 1
                     continue
-                if name == "env" and tw.startswith("-") and not tw.startswith("--") and "S" in tw[1:]:
-                    idx_s = tw.find("S", 1)
-                    tail = traw[idx_s + 1:] if idx_s < len(traw) else ""
-                    if tail:
-                        extra.append(tail)
-                        i += 1
-                    elif i + 1 < len(argv):
-                        extra.append(argv[i + 1].val)
-                        i += 2
-                    else:
+                if name == "env" and tw.startswith("-") and not tw.startswith("--"):
+                    # Walk short-option cluster accurately so -uS means --unset=S, not -S.
+                    consumed_env = False
+                    for idx_c, ch in enumerate(tw[1:], 1):
+                        if ch in "uCa":
+                            i += 1 if idx_c < len(tw) - 1 else (2 if i + 1 < len(argv) else 1)
+                            consumed_env = True
+                            break
+                        if ch == "S":
+                            tail = traw[idx_c + 1:] if idx_c < len(traw) else ""
+                            if tail:
+                                merged = _splice_env_split(tail, argv[i + 1:], extra)
+                                if merged is not None:
+                                    argv = argv[:i] + merged
+                                    spliced = True
+                                else:
+                                    i += 1
+                            elif i + 1 < len(argv):
+                                merged = _splice_env_split(argv[i + 1].val, argv[i + 2:], extra)
+                                if merged is not None:
+                                    argv = argv[:i] + merged
+                                    spliced = True
+                                else:
+                                    i += 2
+                            else:
+                                i += 1
+                            consumed_env = True
+                            break
+                    if spliced:
+                        break
+                    if not consumed_env:
                         i += 1
                     continue
                 if tw in value_opts:
+                    if name == "taskset" and tw in ("-c", "--cpu-list"):
+                        saw_cpu_list = True
                     i += 2 if i + 1 < len(argv) else 1
                     continue
-                if tw.startswith("-") or (name == "timeout" and _DURATION.fullmatch(tw)):
+                if tw.startswith("-"):
+                    if name == "taskset" and tw.startswith(("-c", "--cpu-list=")):
+                        saw_cpu_list = True
+                    i += 1
+                    continue
+                if name == "timeout" and _DURATION.fullmatch(tw):
+                    i += 1
+                    continue
+                if name == "taskset" and not saw_cpu_list and not saw_positional and _HEX_MASK.fullmatch(tw):
+                    saw_positional = True
+                    i += 1
+                    continue
+                if name == "chrt" and not saw_positional and tw.isdigit():
+                    saw_positional = True
                     i += 1
                     continue
                 break
             continue
         break
-    return i, extra, assigns
+    return argv, i, extra, assigns
 
 
 def _is_hallgoose_module(mod_raw: str) -> bool:
-    mod = gitnorm.dequote(mod_raw).lower()
+    mod = _posix_dequote(mod_raw).lower()
     return mod == "hallgoose" or mod.startswith("hallgoose.")
 
 
@@ -528,6 +618,78 @@ def _check_doctor_args(rest: list[Tok]) -> V.Verdict | None:
     return None
 
 
+def _check_policy_args(rest: list[Tok], *, strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
+    """Inspect 'hallgoose policy ...', including options (--all/--project) before the action."""
+    if len(rest) <= 1:
+        return None
+    if len(rest) == 2 and rest[1].literal and gitnorm.dequote(rest[1].val) in ("--help", "-h"):
+        return None
+    j = 1
+    while j < len(rest):
+        atok = rest[j]
+        aw = gitnorm.dequote(atok.val)
+        al = aw.lower()
+        if aw == "--":
+            if data_tail:
+                return None
+            return V.deny(
+                "hallgoose-global-option",
+                "option '--' before the hallgoose policy action is not allowed; run a plain 'hallgoose policy <action>'.",
+                V.EVASION,
+            )
+        if aw.startswith("-"):
+            if strict_options and not data_tail:
+                return V.deny(
+                    "hallgoose-global-option",
+                    f"option '{aw}' before the hallgoose policy action is not allowed; run a plain 'hallgoose policy <action>'.",
+                    V.EVASION,
+                )
+            if al == "--all":
+                j += 1
+                continue
+            if al == "--project":
+                if j + 1 < len(rest):
+                    if not data_tail and rest[j + 1].split_risk:
+                        return V.deny(
+                            "hallgoose-dynamic-subcommand",
+                            "unquoted expansion after '--project' can word-split into a policy action.",
+                            V.EVASION,
+                        )
+                    j += 2
+                else:
+                    j += 1
+                continue
+            if al.startswith("--project="):
+                if not data_tail and atok.split_risk:
+                    return V.deny(
+                        "hallgoose-dynamic-subcommand",
+                        "unquoted expansion in '--project=' can word-split into a policy action.",
+                        V.EVASION,
+                    )
+                j += 1
+                continue
+            return None
+        break
+    if j >= len(rest):
+        return None
+    atok = rest[j]
+    if _is_dynamic(atok):
+        if data_tail:
+            return None
+        return V.deny(
+            "hallgoose-dynamic-subcommand",
+            "the hallgoose policy action must be a literal word, not a variable, brace, glob, splat or expression.",
+            V.EVASION,
+        )
+    if _posix_dequote(atok.val).lower() == "acknowledge":
+        return V.deny(
+            "hallgoose-admin",
+            "acknowledging policy changes is human-only.",
+            V.HUMAN_ONLY,
+        )
+    return None
+
+
 def _check_hallgoose_args(rest: list[Tok], *, strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
     if not rest:
         return None
@@ -559,7 +721,7 @@ def _check_hallgoose_args(rest: list[Tok], *, strict_options: bool = True, data_
             f"option '{word}' before the hallgoose subcommand is not allowed; run a plain 'hallgoose <subcommand>'.",
             V.EVASION,
         )
-    sub = word.lower()
+    sub = _posix_dequote(tok.val).lower()
     if sub in HALLGOOSE_ADMIN:
         return V.deny(
             "hallgoose-admin",
@@ -572,33 +734,8 @@ def _check_hallgoose_args(rest: list[Tok], *, strict_options: bool = True, data_
             "starting a role or verifying its sandbox belongs to the person at the keyboard.",
             V.HUMAN_ONLY,
         )
-    if sub == "policy" and len(rest) > 1:
-        atok = rest[1]
-        aw = gitnorm.dequote(atok.val)
-        if _is_dynamic(atok):
-            if data_tail:
-                return None
-            return V.deny(
-                "hallgoose-dynamic-subcommand",
-                "the hallgoose policy action must be a literal word, not a variable, brace, glob, splat or expression.",
-                V.EVASION,
-            )
-        if aw.startswith("-"):
-            if len(rest) == 2 and atok.literal and aw in ("--help", "-h"):
-                return None
-            if (aw == "--" or strict_options) and not data_tail:
-                return V.deny(
-                    "hallgoose-global-option",
-                    f"option '{aw}' before the hallgoose policy action is not allowed; run a plain 'hallgoose policy <action>'.",
-                    V.EVASION,
-                )
-            return None
-        if aw.lower() == "acknowledge":
-            return V.deny(
-                "hallgoose-admin",
-                "acknowledging policy changes is human-only.",
-                V.HUMAN_ONLY,
-            )
+    if sub == "policy":
+        return _check_policy_args(rest, strict_options=strict_options, data_tail=data_tail)
     if sub == "doctor":
         return _check_doctor_args(rest)
     return None
@@ -678,7 +815,7 @@ def _check_gh_args(rest: list[Tok], *, strict_options: bool = True, data_tail: b
             "the gh subcommand must be a literal word, not a variable, brace, glob, splat or expression.",
             V.EVASION,
         )
-    sub = word.lower()
+    sub = _posix_dequote(tok.val).lower()
     if sub in GH_HUMAN_TOP:
         return V.deny(
             "gh-human-only",
@@ -711,7 +848,7 @@ def _check_gh_args(rest: list[Tok], *, strict_options: bool = True, data_tail: b
                 f"the gh {sub} action must be a literal word, not a variable, brace, glob, splat or expression.",
                 V.EVASION,
             )
-        action = aw.lower()
+        action = _posix_dequote(atok.val).lower()
         if (sub == "pr" and action == "merge") or (sub == "repo" and action in GH_HUMAN_REPO):
             return V.deny(
                 "gh-human-only",
@@ -730,7 +867,7 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
         return V.deny("gh-dynamic-program", err.reason, V.EVASION)
     if i >= len(rest):
         return None
-    sub = gitnorm.dequote(rest[i].val).lower()
+    sub = _posix_dequote(rest[i].val).lower()
     if sub in HALLGOOSE_ADMIN or sub == "launch":
         return V.deny(
             "hallgoose-dynamic-program",
@@ -743,9 +880,9 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
             "invoking a glob, brace or variable program with doctor sandbox options is not allowed.",
             V.EVASION,
         )
-    if sub == "policy" and i + 1 < len(rest):
-        act = gitnorm.dequote(rest[i + 1].val).lower()
-        if act == "acknowledge" or act == "--" or _is_dynamic(rest[i + 1]):
+    if sub == "policy":
+        pv = _check_policy_args(rest[i:], strict_options=False, data_tail=False)
+        if pv is not None:
             return V.deny(
                 "hallgoose-dynamic-program",
                 "invoking a glob, brace or variable program with 'policy acknowledge' is not allowed.",
@@ -763,7 +900,7 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
             return V.deny("gh-dynamic-program", err.reason, V.EVASION)
         if j < len(rest):
             atok = rest[j]
-            act = gitnorm.dequote(atok.val).lower()
+            act = _posix_dequote(atok.val).lower()
             if (sub == "pr" and act == "merge") or (sub == "repo" and act in GH_HUMAN_REPO) or _is_dynamic(atok):
                 return V.deny(
                     "gh-dynamic-program",
@@ -884,7 +1021,8 @@ def _check_direct(argv: list[Tok], start: int, *, strict_options: bool, depth: i
                 v = _check_embedded(rhs, depth + 1, strict_options=True)
                 if v is not None:
                     return v
-                if _mentions_target(rhs) or _is_dynamic_program(Tok(rhs, False, True)):
+                first_word = rhs.strip().split(None, 1)[0] if rhs.strip() else ""
+                if _mentions_target(rhs) or (first_word and _is_dynamic_program(Tok(first_word, False, True))):
                     return V.deny(
                         "hallgoose-alias",
                         "defining a shell alias for hallgoose, gh or a dynamic program is not allowed for any agent.",
@@ -912,11 +1050,19 @@ def _is_text_inspect(argv: list[Tok], start: int) -> bool:
         return True
     if head == "git" and start + 1 < len(argv):
         sub = gitnorm.dequote(argv[start + 1].val).lower()
-        return sub in _GIT_READONLY_SUBS
+        if sub in _GIT_READONLY_SUBS:
+            # git grep -O / --open-files-in-pager executes a command, so never treat as plain data.
+            if sub == "grep":
+                for tok in argv[start + 2:]:
+                    w = gitnorm.dequote(tok.val)
+                    if w == "-O" or w.startswith("-O") or w == "--open-files-in-pager" or w.startswith("--open-files-in-pager="):
+                        return False
+            return True
     return False
 
 
-def _check_embedded(text: str, depth: int, *, fail_on_parse: bool = True, strict_options: bool = True) -> V.Verdict | None:
+def _check_embedded(text: str, depth: int, *, fail_on_parse: bool = True,
+                    strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
     if depth >= MAX_DEPTH or not text.strip():
         return None
     gn = gitnorm.normalize(text)
@@ -925,7 +1071,10 @@ def _check_embedded(text: str, depth: int, *, fail_on_parse: bool = True, strict
     for rid, rx, msg in BACKSTOP_DENY:
         if any(rx.search(line) for line in gn.lines):
             return V.deny(rid, msg, V.HUMAN_ONLY)
-    return _scan(gn.command, original=text, depth=depth, fail_on_parse=fail_on_parse, strict_options=strict_options)
+    return _scan(
+        gn.command, original=text, depth=depth,
+        fail_on_parse=fail_on_parse, strict_options=strict_options, data_tail=data_tail,
+    )
 
 
 def _hidden_parts(command: str, hidden: list[int]):
@@ -941,24 +1090,24 @@ def _continued_parts(original: str):
             yield rest
 
 
-def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True, strict_options: bool = True) -> V.Verdict | None:
+def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True,
+          strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
     # Check backtick spans (including unquoted backticks split across tokens) first.
     if "`" in command and depth < MAX_DEPTH:
         for body in _extract_unquoted_backticks(command):
-            if _mentions_target(body):
-                v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
-                if v is not None:
-                    return v
+            v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
+            if v is not None:
+                return v
 
     allow_blocks = gitnorm.join_continuations(original) == original
     has_markup = any(x in original for x in ("#", "<<", "@'", '@"'))
     hidden: list[int] | None = [] if (not allow_blocks or has_markup) and "\n" in original else None
     shell_sink = _has_shell_sink(command)
     try:
-        for argv in _scan_invocations(command, allow_blocks=allow_blocks, hidden=hidden):
-            if not argv:
+        for raw_argv in _scan_invocations(command, allow_blocks=allow_blocks, hidden=hidden):
+            if not raw_argv:
                 continue
-            start, extra, assigns = _unwrap(argv)
+            argv, start, extra, assigns = _unwrap(raw_argv)
             for payload in extra:
                 v = _check_embedded(payload, depth + 1, strict_options=True)
                 if v is not None:
@@ -971,14 +1120,17 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
             if start >= len(argv):
                 continue
 
-            v = _check_direct(argv, start, strict_options=strict_options, depth=depth, allow_dynamic_program=True)
+            v = _check_direct(
+                argv, start, strict_options=strict_options, depth=depth,
+                allow_dynamic_program=not data_tail, data_tail=data_tail,
+            )
             if v is not None:
                 return v
 
             # A quoted string that landed at argv[start] (e.g. after splitting awk system("...") on '(').
             head_text = argv[start].val
             if any(ch.isspace() for ch in head_text) and head_text.strip() != command.strip() and _mentions_target(head_text):
-                v = _check_embedded(head_text, depth + 1, fail_on_parse=False, strict_options=strict_options)
+                v = _check_embedded(head_text, depth + 1, fail_on_parse=False, strict_options=strict_options, data_tail=data_tail)
                 if v is not None:
                     return v
 
@@ -992,11 +1144,11 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
             head_name = _head_name(argv[start].val)
             child_strict = head_name in STRICT_LAUNCHERS
             is_assign_builtin = head_name in _ASSIGN_BUILTINS
-            tail_is_data = _is_text_inspect(argv, start) and not shell_sink
+            tail_is_data = data_tail or (_is_text_inspect(argv, start) and not shell_sink)
 
             # Trailing target tokens in unknown launchers: never trigger dynamic-program checks on
-            # arbitrary arguments (Finding 1); keep admin/launch/gh/--/dynamic checks unless the
-            # command is a non-executing text/inspection command with no shell sink.
+            # arbitrary arguments; keep admin/launch/gh/--/dynamic checks unless the command is a
+            # non-executing text/inspection command with no shell sink.
             for idx in range(start + 1, len(argv)):
                 tok = argv[idx]
                 if _is_hallgoose(tok.val) or _is_python(tok.val) or _is_gh(tok.val):
@@ -1007,8 +1159,8 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                     if tv is not None:
                         return tv
 
-            # String arguments mentioning hallgoose/gh (including export/declare VAR=...,
-            # ANSI-C $'...', here-strings and attached flags like -O'gh pr merge 1').
+            # String arguments (export/declare VAR=..., strict launchers, embedded targets,
+            # here-strings, and attached flags like -O'gh pr merge 1').
             for tok in argv[start + 1:]:
                 val = tok.val
                 if is_assign_builtin and _ENV_ASSIGN.match(gitnorm.dequote(val)):
@@ -1017,13 +1169,24 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                         v = _check_embedded(rhs, depth + 1, fail_on_parse=False, strict_options=False)
                         if v is not None:
                             return v
+                if child_strict and any(ch.isspace() for ch in val):
+                    v = _check_embedded(val, depth + 1, fail_on_parse=True, strict_options=True)
+                    if v is not None:
+                        return v
+                    continue
                 if _mentions_target(val):
-                    v = _check_embedded(val, depth + 1, fail_on_parse=child_strict, strict_options=child_strict)
+                    v = _check_embedded(
+                        val, depth + 1, fail_on_parse=child_strict,
+                        strict_options=child_strict, data_tail=tail_is_data,
+                    )
                     if v is not None:
                         return v
                     stripped = _ATTACHED_FLAG.sub("", val, count=1)
                     if stripped != val and _mentions_target(stripped):
-                        v = _check_embedded(stripped, depth + 1, fail_on_parse=False, strict_options=child_strict)
+                        v = _check_embedded(
+                            stripped, depth + 1, fail_on_parse=False,
+                            strict_options=child_strict, data_tail=tail_is_data,
+                        )
                         if v is not None:
                             return v
     except ValueError:
@@ -1033,18 +1196,16 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
 
     if hidden:
         for part in _hidden_parts(command, hidden):
-            if _mentions_target(part):
-                v = _check_embedded(part, depth + 1, fail_on_parse=False, strict_options=True)
-                if v is not None:
-                    return v
+            v = _check_embedded(part, depth + 1, fail_on_parse=False, strict_options=True)
+            if v is not None:
+                return v
     if not allow_blocks and has_markup:
         for part in _continued_parts(original):
-            if _mentions_target(part):
-                v = _check_embedded(part, depth + 1, fail_on_parse=False, strict_options=True)
-                if v is not None:
-                    return v
+            v = _check_embedded(part, depth + 1, fail_on_parse=False, strict_options=True)
+            if v is not None:
+                return v
     return None
 
 
 def check(command: str, *, original: str) -> V.Verdict | None:
-    return _scan(command, original=original, depth=0, fail_on_parse=True, strict_options=True)
+    return _scan(command, original=original, depth=0, fail_on_parse=True, strict_options=True, data_tail=False)

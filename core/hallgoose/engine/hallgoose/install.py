@@ -2076,6 +2076,25 @@ def run(a, kit: Path | None, out=print) -> int:
     return 2
 
 
+def has_policy_double_dash(args: list[str]) -> bool:
+    """True when '--' precedes the positional action of 'policy' (even after --all/--project)."""
+    if not args or args[0] != "policy":
+        return False
+    i = 1
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            return True
+        if tok == "--all" or tok.startswith("--project="):
+            i += 1
+            continue
+        if tok == "--project":
+            i += 2
+            continue
+        break
+    return False
+
+
 def kit_main(argv: list[str], kit: Path) -> int:
     """The kit's own launcher (installer/hallgoose)."""
     import argparse
@@ -2086,7 +2105,7 @@ def kit_main(argv: list[str], kit: Path) -> int:
     args = list(argv)
     if args and args[0] == "--":
         ap.error("unexpected '--' before subcommand")
-    if len(args) >= 2 and args[0] == "policy" and args[1] == "--":
+    if has_policy_double_dash(args):
         ap.error("unexpected '--' before 'policy' action")
     a = ap.parse_args(args)
     return run(a, kit)

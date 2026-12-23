@@ -238,13 +238,15 @@ def main(argv: list[str] | None = None) -> int:
 
     from . import orchestration
     orchestration.arguments(sub)
-    from .install import add_arguments
+    from .install import add_arguments, has_policy_double_dash
     add_arguments(sub, from_kit=False)
 
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "--":
         ap.error("unexpected '--' before subcommand")
-    if len(args) >= 2 and args[0] in ("policy", "worktree", "check", "evidence") and args[1] == "--":
+    if has_policy_double_dash(args):
+        ap.error("unexpected '--' before 'policy' action")
+    if len(args) >= 2 and args[0] in ("worktree", "check", "evidence") and args[1] == "--":
         ap.error(f"unexpected '--' before '{args[0]}' action")
     a = ap.parse_args(args)
     if a.cmd in ("orchestration", "exchange", "roles", "set-roles", "worktree", "launch"):
