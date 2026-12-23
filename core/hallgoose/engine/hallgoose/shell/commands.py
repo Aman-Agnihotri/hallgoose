@@ -100,7 +100,8 @@ _ANSIC_SPAN = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 
 _BOUNDARY_NOBRACE = ";&|()\r\n"
 _HERESTR = re.compile(r"(?:[0-9]+)?<<<")
-_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>?|<)(?:&[0-9]+)?")
+_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>|>\||<>|>|<)(?:&(?:[0-9]+|-))?")
+MAX_ENV_SPLICES = 8
 _ANSIC_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
 
@@ -157,36 +158,41 @@ def _posix_dequote(raw: str) -> str:
 def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | None = None):
     """Brace-preserving, here-string-preserving and ANSI-C/locale-aware invocation splitter.
 
-    Standalone '{ ' and '}' remain command-group boundaries, while brace expansions
-    such as '{set-scope,tooling}' and 'set-{scope,roles}' stay attached to their word
-    with literal=False and split_risk=True. Here-strings ('<<<' and '<fd><<<') keep their
-    payload word in argv so embedded commands are scanned. ANSI-C $'...' and Bash $"..."
-    strings decode their body; unquoted leading '@' splats set split_risk=True.
+    Yields (argv, herestrs) per invocation so here-strings ('<<<' and '<fd><<<') never
+    shift positional arguments while their payloads stay available for embedded scanning.
     """
     argv: list[Tok] = []
+    herestrs: list[Tok] = []
     redirect = False
+    herestr = False
     i, n = 0, len(s)
     while i < n:
         ch = s[i]
         if ch in _BOUNDARY_NOBRACE and not s.startswith("&>", i):
-            if argv:
-                yield argv
+            if argv or herestrs:
+                yield argv, herestrs
             argv = []
+            herestrs = []
             redirect = False
+            herestr = False
             i += 1
             continue
         if ch == "{" and (i + 1 == n or s[i + 1].isspace() or s[i + 1] in ";\r\n"):
-            if argv:
-                yield argv
+            if argv or herestrs:
+                yield argv, herestrs
             argv = []
+            herestrs = []
             redirect = False
+            herestr = False
             i += 1
             continue
         if ch == "}" and (i + 1 == n or s[i + 1].isspace() or s[i + 1] in _BOUNDARY_NOBRACE + "}"):
-            if argv:
-                yield argv
+            if argv or herestrs:
+                yield argv, herestrs
             argv = []
+            herestrs = []
             redirect = False
+            herestr = False
             i += 1
             continue
         if ch.isspace():
@@ -196,6 +202,7 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
         if hs:
             i = hs.end()
             redirect = False
+            herestr = True
             continue
         op = _REDIRECT.match(s, i)
         if op:
@@ -205,7 +212,8 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
                     argv[-1] = Tok(prev.val, False, prev.split_risk)
                 else:
                     argv.append(Tok("", False, False))
-            redirect = not re.search(r"&\d+$", op[0])
+            redirect = not re.search(r"&(?:\d+|-)$", op[0])
+            herestr = False
             i = op.end()
             continue
         block = tokens.literal_block(s, i) if allow_blocks else None
@@ -292,13 +300,16 @@ def _scan_invocations(s: str, *, allow_blocks: bool = True, hidden: list[int] | 
                 buf.append(c)
                 i += 1
             value = "".join(buf)
-        if not redirect:
+        if herestr:
+            herestrs.append(Tok(value, literal, split_risk))
+        elif not redirect:
             argv.append(Tok(value, literal, split_risk))
         if i < n and s[i] in "({" and not literal:
             argv.append(Tok("$", False, True))
         redirect = False
-    if argv:
-        yield argv
+        herestr = False
+    if argv or herestrs:
+        yield argv, herestrs
 
 
 def _strip_ps_call(word: str) -> str:
@@ -362,8 +373,8 @@ def _splice_env_split(payload: str, tail_argv: list[Tok], extra: list[str]) -> l
     except ValueError:
         extra.append(payload)
         return None
-    if len(invs) == 1:
-        return invs[0] + tail_argv
+    if len(invs) == 1 and not invs[0][1]:
+        return invs[0][0] + tail_argv
     extra.append(payload)
     return None
 
@@ -373,20 +384,16 @@ def _has_expansion_meta(tok: Tok) -> bool:
     return (not tok.literal) and (tok.split_risk or any(ch in tok.val for ch in "$`*?[{}@"))
 
 
-def _append_env_overflow(payload: str, tail_argv: list[Tok], extra: list[str]) -> None:
-    """Preserve remaining argv tokens when env -S splice depth reaches its cap."""
-    extra.append(" ".join([payload, *(t.val for t in tail_argv)]).strip())
-
-
-def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool]:
+def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool, bool]:
     """Skip leading assignments, shell keywords and transparent wrappers.
 
-    Returns (possibly spliced argv, head_index, strict_extra_strings, assign_rhs_strings, saw_dot).
+    Returns (spliced argv, head_index, strict_extra, assign_rhs, saw_dot, env_overflow).
     """
     argv = list(argv)
     extra: list[str] = []
     assigns: list[str] = []
     saw_dot = False
+    env_overflow = False
     i = 0
     if len(argv) > 2 and _posix_dequote(argv[0].val).startswith("$") and _posix_dequote(argv[1].val) == "=":
         i = 2
@@ -415,6 +422,19 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool
             saw_cpu_list = False
             saw_positional = False
             env_splices = 0
+
+            def _try_splice(payload: str, tail_argv: list[Tok]) -> bool:
+                nonlocal argv, env_splices, env_overflow
+                if env_splices >= MAX_ENV_SPLICES:
+                    env_overflow = True
+                    return False
+                merged = _splice_env_split(payload, tail_argv, extra)
+                if merged is not None:
+                    argv = argv[:i] + merged
+                    env_splices += 1
+                    return True
+                return False
+
             while i < len(argv):
                 traw = argv[i].val
                 tw = _posix_dequote(traw)
@@ -429,32 +449,18 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool
                     continue
                 if name == "env" and tw in ("-S", "--split-string"):
                     if i + 1 < len(argv):
-                        payload = argv[i + 1].val
-                        tail_argv = argv[i + 2:]
-                        merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
-                        if merged is not None:
-                            argv = argv[:i] + merged
-                            env_splices += 1
+                        if _try_splice(argv[i + 1].val, argv[i + 2:]):
                             continue
-                        if env_splices >= 4:
-                            _append_env_overflow(payload, tail_argv, extra)
-                            i = len(argv)
+                        if env_overflow:
                             break
                         i += 2
                     else:
                         i += 1
                     continue
                 if name == "env" and tw.startswith("--split-string="):
-                    payload = tw.split("=", 1)[1]
-                    tail_argv = argv[i + 1:]
-                    merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
-                    if merged is not None:
-                        argv = argv[:i] + merged
-                        env_splices += 1
+                    if _try_splice(tw.split("=", 1)[1], argv[i + 1:]):
                         continue
-                    if env_splices >= 4:
-                        _append_env_overflow(payload, tail_argv, extra)
-                        i = len(argv)
+                    if env_overflow:
                         break
                     i += 1
                     continue
@@ -462,7 +468,6 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool
                     # Walk short-option cluster accurately so -uS means --unset=S, not -S.
                     consumed_env = False
                     respliced = False
-                    overflowed = False
                     for idx_c, ch in enumerate(tw[1:], 1):
                         if ch in "uCa":
                             i += 1 if idx_c < len(tw) - 1 else (2 if i + 1 < len(argv) else 1)
@@ -471,39 +476,20 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool
                         if ch == "S":
                             tail = tw[idx_c + 1:]
                             if tail:
-                                tail_argv = argv[i + 1:]
-                                merged = _splice_env_split(tail, tail_argv, extra) if env_splices < 4 else None
-                                if merged is not None:
-                                    argv = argv[:i] + merged
-                                    env_splices += 1
+                                if _try_splice(tail, argv[i + 1:]):
                                     respliced = True
-                                else:
-                                    if env_splices >= 4:
-                                        _append_env_overflow(tail, tail_argv, extra)
-                                        i = len(argv)
-                                        overflowed = True
-                                    else:
-                                        i += 1
+                                elif not env_overflow:
+                                    i += 1
                             elif i + 1 < len(argv):
-                                payload = argv[i + 1].val
-                                tail_argv = argv[i + 2:]
-                                merged = _splice_env_split(payload, tail_argv, extra) if env_splices < 4 else None
-                                if merged is not None:
-                                    argv = argv[:i] + merged
-                                    env_splices += 1
+                                if _try_splice(argv[i + 1].val, argv[i + 2:]):
                                     respliced = True
-                                else:
-                                    if env_splices >= 4:
-                                        _append_env_overflow(payload, tail_argv, extra)
-                                        i = len(argv)
-                                        overflowed = True
-                                    else:
-                                        i += 2
+                                elif not env_overflow:
+                                    i += 2
                             else:
                                 i += 1
                             consumed_env = True
                             break
-                    if overflowed:
+                    if env_overflow:
                         break
                     if respliced:
                         continue
@@ -545,9 +531,11 @@ def _unwrap(argv: list[Tok]) -> tuple[list[Tok], int, list[str], list[str], bool
                     i += 1
                     continue
                 break
+            if env_overflow:
+                break
             continue
         break
-    return argv, i, extra, assigns, saw_dot
+    return argv, i, extra, assigns, saw_dot, env_overflow
 
 
 def _is_hallgoose_module(mod_raw: str) -> bool:
@@ -1097,8 +1085,27 @@ def _check_direct(argv: list[Tok], start: int, *, strict_options: bool, depth: i
                 v = _check_embedded(rhs, depth + 1, strict_options=True)
                 if v is not None:
                     return v
-                first_word = rhs.strip().split(None, 1)[0] if rhs.strip() else ""
-                if _mentions_target(rhs) or (first_word and _is_dynamic_program(Tok(first_word, False, True))):
+                alias_risky = _mentions_target(rhs)
+                if not alias_risky and rhs.strip():
+                    try:
+                        for sub_argv, _ in _scan_invocations(rhs, allow_blocks=False):
+                            if not sub_argv:
+                                continue
+                            sa, ss, _, _, _, s_ov = _unwrap(sub_argv)
+                            if s_ov:
+                                alias_risky = True
+                                break
+                            if ss < len(sa):
+                                st = sa[ss]
+                                if _is_hallgoose(st.val) or _is_gh(st.val) or _is_dynamic_program(st):
+                                    alias_risky = True
+                                    break
+                                if _is_python(st.val) and _extract_python_target(sa, ss + 1) is not None:
+                                    alias_risky = True
+                                    break
+                    except ValueError:
+                        alias_risky = True
+                if alias_risky:
                     return V.deny(
                         "hallgoose-alias",
                         "defining a shell alias for hallgoose, gh or a dynamic program is not allowed for any agent.",
@@ -1144,9 +1151,10 @@ def _check_embedded(text: str, depth: int, *, fail_on_parse: bool = True,
     gn = gitnorm.normalize(text)
     if fail_on_parse and gn.deny and gn.deny_rule == "parse-error":
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
-    for rid, rx, msg in BACKSTOP_DENY:
-        if any(rx.search(line) for line in gn.lines):
-            return V.deny(rid, msg, V.HUMAN_ONLY)
+    if not data_tail:
+        for rid, rx, msg in BACKSTOP_DENY:
+            if any(rx.search(line) for line in gn.lines):
+                return V.deny(rid, msg, V.HUMAN_ONLY)
     return _scan(
         gn.command, original=text, depth=depth,
         fail_on_parse=fail_on_parse, strict_options=strict_options, data_tail=data_tail,
@@ -1180,11 +1188,17 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
     hidden: list[int] | None = [] if (not allow_blocks or has_markup) and "\n" in original else None
     shell_sink = _has_shell_sink(command)
     try:
-        unwrapped = [_unwrap(raw_argv) for raw_argv in _scan_invocations(command, allow_blocks=allow_blocks, hidden=hidden) if raw_argv]
+        unwrapped = [
+            (*_unwrap(raw_argv), herestrs)
+            for raw_argv, herestrs in _scan_invocations(command, allow_blocks=allow_blocks, hidden=hidden)
+            if raw_argv or herestrs
+        ]
         has_strict_pipe = shell_sink and any(
-            sd or (s < len(a) and _head_name(a[s].val) in STRICT_LAUNCHERS) for a, s, _, _, sd in unwrapped
+            sd or (s < len(a) and _head_name(a[s].val) in STRICT_LAUNCHERS) for a, s, _, _, sd, _, _ in unwrapped
         )
-        for argv, start, extra, assigns, saw_dot in unwrapped:
+        for argv, start, extra, assigns, saw_dot, env_overflow, herestrs in unwrapped:
+            if env_overflow:
+                return V.deny("parse-error", "too many nested 'env -S' options; blocking (fail closed).", V.EVASION)
             for payload in extra:
                 v = _check_embedded(payload, depth + 1, strict_options=True)
                 if v is not None:
@@ -1194,51 +1208,52 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                     v = _check_embedded(rhs, depth + 1, fail_on_parse=False, strict_options=False)
                     if v is not None:
                         return v
-            if start >= len(argv):
-                continue
 
-            v = _check_direct(
-                argv, start, strict_options=strict_options, depth=depth,
-                allow_dynamic_program=not data_tail, data_tail=data_tail,
-            )
-            if v is not None:
-                return v
+            head_name = _head_name(argv[start].val) if start < len(argv) else ""
+            child_strict = saw_dot or (head_name in STRICT_LAUNCHERS)
+            is_assign_builtin = head_name in _ASSIGN_BUILTINS
+            tail_is_data = data_tail or (start < len(argv) and _is_text_inspect(argv, start) and not shell_sink)
 
-            # A quoted string that landed at argv[start] (e.g. after splitting awk system("...") on '(').
-            head_text = argv[start].val
-            if any(ch.isspace() for ch in head_text) and head_text.strip() != command.strip() and _mentions_target(head_text):
-                v = _check_embedded(head_text, depth + 1, fail_on_parse=False, strict_options=strict_options, data_tail=data_tail)
+            if start < len(argv):
+                v = _check_direct(
+                    argv, start, strict_options=strict_options, depth=depth,
+                    allow_dynamic_program=not data_tail, data_tail=data_tail,
+                )
                 if v is not None:
                     return v
 
-            for tok in argv[start:]:
-                if not tok.literal and ("$(" in tok.val or "`" in tok.val):
-                    for body in _extract_substitutions(tok.val):
-                        v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
-                        if v is not None:
-                            return v
+                # A quoted string that landed at argv[start] (e.g. after splitting awk system("...") on '(').
+                head_text = argv[start].val
+                if any(ch.isspace() for ch in head_text) and head_text.strip() != command.strip() and _mentions_target(head_text):
+                    v = _check_embedded(head_text, depth + 1, fail_on_parse=False, strict_options=strict_options, data_tail=data_tail)
+                    if v is not None:
+                        return v
 
-            head_name = _head_name(argv[start].val)
-            child_strict = saw_dot or (head_name in STRICT_LAUNCHERS)
-            is_assign_builtin = head_name in _ASSIGN_BUILTINS
-            tail_is_data = data_tail or (_is_text_inspect(argv, start) and not shell_sink)
+                for tok in argv[start:]:
+                    if not tok.literal and ("$(" in tok.val or "`" in tok.val):
+                        for body in _extract_substitutions(tok.val):
+                            v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
+                            if v is not None:
+                                return v
 
-            # Trailing target tokens in unknown launchers: never trigger dynamic-program checks on
-            # arbitrary arguments; keep admin/launch/gh/--/dynamic checks unless the command is a
-            # non-executing text/inspection command with no shell sink.
-            for idx in range(start + 1, len(argv)):
-                tok = argv[idx]
-                if _is_hallgoose(tok.val) or _is_python(tok.val) or _is_gh(tok.val):
-                    tv = _check_direct(
-                        argv, idx, strict_options=child_strict, depth=depth,
-                        allow_dynamic_program=False, data_tail=tail_is_data,
-                    )
-                    if tv is not None:
-                        return tv
+                # Trailing target tokens in unknown launchers: never trigger dynamic-program checks on
+                # arbitrary arguments; keep admin/launch/gh/--/dynamic checks unless the command is a
+                # non-executing text/inspection command with no shell sink.
+                for idx in range(start + 1, len(argv)):
+                    tok = argv[idx]
+                    if _is_hallgoose(tok.val) or _is_python(tok.val) or _is_gh(tok.val):
+                        tv = _check_direct(
+                            argv, idx, strict_options=child_strict, depth=depth,
+                            allow_dynamic_program=False, data_tail=tail_is_data,
+                        )
+                        if tv is not None:
+                            return tv
 
-            # String arguments (export/declare VAR=..., strict launchers, pipelines feeding a
-            # strict shell launcher, embedded targets, here-strings, and attached flags).
-            for tok in argv[start + 1:]:
+            # String arguments and out-of-band here-string payloads (export/declare VAR=...,
+            # strict launchers, pipelines feeding a strict shell launcher, embedded targets,
+            # and attached flags when not plain search data).
+            scan_toks = (argv[start + 1:] if start < len(argv) else []) + herestrs
+            for tok in scan_toks:
                 val = tok.val
                 if is_assign_builtin and _ENV_ASSIGN.match(gitnorm.dequote(val)):
                     _, rhs = val.split("=", 1)
@@ -1262,14 +1277,15 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                     )
                     if v is not None:
                         return v
-                    stripped = _ATTACHED_FLAG.sub("", val, count=1)
-                    if stripped != val and _mentions_target(stripped):
-                        v = _check_embedded(
-                            stripped, depth + 1, fail_on_parse=False,
-                            strict_options=child_strict, data_tail=tail_is_data,
-                        )
-                        if v is not None:
-                            return v
+                    if not tail_is_data:
+                        stripped = _ATTACHED_FLAG.sub("", val, count=1)
+                        if stripped != val and _mentions_target(stripped):
+                            v = _check_embedded(
+                                stripped, depth + 1, fail_on_parse=False,
+                                strict_options=child_strict, data_tail=False,
+                            )
+                            if v is not None:
+                                return v
     except ValueError:
         if depth > 0 and fail_on_parse:
             return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
