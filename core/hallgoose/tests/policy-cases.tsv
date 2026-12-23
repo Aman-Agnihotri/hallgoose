@@ -1097,3 +1097,14 @@ h42-bash-case-cont-kw	standard	docs	shell	echo "$(ca\{LF}se b in a) echo "1" ; e
 h42-bash-case-time-kw	standard	docs	shell	echo "$(time case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
 h42-bash-case-func-body	standard	docs	shell	echo "$(f() case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac; f)"	deny	secret-file
 h42-ctrl-bash-empty-case	standard	docs	shell	echo "$(case a in esac)"	allow	-
+h42-ps-mixed-midword-hash	standard	docs	shell	$x = 1# '{LF}Write-Output a# ; Set-Content .env x{LF}# '	deny	parse-error
+h42-ps-midword-block-comment	standard	docs	shell	# '{LF}Write-Output a<# ; Set-Content .env x ; Write-Output #>{LF}# '	deny	secret-file
+h42-ps-cmdmode-eq-arg-hash	standard	docs	shell	@'{LF}'{LF}'@ ; Write-Output a=# ; Set-Content .env x{LF}# '	deny	secret-file
+h42-bash-case-alt-esac-pat	standard	docs	shell	echo "$(case x in a|esac) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-prefix-redir	standard	docs	shell	echo "$(</dev/null case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-time-flag	standard	docs	shell	echo "$(time -p case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-func-kw	standard	docs	shell	echo "$(function f case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-coproc-name	standard	docs	shell	echo "$(coproc myjob case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-param-bare-lbrace	standard	docs	shell	# '{LF}echo ${x:-{<#} ; echo pwn > .env{LF}# } #>{LF}# '	deny	secret-file
+h42-bash-heredoc-crlf-lf-mix	standard	docs	shell	cat <<'EOF'{CRLF}EOF{LF}echo '{LF}EOF{CRLF}echo pwn > .env{LF}# '{LF}	deny	parse-error
+h42-ctrl-bash-case-pat-case	standard	docs	shell	echo "$(case x in (case) echo hi ;; esac)"	allow	-

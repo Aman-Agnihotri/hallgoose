@@ -123,6 +123,13 @@ class H42HiddenWrites(unittest.TestCase):
             ('echo "$(ca\\\nse b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"', "secret-file"),
             ('echo "$(time case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"', "secret-file"),
             ('echo "$(f() case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac; f)"', "secret-file"),
+            ('echo "$(case x in a|esac) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
+            ('echo "$(</dev/null case x in a) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
+            ('echo "$(time -p case x in a) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
+            ('echo "$(function f case x in a) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
+            ('echo "$(coproc myjob case x in a) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
+            ("# '\necho ${x:-{} ; echo pwn > .env\n# }\n# '", "secret-file"),
+            ("# '\necho ${x:-{<#} ; echo pwn > .env\n# } #>\n# '", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -172,6 +179,12 @@ class H42HiddenWrites(unittest.TestCase):
             ("(Write-Output a).Length# it's\nSet-Content .env x\n(Write-Output b).Length# it's", "secret-file"),
             ("Write-Output (Get-Date).Year# it's\nSet-Content .env x\nWrite-Output (Get-Date).Year# it's", "secret-file"),
             ("if ($false) { return $x# it's\n}\nSet-Content .env x\nif ($false) { return $y# it's\n}", "secret-file"),
+            ("# '\nWrite-Output a<# ; Set-Content .env x ; Write-Output #>\n# '", "secret-file"),
+            ("# '\nWrite-Output a=# ; Set-Content .env x\n# '", "secret-file"),
+            ("@'\n'\n'@ ; Write-Output a=# ; Set-Content .env x\n# '", "secret-file"),
+            ("# '\nWrite-Output a-# ; Set-Content .env x\n# '", "secret-file"),
+            ("# '\nWrite-Output [a]# ; Set-Content .env x\n# '", "secret-file"),
+            ("1<# it's #>\nSet-Content .env x\n2<# it's #>", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -197,6 +210,9 @@ class H42HiddenWrites(unittest.TestCase):
             ("cat <<E\n$(unterminated\nE", "claude", "Bash"),  # unclosed cmdsub inside unquoted heredoc
             ("cat <<E\n`unterminated\nE", "claude", "Bash"),  # unclosed backtick inside unquoted heredoc
             ("cat <<'E'\nE\r\n'\nE\necho x > .env\ncat <<'E'\nE\r\n'\nE", "claude", "Bash"),  # mixed LF opener + CRLF terminator
+            ("cat <<'EOF'\r\nEOF\necho '\nEOF\r\necho pwn > .env\n# '\n", "claude", "Bash"),  # mixed CRLF opener + LF terminator
+            ("$x = 1# '\nWrite-Output a# ; Set-Content .env x\n# '", "claude", "PowerShell"),  # mixed expr + cmd mid-word #
+            ("$x = 1# '\nWrite-Output a# ; Set-Content .env x\n# '", "codex", "Bash"),
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
@@ -227,7 +243,12 @@ class H42HiddenWrites(unittest.TestCase):
         self.assertLess(elapsed2, 2.0)
 
     def test_benign_case_word_inside_cmdsub_not_regressed(self):
-        for cmd in ("echo $(grep case docs/a.md)", 'echo "$(echo case)"', 'echo "$(case a in esac)"'):
+        for cmd in (
+            "echo $(grep case docs/a.md)",
+            'echo "$(echo case)"',
+            'echo "$(case a in esac)"',
+            'echo "$(case x in (case) echo hi ;; esac)"',
+        ):
             for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
                 with self.subTest(cmd=cmd, harness=h):
                     v = self._decide(cmd, h=h, tool=tool)
