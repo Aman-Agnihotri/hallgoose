@@ -1136,3 +1136,18 @@ h42-bash-nested-subshell-write	standard	docs	shell	# '{LF}((echo a); echo x > .e
 h42-ctrl-bash-arith-lshift	standard	docs	shell	(( x = 1 << 4 )){LF}echo $x	allow	-
 h42-ctrl-bash-for-arith-lshift	standard	docs	shell	for (( i = 0; i < (1 << 4); i++ )); do echo $i; done	allow	-
 h42-ctrl-bash-bracket-arith	standard	docs	shell	echo $[ 1 << 4 ]	allow	-
+h46-if-then-rm-policy	standard	docs	shell	if true; then rm .hallgoose/config.toml; fi	deny	policy-file
+h46-for-do-cp-policy	standard	docs	shell	for f in docs/n.md; do cp $f .hallgoose/config.toml; done	deny	policy-file
+h46-if-mv-guard	standard	docs	shell	if [ -f AGENTS.md ]; then mv AGENTS.md docs/old.md; fi	deny	guard-file
+h46-while-rm-outside	standard	docs	shell	while true; do rm apps/x.txt; break; done	deny	outside-scope
+h46-case-oneline-rm	standard	docs	shell	case 1 in 1) rm AGENTS.md;; esac	deny	guard-file
+h46-if-install	standard	docs	shell	if true; then install -m 644 docs/a.md AGENTS.md; fi	deny	file-placement
+h46-func-rsync	standard	docs	shell	f() { rsync docs/a.md AGENTS.md; }	deny	file-placement
+h46-path-rm-guard	standard	docs	shell	/bin/rm AGENTS.md	deny	guard-file
+h46-path-cp-guard	standard	docs	shell	/usr/bin/cp docs/a.md AGENTS.md	deny	guard-file
+h46-backslash-rm-guard	standard	docs	shell	\rm AGENTS.md	deny	guard-file
+h46-unlink-guard	standard	docs	shell	unlink AGENTS.md	deny	guard-file
+h46-loop-var-rm	standard	docs	shell	for f in docs/*.md; do rm $f; done	deny	unresolved-target
+h46-ctrl-if-echo	standard	docs	shell	if true; then echo ok; fi	allow	-
+h46-ctrl-if-in-scope-rm	standard	docs	shell	if true; then rm docs/a.md; fi	allow	-
+h46-ctrl-unlink-in-scope	standard	docs	shell	unlink docs/a.md	allow	-
