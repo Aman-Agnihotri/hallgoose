@@ -206,8 +206,97 @@ def _normalize(s: str):
     return out, cdirs, deny
 
 
+_CF_PREFIX = re.compile(r"^(?:(?:if|then|else|elif|while|until|do|!|coproc)\s+)+")
+
+
 def _blank(t: str) -> str:
     return re.sub(r"[(){}]", " ", t)
+
+
+def _control_flow_segments(s: str) -> list[str]:
+    """Extract individual unquoted command segments with leading shell control-flow
+    prefixes and case-arm ')' prefixes stripped, so line-anchored deny rules catch
+    commands inside if/for/while/until/case/function/subshell wrappers and before ';'."""
+    inside = quoted_positions(s)
+    n = len(s)
+    raw_segs: list[str] = []
+    start = 0
+    i = 0
+    while i < n:
+        if inside[i]:
+            i += 1
+            continue
+        c = s[i]
+        if c in ";\r\n{}":
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 1
+            start = i
+            continue
+        if s[i:i + 2] in ("&&", "||"):
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 2
+            start = i
+            continue
+        if c == "|":
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 1
+            start = i
+            continue
+        i += 1
+    tail = s[start:].strip()
+    if tail:
+        raw_segs.append(tail)
+
+    out: list[str] = []
+    for seg in raw_segs:
+        seg_in = quoted_positions(seg)
+        # Unwrap outer subshell parens `(cmd)`, embedded subshells `coproc name (cmd)`,
+        # and extract case-arm / function-header tails after unquoted `)`.
+        cands = [seg]
+        if seg.startswith("(") and seg.endswith(")") and len(seg) > 2:
+            cands.append(seg[1:-1].strip())
+        # Case arm `case x in pat) cmd`, `(pat) cmd`, `pat) cmd`, or `f() cmd`, plus ` (cmd)`
+        depth = 0
+        lparen_stack: list[int] = []
+        for idx, ch in enumerate(seg):
+            if seg_in[idx]:
+                continue
+            if ch == "(":
+                if idx == 0 or seg[idx - 1].isspace() or seg[idx - 1] == "(":
+                    lparen_stack.append(idx)
+                else:
+                    lparen_stack.append(-1)
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    after = seg[idx + 1:].strip()
+                    if after:
+                        cands.append(after)
+                    break
+                depth -= 1
+                open_idx = lparen_stack.pop() if lparen_stack else -1
+                if open_idx >= 0 and idx > open_idx + 1:
+                    inner = seg[open_idx + 1:idx].strip()
+                    if inner:
+                        cands.append(inner)
+                if depth == 0 and (seg.startswith("case ") or seg.startswith("case\t") or seg.startswith("(") or re.match(r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)", seg)):
+                    after = seg[idx + 1:].strip()
+                    if after:
+                        cands.append(after)
+        for cand in cands:
+            stripped = _CF_PREFIX.sub("", _blank(cand).lstrip()).lstrip()
+            if stripped:
+                out.append(stripped)
+                dq = _CF_PREFIX.sub("", _blank(dequote(cand)).lstrip()).lstrip()
+                if dq and dq != stripped:
+                    out.append(dq)
+    return out
 
 
 def normalize(command: str) -> GitNorm:
@@ -221,5 +310,10 @@ def normalize(command: str) -> GitNorm:
     cdirs = cd1 + [d for d in cd2 if d not in seen]
     # Leading whitespace (spaces, tabs, any indentation) is dropped from every analysis line,
     # so a rule anchored at the start of a command sees '  vercel' as 'vercel'.
-    lines = [l.lstrip() for l in (_blank(out1) + "\n" + _blank(out2)).split("\n")]
-    return GitNorm(out1, lines, cdirs, deny[0], deny[1], deny[2])
+    base_lines = [l.lstrip() for l in (_blank(out1) + "\n" + _blank(out2)).split("\n")]
+    seen_lines = set(base_lines)
+    for seg in _control_flow_segments(out1):
+        if seg not in seen_lines:
+            seen_lines.add(seg)
+            base_lines.append(seg)
+    return GitNorm(out1, base_lines, cdirs, deny[0], deny[1], deny[2])

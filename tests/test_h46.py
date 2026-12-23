@@ -89,6 +89,9 @@ class H46ControlFlowBypass(unittest.TestCase):
             ("case 1 in (1) rm AGENTS.md;; esac", "guard-file"),
             ("case 1 in a|1) rm AGENTS.md;; esac", "guard-file"),
             ("case 1 in 1) install docs/a.md AGENTS.md;; esac", "file-placement"),
+            ("case 1 in 1) case 2 in 2) rm AGENTS.md;; esac;; esac", "guard-file"),
+            ("f() case 1 in 1) rm AGENTS.md;; esac", "guard-file"),
+            ("coproc hgjob (vercel)", "vercel-default"),
             ("for f in docs/*.md; do rm $f; done", "unresolved-target"),
         ]
         for cmd, want_rule in cases:

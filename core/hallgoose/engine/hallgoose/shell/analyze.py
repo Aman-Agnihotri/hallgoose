@@ -20,7 +20,7 @@ from .. import verdict as V
 from . import commands, gitnorm, lexer, messages, pswrite, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
-SEP = r"(?:^|[;&|\s])"
+SEP = r"(?:^|[;&|(){}\s])"
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
@@ -40,7 +40,7 @@ BUILTIN = [
 
 GIT_COMMIT = re.compile(SEP + r"git\s+commit", re.I)
 
-SED_I = re.compile(SEP + r"sed\s[^|;&]*-i")
+SED_I = re.compile(SEP + r"(?:\S*[/\\])?sed(?:\.exe)?\s[^|;&]*-i")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
 
 LOCKED = [
@@ -232,9 +232,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
                 found.append(V.deny(rid, msg + " Stop and hand this step to the implementer.", V.GUARD if ctx.state.role else V.SCOPE,
                                     policy=".hallgoose/scope-active.txt (missing)"))
     elif _first(GIT_RM_MV, cmd_lines):
-        for w in words:
-            if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find") or w in OPERATORS or REDIR_WORD.match(w):
-                continue
+        for w in _git_rm_mv_args(words):
             m = take(ctx.check_target("git rm/mv", w))
             if m:
                 return m
@@ -273,6 +271,27 @@ def _args_after(words: list[str], command: str) -> list[str]:
                     out.append(w)
                 j += 1
             i = j
+        i += 1
+    return out
+
+
+def _git_rm_mv_args(words: list[str]) -> list[str]:
+    """Path arguments of every 'git rm' or 'git mv' invocation (skipping control flow and flags)."""
+    out = []
+    i = 0
+    while i < len(words):
+        if re.split(r"[\\/]", words[i].lower())[-1] in ("git", "git.exe") and i + 1 < len(words) and words[i + 1].lower() in ("rm", "mv"):
+            j = i + 2
+            while j < len(words) and words[j] not in OPERATORS:
+                w = words[j]
+                if REDIR_WORD.match(w):
+                    j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+                    continue
+                if not w.startswith("-"):
+                    out.append(w)
+                j += 1
+            i = j
+            continue
         i += 1
     return out
 
