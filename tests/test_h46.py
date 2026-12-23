@@ -250,59 +250,6 @@ class H46ControlFlowBypass(unittest.TestCase):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
 
-    def test_r3_long_chains_locked_chmod_and_ps_assignments(self):
-        # Item 1: 300 statements and 300 case arms must never drop anchored deny rules
-        long_stmts = "".join(f"echo {i}; " for i in range(300)) + "if true; then vercel; fi"
-        long_case = "case x in " + " ".join(f"{i}) echo {i};;" for i in range(300)) + " 300) vercel;; esac"
-        for label, cmd in (("stmts-300", long_stmts), ("case-300", long_case)):
-            for h, tool in (("claude", "Bash"), ("codex", "Bash")):
-                with self.subTest(case=label, harness=h):
-                    v = self._decide(cmd, h=h, tool=tool)
-                    self.assertEqual((v.decision, v.rule), ("deny", "vercel-default"), v.to_json())
-
-        # Item 2: locked-worktree chmod forms must all deny as locked-file-mutation
-        for cmd in (
-            "/bin/chmod 644 docs/a.md",
-            r"\chmod 644 docs/a.md",
-            "'chmod' 644 docs/a.md",
-            "chmod.exe 644 docs/a.md",
-            "if true; then /bin/chmod 644 docs/a.md; fi",
-        ):
-            for h, tool in (("claude", "Bash"), ("codex", "Bash")):
-                with self.subTest(cmd=cmd, harness=h):
-                    v = self._decide(cmd, scope="", h=h, tool=tool)
-                    self.assertEqual((v.decision, v.rule), ("deny", "locked-file-mutation"), f"{cmd!r} -> {v.to_json()}")
-
-        # Item 5a: PowerShell assignments hiding human-only commands
-        for cmd, want_rule in (
-            ("$x=git push", "git-push"),
-            ("$null=git push", "git-push"),
-            ("$x+=git push", "git-push"),
-            ("[string]$x=git push", "git-push"),
-            ("$x=npm publish", "npm-publish"),
-            ("$x=vercel", "vercel-default"),
-            ("$x = vercel", "vercel-default"),
-        ):
-            for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
-                with self.subTest(cmd=cmd, harness=h):
-                    v = self._decide(cmd, h=h, tool=tool)
-                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
-
-        # Item 5b: PowerShell assignment variants & return & call-op quoted command
-        for cmd in (
-            "$x += Remove-Item .env",
-            "${x} = Remove-Item .env",
-            "$x.y = Remove-Item .env",
-            "$x[0] = Remove-Item .env",
-            "$a, $b = Remove-Item .env",
-            "return Remove-Item .env",
-            "$x = & 'rm' .env",
-        ):
-            for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
-                with self.subTest(cmd=cmd, harness=h):
-                    v = self._decide(cmd, h=h, tool=tool)
-                    self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
-
         # Item 2: 20 groups stay within cap and deny secret-file; 80+ groups and 6k/9k fail closed fast
         flat20 = "+".join(f"({i})" for i in range(20)) + "+(Remove-Item .env)"
         v20 = self._decide(flat20, h="claude", tool="PowerShell")
@@ -360,7 +307,7 @@ class H46ControlFlowBypass(unittest.TestCase):
         ):
             for h, tool in (("claude", "Bash"), ("codex", "Bash")):
                 with self.subTest(cmd=cmd, harness=h):
-                    v = self._decide(cmd, scope="", h=h, tool=tool)
+                    v = self._decide(cmd, scope="-", h=h, tool=tool)
                     self.assertEqual((v.decision, v.rule), ("deny", "locked-file-mutation"), f"{cmd!r} -> {v.to_json()}")
 
         # Item 5a: PowerShell assignments hiding human-only commands
@@ -369,7 +316,7 @@ class H46ControlFlowBypass(unittest.TestCase):
             ("$null=git push", "git-push"),
             ("$x+=git push", "git-push"),
             ("[string]$x=git push", "git-push"),
-            ("$x=npm publish", "npm-publish"),
+            ("$x=npm publish", "package-publish"),
             ("$x=vercel", "vercel-default"),
             ("$x = vercel", "vercel-default"),
         ):
@@ -497,7 +444,7 @@ class InstalledHooksH46(unittest.TestCase):
             ("$null=git push", "PowerShell", "deny", "git-push"),
             ("$x+=git push", "PowerShell", "deny", "git-push"),
             ("[string]$x=git push", "PowerShell", "deny", "git-push"),
-            ("$x=npm publish", "PowerShell", "deny", "npm-publish"),
+            ("$x=npm publish", "PowerShell", "deny", "package-publish"),
             ("$x=vercel", "PowerShell", "deny", "vercel-default"),
             ("$x = vercel", "PowerShell", "deny", "vercel-default"),
             ("$env:X='git push'", "PowerShell", "allow", ""),

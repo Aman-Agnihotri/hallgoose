@@ -34,7 +34,7 @@ BUILTIN = [
      "install/rsync place files outside the path checks; use the file tools."),
     ("patch-apply", re.compile(SEP + r"git\s+apply(?:\s|$)|" + SEP + r"patch(?:\s|$)"),
      "'git apply' and 'patch' bypass the path-checked file tools; make the edits directly."),
-    ("inline-interpreter", re.compile(SEP + r"(?:\S*[/\\])?(?:node|nodejs|deno|bun|ts-node|perl|ruby|php)(?:\.exe)?\s(?:[^|;&]*\s)?(?:-[A-Za-z]*[ep]|--eval|--print)(?:[\s='\"=]|$)"),
+    ("inline-interpreter", re.compile(SEP + r"(?:node|nodejs|deno|bun|ts-node|perl|ruby|php)(?:\.exe)?\s(?:[^|;&]*\s)?(?:-[A-Za-z]*[ep]|--eval|--print)(?:[\s='\"]|$)"),
      "inline interpreter code (-e/--eval/-p) is not allowed for any agent; file changes go through the file tools."),
 ]
 
@@ -196,7 +196,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
         else:
             v = ctx.check_target(f"'{a}'", b)
             if v is not None and v.rule == "locked-worktree" and re.split(r"[\\/]", a.lower())[-1] in ("chmod", "chmod.exe"):
-                continue
+                v = V.deny("locked-file-mutation", v.reason, v.category, v.policy, v.paths)
             m = take(v)
         if m:
             return m

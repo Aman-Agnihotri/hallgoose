@@ -13,15 +13,16 @@ import collections
 import os
 import re
 
+from . import gitnorm
+
 WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
             "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
 CONTROL_FLOW = {"if", "then", "else", "elif", "while", "until", "do", "!"}
 _COMPOUND_KW = {"if", "while", "until", "for", "case", "select"}
-_PS_ASSIGN_LHS = re.compile(r"^(?:\[[^\]]+\])?\$[A-Za-z0-9_:]+$")
-_PS_ASSIGN_EQ = re.compile(r"^(?:\[[^\]]+\])?\$[A-Za-z0-9_:]+=$")
-_PS_TYPE_CAST = re.compile(r"^\[[^\]]+\]$")
 _BASH_ARRAY_LHS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=$")
-_CHMOD_MODE = re.compile(r"^(?:[0-7]{3,4}|[ugoa]*[+-=][rwxXstugo]+(?:,[ugoa]*[+-=][rwxXstugo]+)*)$")
+_CHMOD_MODE = re.compile(
+    r"^(?:0*[0-7]{3,4}|[ugoa]*(?:[-+][rwxXstugo]+|=[rwxXstugo]*)+(?:,[ugoa]*(?:[-+][rwxXstugo]+|=[rwxXstugo]*)+)*)$"
+)
 _CHMOD_DASH_MODE = re.compile(r"^-[rwxXstugo]+$")
 _MAX_STMT_SEQS = 64
 _MAX_STMT_QUEUE = 256
@@ -104,6 +105,13 @@ def tokenize_stmts(s: str):
             cur.append(("RIN", s[i:j]))
             i = j
             continue
+        if (not cur or cur[-1] in (("OP", "("), ("OP", ")")) or cur[-1][0] == "ASSIGN"
+                or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
+            m_ps = gitnorm.PS_ASSIGN_PREFIX.match(s[i:])
+            if m_ps:
+                cur.append(("ASSIGN", m_ps.group(0)))
+                i += len(m_ps.group(0))
+                continue
         start = i
         buf = []
         was_quoted = False
@@ -132,8 +140,6 @@ def tokenize_stmts(s: str):
             has_unquoted = True
             buf.append(s[i])
             i += 1
-            if buf[-1] == "=" and not was_quoted and _PS_ASSIGN_EQ.match("".join(buf)):
-                break
         if buf or was_quoted:
             cur.append(("QWORD" if (was_quoted and not has_unquoted) else "WORD", "".join(buf)))
         elif i == start:
@@ -157,12 +163,14 @@ def _base(word: str) -> str:
     return re.split(r"[\\/]", word.lower())[-1]
 
 
-def _is_bare_or_abs(raw: str) -> bool:
-    if raw.startswith("\\") and "/" not in raw and "\\" not in raw[1:]:
-        return True
+def _is_plain_rel_script(raw: str) -> bool:
     if "/" not in raw and "\\" not in raw:
-        return True
-    return raw.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", raw))
+        return False
+    if raw.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", raw):
+        return False
+    if "$" in raw or "`" in raw:
+        return False
+    return ".." not in re.split(r"[\\/]", raw)
 
 
 def _expand_paths(plist):
@@ -193,7 +201,7 @@ def check(cmd: str) -> list[tuple[str, str, str]]:
         return [("DENY", "parse-error", "the command could not be safely parsed (unbalanced quoting); rephrase it plainly.")]
     try:
         for stmt in stmts:
-            _check_stmt(stmt, deny, scope, tmp_only)
+            _check_stmt(stmt, cmd, deny, scope, tmp_only)
     except _Stop:
         pass
     return out
@@ -272,7 +280,7 @@ def _extract_embedded_seqs(raw_seq, limit: int):
         yield raw_seq[first_unmatched_rparen + 1:]
 
 
-def _check_stmt(stmt, deny, scope, tmp_only):
+def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only):
     raw_seq = []
     skip_next = False
     has_rin = any(k == "RIN" for k, _ in stmt)
@@ -324,7 +332,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         if len(seen) >= _MAX_STMT_SEQS:
             deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
         seen.add(key)
-        _check_seq(cur, has_rin, deny, scope, tmp_only)
+        _check_seq(cur, has_rin, raw_cmd, deny, scope, tmp_only)
         rem = _MAX_STMT_QUEUE - len(queue)
         for sub_seq in _extract_embedded_seqs(cur, rem + 1):
             if not sub_seq:
@@ -336,12 +344,15 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             queue.append(sub_seq)
 
 
-def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
+def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only):
     # Check `& (...)`, `. (...)`, `& $var`, `. $var` even after leading control-flow prefixes.
     ri = 0
     while ri < len(raw_seq):
         rk, rv = raw_seq[ri]
         if rk == "OP" and rv in ("(", ")"):
+            ri += 1
+            continue
+        if rk == "ASSIGN":
             ri += 1
             continue
         if rk == "WORD" and rv in CONTROL_FLOW:
@@ -351,15 +362,6 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
             ri += 1
             if ri + 1 < len(raw_seq) and raw_seq[ri + 1][0] == "WORD" and raw_seq[ri + 1][1] in _COMPOUND_KW:
                 ri += 1
-            continue
-        if rk == "WORD" and _PS_TYPE_CAST.match(rv):
-            ri += 1
-            continue
-        if rk == "WORD" and _PS_ASSIGN_EQ.match(rv):
-            ri += 1
-            continue
-        if rk == "WORD" and _PS_ASSIGN_LHS.match(rv) and ri + 1 < len(raw_seq) and raw_seq[ri + 1] == ("WORD", "="):
-            ri += 2
             continue
         break
     if ri + 1 < len(raw_seq) and raw_seq[ri][0] == "WORD" and raw_seq[ri][1] in ("&", "."):
@@ -377,6 +379,11 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
         hb = _base(hv)
         if hk == "WORD" and hv in ("&", "."):
             idx0 += 1
+            assigned = False
+            continue
+        if hk == "ASSIGN":
+            idx0 += 1
+            assigned = True
             continue
         if hk == "WORD" and hv in CONTROL_FLOW:
             idx0 += 1
@@ -392,20 +399,6 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
                     and cleaned[idx0 + 2][1] in _COMPOUND_KW):
                 idx0 += 2
                 continue
-        if hk == "WORD" and _PS_TYPE_CAST.match(hv) and idx0 + 1 < len(cleaned) and cleaned[idx0 + 1][0] == "WORD" and (
-            _PS_ASSIGN_EQ.match(cleaned[idx0 + 1][1])
-            or (_PS_ASSIGN_LHS.match(cleaned[idx0 + 1][1]) and idx0 + 2 < len(cleaned) and cleaned[idx0 + 2] == ("WORD", "="))
-        ):
-            idx0 += 1
-            continue
-        if hk == "WORD" and _PS_ASSIGN_EQ.match(hv):
-            idx0 += 1
-            assigned = True
-            continue
-        if hk == "WORD" and _PS_ASSIGN_LHS.match(hv) and idx0 + 1 < len(cleaned) and cleaned[idx0 + 1] == ("WORD", "="):
-            idx0 += 2
-            assigned = True
-            continue
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
@@ -452,15 +445,17 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
     hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
     if hb_noexe == "eval":
         deny("eval", "eval evades inspection; not allowed for any agent.")
-    if hb_noexe in ("install", "rsync") and _is_bare_or_abs(head_raw):
+    if hb_noexe in ("install", "rsync") and not _is_plain_rel_script(head_raw):
         deny("file-placement", "install/rsync place files outside the path checks; use the file tools.")
     if hb_noexe == "dd" and any(a.startswith("of=") for _, a in args):
         deny("dd-write", "'dd of=' writes files outside the path checks; it is not allowed.")
-    if hb_noexe == "patch" and _is_bare_or_abs(head_raw):
+    if hb_noexe == "patch" and not _is_plain_rel_script(head_raw):
         deny("patch-apply", "'git apply' and 'patch' bypass the path-checked file tools; make the edits directly.")
     if hb_noexe in ("node", "nodejs", "deno", "bun", "ts-node", "perl", "ruby", "php"):
+        q_ep = [m.group(1) for m in re.finditer(r"(?:^|[\s;&|(){}=])(-[A-Za-z]*[ep])['\"]", raw_cmd)]
         for _, a in args:
-            if re.match(r"^(?:-[A-Za-z]*[ep](?![A-Za-z])|--eval(?:=|$)|--print(?:=|$))", a):
+            if (re.match(r"^(?:-[A-Za-z]*[ep](?![A-Za-z])|--eval(?:=|$)|--print(?:=|$))", a)
+                    or (a.startswith("-") and any(a.startswith(p) for p in q_ep))):
                 deny("inline-interpreter", "inline interpreter code (-e/--eval/-p) is not allowed for any agent; file changes go through the file tools.")
     if hb_noexe == "chmod":
         rem_args: list[str] = []
