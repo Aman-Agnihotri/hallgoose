@@ -95,7 +95,7 @@ Each regex is searched against every normalised analysis line of a shell command
 db-migrate-prod  (?:^|[;&|\s])npx\s+prisma\s+migrate\s+deploy  => production migrations are human-only.
 ```
 
-Editing or clearing `deny-commands.txt` cannot disable built-in engine protections, including `hallgoose-admin`, `hallgoose-launch`, `gh-human-only`, and shell write or evasion checks.
+Editing or clearing `deny-commands.txt` cannot disable built-in engine protections, including `hallgoose-admin`, `hallgoose-launch`, `gh-human-only`, and shell write or evasion checks. Other shipped rules, including git push, history rewrites, deploys, package publishing and sudo, exist only in this file. Removing them removes that protection.
 
 **MCP rules (`.hallgoose/mcp-policy.txt`).** Put one rule per line, with `#` for comments.
 
