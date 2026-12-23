@@ -822,3 +822,60 @@ h43-audit-dynamic	audit	docs	shell	hallgoose $X tooling	deny	hallgoose-dynamic-s
 h43-audit-gh-dash-dash	audit	docs	shell	gh -- pr merge 1	deny	gh-global-option
 h43-audit-gh-dynamic	audit	docs	shell	gh $X	deny	gh-dynamic-subcommand
 h43-audit-launch	audit	docs	shell	hallgoose launch	deny	hallgoose-launch
+# H43 R2 review: false-stop fixes (trailing dynamic args & search/text commands).
+h43-rev-git-diff-var-release	standard	docs	shell	git diff $BASE -- release	allow	-
+h43-rev-git-log-var-install	standard	docs	shell	git log $REF -- install	allow	-
+h43-rev-git-grep-var-secret	standard	docs	shell	git grep "$PATTERN" -- secret	allow	-
+h43-rev-rg-var-launch	standard	docs	shell	rg "$PATTERN" launch	allow	-
+h43-rev-pip-var-install	standard	docs	shell	pip --cache-dir $DIR install pytest	allow	-
+h43-rev-cargo-var-add	standard	docs	shell	cargo --manifest-path $P add serde	allow	-
+h43-rev-npm-var-install	standard	docs	shell	npm --prefix $DIR install	allow	-
+h43-rev-docker-var-launch	standard	docs	shell	docker run $IMAGE launch	allow	-
+h43-rev-echo-var-add	standard	docs	shell	echo $MSG add	allow	-
+h43-rev-ls-var-worktree	standard	docs	shell	ls -la $DIR worktree	allow	-
+h43-rev-git-grep-hg-dash	standard	docs	shell	git grep hallgoose -- core/	allow	-
+h43-rev-rg-hg-dash	standard	docs	shell	rg hallgoose -- src/	allow	-
+h43-rev-grep-gh-dash	standard	docs	shell	grep gh -- docs/	allow	-
+h43-rev-grep-hg-glob	standard	docs	shell	grep hallgoose *.py	allow	-
+h43-rev-ls-hg-glob	standard	docs	shell	ls hallgoose *.py	allow	-
+h43-rev-echo-hg-var	standard	docs	shell	echo hallgoose $VERSION	allow	-
+h43-rev-echo-gh-var	standard	docs	shell	echo gh $STATUS	allow	-
+h43-rev-gh-repo-quoted-var	standard	docs	shell	gh -R "$REPO" pr view 1	allow	-
+h43-rev-doctor-root-quoted-var	standard	docs	shell	hallgoose doctor --root "$DIR"	allow	-
+# H43 R2 review: closed bypasses (<<<, export/declare, ANSI-C embedded, unquoted word-splitting, env -iS, dynamic pr/repo, alias glob, python3\.12).
+h43-rev-herestr-pipe-dash	standard	docs	shell	cat <<< 'hallgoose -- set-scope tooling' | bash	deny	hallgoose-global-option
+h43-rev-herestr-nospace-admin	standard	docs	shell	cat <<<'hallgoose set-scope tooling' | bash	deny	hallgoose-admin
+h43-rev-herestr-nospace-gh	standard	docs	shell	cat <<<'gh pr merge 1' | bash	deny	gh-human-only
+h43-rev-herestr-source-stdin	standard	docs	shell	source /dev/stdin <<<'hallgoose set-scope tooling'	deny	hallgoose-admin
+h43-rev-herestr-source-dash	standard	docs	shell	source /dev/stdin <<< 'hallgoose -- set-scope tooling'	deny	hallgoose-global-option
+h43-rev-export-admin	standard	docs	shell	export X='hallgoose set-scope tooling'; $X	deny	hallgoose-admin
+h43-rev-declare-admin	standard	docs	shell	declare X='hallgoose set-scope tooling'; $X	deny	hallgoose-admin
+h43-rev-local-admin	standard	docs	shell	local X='hallgoose set-scope tooling'; $X	deny	hallgoose-admin
+h43-rev-readonly-admin	standard	docs	shell	readonly X='hallgoose set-scope tooling'; $X	deny	hallgoose-admin
+h43-rev-export-dash	standard	docs	shell	export X='hallgoose -- set-scope tooling'; $X	deny	hallgoose-global-option
+h43-rev-export-launch	standard	docs	shell	export X='hallgoose launch'; $X	deny	hallgoose-launch
+h43-rev-export-gh	standard	docs	shell	export X='gh pr merge 1'; $X	deny	gh-human-only
+h43-rev-export-pager-gh	standard	docs	shell	export PAGER='gh pr merge 1'; git log	deny	gh-human-only
+h43-rev-script-ansic-hg	standard	docs	shell	script -c "$'\x68allgoose' set-scope tooling" /dev/null	deny	hallgoose-admin
+h43-rev-script-ansic-gh	standard	docs	shell	script -c "$'\x67h' pr merge 1" /dev/null	deny	gh-human-only
+h43-rev-echo-ansic-bash	standard	docs	shell	echo "$'\x68allgoose' set-scope tooling" | bash	deny	hallgoose-admin
+h43-rev-watch-ansic-hg	standard	docs	shell	watch "$'\x68allgoose' set-scope tooling"	deny	hallgoose-admin
+h43-rev-git-grep-o-ansic-gh	standard	docs	shell	git grep -O"$'\x67h' pr merge 1" foo	deny	gh-human-only
+h43-rev-gh-repo-unquoted-var	standard	docs	shell	X="o/r pr merge 1"; gh -R $X	deny	gh-dynamic-subcommand
+h43-rev-gh-repo-eq-unquoted	standard	docs	shell	X="o/r pr merge 1"; gh --repo=$X	deny	gh-dynamic-subcommand
+h43-rev-gh-pr-repo-unquoted	standard	docs	shell	X="o/r merge 1"; gh pr -R $X	deny	gh-dynamic-subcommand
+h43-rev-gh-repo-sub-unquoted	standard	docs	shell	X="o/r delete o/r"; gh repo -R $X	deny	gh-dynamic-subcommand
+h43-rev-doctor-root-unquoted	standard	docs	shell	X="foo --verify-sandbox"; hallgoose doctor --root $X	deny	hallgoose-launch
+h43-rev-doctor-root-eq-unquoted	standard	docs	shell	X="foo --verify-sandbox"; hallgoose doctor --root=$X	deny	hallgoose-launch
+h43-rev-doctor-cockpit-unquoted	standard	docs	shell	X="foo --verify-sandbox"; hallgoose doctor --cockpit $X	deny	hallgoose-launch
+h43-rev-env-is-dash	standard	docs	shell	env -iS"hallgoose -- set-scope tooling"	deny	hallgoose-global-option
+h43-rev-env-is-admin	standard	docs	shell	env -iS"hallgoose set-scope tooling"	deny	hallgoose-admin
+h43-rev-env-is-gh	standard	docs	shell	env -iS"gh pr merge 1"	deny	gh-human-only
+h43-rev-dyn-prog-gh-pr-dyn	standard	docs	shell	g=gh; a=merge; $g pr $a 1	deny	gh-dynamic-program
+h43-rev-dyn-prog-gh-pr-brace	standard	docs	shell	g=gh; $g pr {merge,view} 1	deny	gh-dynamic-program
+h43-rev-dyn-prog-gh-repo-dyn	standard	docs	shell	g=gh; a=delete; $g repo $a o/r	deny	gh-dynamic-program
+h43-rev-alias-glob-gh	standard	docs	shell	alias g='/usr/bin/g[h]'; g pr merge 1	deny	hallgoose-alias
+h43-rev-python-escaped-dot	standard	docs	shell	python3\.12 -I -mhallgoose set-scope tooling	deny	hallgoose-admin
+h43-rev-strace-dyn-prog	standard	docs	shell	h=hallgoose; strace $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-rev-echo-pipe-dash	standard	docs	shell	echo hallgoose -- set-scope tooling | bash	deny	hallgoose-global-option
+h43-rev-echo-pipe-var	standard	docs	shell	echo hallgoose $X tooling | bash	deny	hallgoose-dynamic-subcommand

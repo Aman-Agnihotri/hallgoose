@@ -41,6 +41,8 @@ class CliLeadingOptions(unittest.TestCase):
         self.assertIn("unexpected '--' before 'worktree' action", msg)
         msg = self.assert_usage_error(lambda: install.kit_main(["--", "install", "--harness", "claude"], KIT))
         self.assertIn("unexpected '--' before subcommand", msg)
+        msg = self.assert_usage_error(lambda: install.kit_main(["policy", "--", "acknowledge", "--all"], KIT))
+        self.assertIn("unexpected '--' before 'policy' action", msg)
         msg = self.assert_usage_error(lambda: cli.main(["doctor", "--v"]))
         self.assertIn("unrecognized arguments", msg)
 
