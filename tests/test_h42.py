@@ -135,6 +135,14 @@ class H42HiddenWrites(unittest.TestCase):
             ("# '\necho \"$(case x in (a|case) echo 1 ;; esac)\" ; echo pwn > .env ; echo \"\nesac))\"\n# '", "secret-file"),
             ('# \'\necho "$(echo { case x in )"; echo x > .env # " ; esac )"\n# \'', "secret-file"),
             ('# \'\necho "$(declare a=() case x in )"; echo x > .env # " ; esac )"\n# \'', "secret-file"),
+            ("((x=1<<2)) # it's\necho x > .env\n# don't\n2", "secret-file"),
+            ("for (( i=0; i < (1<<2); i++ )); do :; done # it's\necho x > .env\n# don't\n2", "secret-file"),
+            ("echo $[ 1 << 2 ] # it's\necho x > .env\n# don't\n2", "secret-file"),
+            ('echo "$( ((x=1<<2)) # it\'s\necho x > .env\n# don\'t\n2 )"', "secret-file"),
+            ("(( x = $(echo x > .env) ))", "secret-file"),
+            ("echo $[ $(echo x > .env) ]", "secret-file"),
+            ("# '\n((echo a); echo x > .env)\n# '", "secret-file"),
+            ("(( x = 1 << 2 )) > .env", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -190,6 +198,18 @@ class H42HiddenWrites(unittest.TestCase):
             ("# '\nWrite-Output a-# ; Set-Content .env x\n# '", "secret-file"),
             ("# '\nWrite-Output [a]# ; Set-Content .env x\n# '", "secret-file"),
             ("1<# it's #>\nSet-Content .env x\n2<# it's #>", "secret-file"),
+            ("git log --% it's\nSet-Content .env x\n# don't", "secret-file"),
+            ('git log --% "unclosed\nSet-Content .env x\n# "', "secret-file"),
+            ("git log --% 'a | Set-Content .env x", "secret-file"),
+            ("git log --% it's\r\nSet-Content .env x\r\n# don't", "secret-file"),
+            ("# '\ncp --% docs/a.md AGENTS.md\n# '", "guard-file"),
+            ('# \'\ngit commit --% -m "a Co-Authored-By: Claude"\n# \'', "attribution"),
+            ("Write-Output ${a'b}\nSet-Content .env x\n# don't", "secret-file"),
+            ("${a'b}=1\nSet-Content .env x\n# don't", "secret-file"),
+            ("${a`}'b}=1\nSet-Content .env x\n# don't", "secret-file"),
+            ('Write-Output "${a\'b}"\nSet-Content .env x\n# don\'t', "secret-file"),
+            ('Write-Output "${a"\'b}"\nSet-Content .env x\n# don\'t', "secret-file"),
+            ('Write-Output "$(Write-Output ${a\'b})"\nSet-Content .env x\n# don\'t', "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -225,6 +245,7 @@ class H42HiddenWrites(unittest.TestCase):
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
+            ("Write-Output ${unclosed", "claude", "PowerShell"),
             ("# it's\necho ok", "codex", "Bash"),  # parse-error precedence preserved in Series 1
         ]
         for cmd, h, tool in unterminated:
@@ -284,6 +305,27 @@ class H42HiddenWrites(unittest.TestCase):
         ):
             for h, tool in (("claude", "Bash"), ("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+    def test_benign_arith_and_ps_braced_controls(self):
+        for cmd in (
+            "(( x = 1 << 4 ))\necho $x",
+            "for (( i = 0; i < (1 << 4); i++ )); do echo $i; done",
+            "echo $[ 1 << 4 ]",
+            "if (( 1 << 2 )); then echo ok; fi",
+        ):
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+        for cmd in (
+            "git log --% --format=%H",
+            'git log --% "a | b"',
+            "Write-Output ${env:PATH}",
+        ):
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
 

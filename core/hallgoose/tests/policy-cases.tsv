@@ -1121,3 +1121,18 @@ h42-ctrl-bash-case-subj-in	standard	docs	shell	echo "$(case in in esac)"	allow	-
 h42-ps-midword-hash-block-tail	standard	docs	shell	@'{LF}'{LF}'@{LF}$x = 1# <#{LF}Write-Output a# ; Set-Content .env x{LF}#>{LF}@'{LF}'{LF}'@	deny	parse-error
 h42-bash-noncmd-lbrace-case	standard	docs	shell	# '{LF}echo "$(echo { case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
 h42-bash-array-parens-case	standard	docs	shell	# '{LF}echo "$(declare a=() case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
+h42-ps-stop-parsing-secret	standard	docs	shell	git log --% it's{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-stop-parsing-dquote	standard	docs	shell	git log --% "unclosed{LF}Set-Content .env x{LF}# "	deny	secret-file
+h42-ps-stop-parsing-pipe	standard	docs	shell	git log --% 'a | Set-Content .env x	deny	secret-file
+h42-ps-stop-parsing-guard-arg	standard	docs	shell	# '{LF}cp --% docs/a.md AGENTS.md{LF}# '	deny	guard-file
+h42-ps-braced-var-secret	standard	docs	shell	Write-Output ${a'b}{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-assign	standard	docs	shell	${a'b}=1{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-escaped	standard	docs	shell	${a`}'b}=1{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-in-dquote	standard	docs	shell	Write-Output "${a"'b}"{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-bash-arith-lshift-bypass	standard	docs	shell	((x=1<<2)) # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-for-arith-lshift	standard	docs	shell	for (( i=0; i < (1<<2); i++ )); do :; done # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-bracket-arith-lshift	standard	docs	shell	echo $[ 1 << 2 ] # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-nested-subshell-write	standard	docs	shell	# '{LF}((echo a); echo x > .env){LF}# '	deny	secret-file
+h42-ctrl-bash-arith-lshift	standard	docs	shell	(( x = 1 << 4 )){LF}echo $x	allow	-
+h42-ctrl-bash-for-arith-lshift	standard	docs	shell	for (( i = 0; i < (1 << 4); i++ )); do echo $i; done	allow	-
+h42-ctrl-bash-bracket-arith	standard	docs	shell	echo $[ 1 << 4 ]	allow	-
