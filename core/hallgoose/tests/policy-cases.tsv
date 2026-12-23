@@ -1070,7 +1070,7 @@ h42-ps-comment-after-dquote	standard	docs	shell	Write-Output "a"# it's{LF}Set-Co
 h42-ps-comment-after-assign	standard	docs	shell	$x=# it's{LF}1{LF}Set-Content .env x{LF}$y=# it's{LF}2	deny	secret-file
 h42-ps-dquote-subexpr-quote	standard	docs	shell	Write-Output "$('"')" ; Set-Content .env x ; Write-Output "$('"')"	deny	secret-file
 h42-bash-escaped-bs-close	standard	docs	shell	echo "\\" ; echo x > .env ; echo "\""	deny	secret-file
-h42-ps-backtick-bs-close	standard	docs	shell	Write-Output "a`\" ; Set-Content .env x ; Write-Output "\""	deny	secret-file
+h42-ps-backtick-bs-close	standard	docs	shell	Write-Output "a`\" ; Set-Content .env x ; Write-Output \""	deny	secret-file
 h42-bash-cont-split-heredoc	standard	docs	shell	cat <\{LF}<'E'{LF}it's{LF}E{LF}echo x > .env{LF}cat <\{LF}<'E'{LF}it's{LF}E	deny	secret-file
 h42-bash-cont-split-cmdsub	standard	docs	shell	echo "$\{LF}(cp docs/a.md AGENTS.md)"	deny	guard-file
 h42-bash-cont-heredoc-cmdsub	standard	docs	shell	cat <<E{LF}$\{LF}(cp docs/a.md AGENTS.md){LF}E	deny	guard-file

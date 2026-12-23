@@ -142,7 +142,7 @@ class H42HiddenWrites(unittest.TestCase):
             ("$x = 1+# it's\n2\nSet-Content .env x\n$y = 3+# it's\n4", "secret-file"),
             ("$a = @(1,2)\n$x = $a[0]# it's\nSet-Content .env x\n$y = $a[1]# it's", "secret-file"),
             ('Write-Output "$(\'"\')" ; Set-Content .env x ; Write-Output "$(\'"\')"', "secret-file"),
-            ('Write-Output "a`\\" ; Set-Content .env x ; Write-Output "\\""', "secret-file"),
+            ('Write-Output "a`\\" ; Set-Content .env x ; Write-Output \\""', "secret-file"),
             ("Write-Output @\u2018\nit's\n\u2019@\nSet-Content .env x\nWrite-Output @\u2018\nit's\n\u2019@", "secret-file"),
         ]
         for cmd, want_rule in cases:
