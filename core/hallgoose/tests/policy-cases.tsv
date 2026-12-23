@@ -1076,3 +1076,10 @@ h42-bash-cont-split-cmdsub	standard	docs	shell	echo "$\{LF}(cp docs/a.md AGENTS.
 h42-bash-cont-heredoc-cmdsub	standard	docs	shell	cat <<E{LF}$\{LF}(cp docs/a.md AGENTS.md){LF}E	deny	guard-file
 h42-bash-param-nested-quote	standard	docs	shell	echo "${x:-"'"}"{LF}echo x > .env{LF}echo "${x:-"'"}"	deny	secret-file
 h42-bash-case-in-cmdsub	standard	docs	shell	echo "$(case a in a) echo "'" ;; esac)"{LF}echo x > .env{LF}echo "$(case a in a) echo "'" ;; esac)"	deny	secret-file
+h42-ps-expr-comment-var	standard	docs	shell	$x# it's{LF}Set-Content .env x{LF}$y# it's	deny	secret-file
+h42-ps-expr-comment-num	standard	docs	shell	1# it's{LF}Set-Content .env x{LF}2# it's	deny	secret-file
+h42-bash-param-arith-bt	standard	docs	shell	# it's{LF}echo "${x:-$(( 1 + `cp docs/a.md AGENTS.md` ))}"{LF}# it's	deny	guard-file
+h42-bash-arith-param-comment	standard	docs	shell	# it's{LF}echo $(( ${SECONDS:-)) # } + $(echo x > .env) )){LF}# it's	deny	secret-file
+h42-bash-case-esac-arg-bypass	standard	docs	shell	echo "$(case b in a) echo esac ;; b) echo "a" ; echo x > .env ; echo "b" ;; esac)"	deny	secret-file
+h42-ctrl-bash-grep-case	standard	docs	shell	echo $(grep case docs/a.md)	allow	-
+h42-ctrl-bash-echo-case	standard	docs	shell	echo "$(echo case)"	allow	-

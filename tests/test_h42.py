@@ -110,6 +110,11 @@ class H42HiddenWrites(unittest.TestCase):
             ('echo "${x:-"\'"}"\necho x > .env\necho "${x:-"\'"}"', "secret-file"),
             ('echo "$(case a in a) echo "\'" ;; esac)"\necho x > .env\necho "$(case a in a) echo "\'" ;; esac)"', "secret-file"),
             ("# it's\ngit commit -m \"$(cat <<'EOF'\n&\nCo-Authored-By: Claude\nEOF\n)\"\n# it's", "attribution"),
+            ("# it's\necho a\r# ; echo x > .env\n# it's", "secret-file"),
+            ('# it\'s\necho "${x:-$(( 1 + $(cp docs/a.md AGENTS.md) ))}"\n# it\'s', "guard-file"),
+            ('# it\'s\necho "${x:-$(( 1 + `cp docs/a.md AGENTS.md` ))}"\n# it\'s', "guard-file"),
+            ("# it's\necho $(( ${SECONDS:-)) # } + $(echo x > .env) ))\n# it's", "secret-file"),
+            ('echo "$(case b in a) echo esac ;; b) echo "a" ; echo x > .env ; echo "b" ;; esac)"', "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -144,6 +149,12 @@ class H42HiddenWrites(unittest.TestCase):
             ('Write-Output "$(\'"\')" ; Set-Content .env x ; Write-Output "$(\'"\')"', "secret-file"),
             ('Write-Output "a`\\" ; Set-Content .env x ; Write-Output \\""', "secret-file"),
             ("Write-Output @\u2018\nit's\n\u2019@\nSet-Content .env x\nWrite-Output @\u2018\nit's\n\u2019@", "secret-file"),
+            ("$x# it's\nSet-Content .env x\n$y# it's", "secret-file"),
+            ("1# it's\nSet-Content .env x\n2# it's", "secret-file"),
+            ("Write-Output a\u00a0# it's\nSet-Content .env x\nWrite-Output b\u00a0# it's", "secret-file"),
+            ('Write-Output "$($x# it\'s\nSet-Content .env x\n$y# it\'s\n)"', "secret-file"),
+            ("Write-Output @'\u00a0\nit's\n'@\nSet-Content .env x\nWrite-Output @'\u00a0\nit's\n'@", "secret-file"),
+            ("# it's\nWrite-Output a# ; Set-Content .env x\n# it's", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -189,6 +200,21 @@ class H42HiddenWrites(unittest.TestCase):
         self.assertEqual(v.decision, "deny")
         self.assertEqual(v.rule, "parse-error")
         self.assertLess(elapsed, 2.0)
+
+        many_subs = "".join(f"$(a{i})" for i in range(400))
+        t1 = time.monotonic()
+        v2 = self._decide(many_subs, h="codex", tool="Bash")
+        elapsed2 = time.monotonic() - t1
+        self.assertEqual(v2.decision, "deny")
+        self.assertEqual(v2.rule, "parse-error")
+        self.assertLess(elapsed2, 2.0)
+
+    def test_benign_case_word_inside_cmdsub_not_regressed(self):
+        for cmd in ("echo $(grep case docs/a.md)", 'echo "$(echo case)"'):
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
 
     def test_shared_h42_cases_across_harnesses(self):
         cases = [c for c in selftest.load_cases(CASES) if c.id.startswith("h42-")]
