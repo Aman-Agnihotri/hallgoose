@@ -130,6 +130,9 @@ class H42HiddenWrites(unittest.TestCase):
             ('echo "$(coproc myjob case x in a) echo \'"\' ;; esac)" ; echo pwn > .env\n# \'', "secret-file"),
             ("# '\necho ${x:-{} ; echo pwn > .env\n# }\n# '", "secret-file"),
             ("# '\necho ${x:-{<#} ; echo pwn > .env\n# } #>\n# '", "secret-file"),
+            ("# '\necho \"$(case x in case) echo 1 ;; esac)\" ; echo pwn > .env ; echo \"\nesac)\"\n# '", "secret-file"),
+            ("# '\necho \"$(case in in esac)\" ; echo pwn > .env ; echo \"\nesac)\"\n# '", "secret-file"),
+            ("# '\necho \"$(case x in (a|case) echo 1 ;; esac)\" ; echo pwn > .env ; echo \"\nesac))\"\n# '", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -213,6 +216,8 @@ class H42HiddenWrites(unittest.TestCase):
             ("cat <<'EOF'\r\nEOF\necho '\nEOF\r\necho pwn > .env\n# '\n", "claude", "Bash"),  # mixed CRLF opener + LF terminator
             ("$x = 1# '\nWrite-Output a# ; Set-Content .env x\n# '", "claude", "PowerShell"),  # mixed expr + cmd mid-word #
             ("$x = 1# '\nWrite-Output a# ; Set-Content .env x\n# '", "codex", "Bash"),
+            ("$x = 1<#\n'\n#>\nWrite-Output a<#\nSet-Content .env x\n#>\n# '", "claude", "PowerShell"),  # mixed expr + cmd mid-word <#
+            ("$x = 1<#\n'\n#>\nWrite-Output a<#\nSet-Content .env x\n#>\n# '", "codex", "Bash"),
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
@@ -248,9 +253,26 @@ class H42HiddenWrites(unittest.TestCase):
             'echo "$(echo case)"',
             'echo "$(case a in esac)"',
             'echo "$(case x in (case) echo hi ;; esac)"',
+            'echo "$(case x in case) echo hi ;; esac)"',
+            'echo "$(case x in (a|case) echo hi ;; esac)"',
+            'echo "$(case in in esac)"',
         ):
             for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
                 with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+    def test_benign_multiple_midword_hashes_not_regressed(self):
+        for cmd in (
+            "echo ${foo#a} ${bar#b}",
+            "git commit -m fix#1 -m fix#2",
+            "echo https://a.com#1 https://b.com#2",
+            "echo C# F#",
+            "echo foo#1 | grep bar#2",
+            "Write-Output foo#1 bar#2",
+        ):
+            for h, tool in (("claude", "Bash"), ("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
 

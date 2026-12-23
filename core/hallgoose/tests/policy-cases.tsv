@@ -1108,3 +1108,13 @@ h42-bash-case-coproc-name	standard	docs	shell	echo "$(coproc myjob case x in a) 
 h42-bash-param-bare-lbrace	standard	docs	shell	# '{LF}echo ${x:-{<#} ; echo pwn > .env{LF}# } #>{LF}# '	deny	secret-file
 h42-bash-heredoc-crlf-lf-mix	standard	docs	shell	cat <<'EOF'{CRLF}EOF{LF}echo '{LF}EOF{CRLF}echo pwn > .env{LF}# '{LF}	deny	parse-error
 h42-ctrl-bash-case-pat-case	standard	docs	shell	echo "$(case x in (case) echo hi ;; esac)"	allow	-
+h42-ps-mixed-midword-block	standard	docs	shell	$x = 1<#{LF}'{LF}#>{LF}Write-Output a<#{LF}Set-Content .env x{LF}#>{LF}# '	deny	parse-error
+h42-ctrl-two-midword-hashes-1	standard	docs	shell	echo ${foo#a} ${bar#b}	allow	-
+h42-ctrl-two-midword-hashes-2	standard	docs	shell	git commit -m fix#1 -m fix#2	allow	-
+h42-ctrl-two-midword-hashes-3	standard	docs	shell	echo https://a.com#1 https://b.com#2	allow	-
+h42-ctrl-two-midword-hashes-4	standard	docs	shell	echo C# F#	allow	-
+h42-ctrl-two-midword-hashes-5	standard	docs	shell	echo foo#1 | grep bar#2	allow	-
+h42-ctrl-two-midword-hashes-6	standard	docs	shell	Write-Output foo#1 bar#2	allow	-
+h42-ctrl-bash-case-pat-bare	standard	docs	shell	echo "$(case x in case) echo hi ;; esac)"	allow	-
+h42-ctrl-bash-case-pat-alt	standard	docs	shell	echo "$(case x in (a|case) echo hi ;; esac)"	allow	-
+h42-ctrl-bash-case-subj-in	standard	docs	shell	echo "$(case in in esac)"	allow	-
