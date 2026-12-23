@@ -133,6 +133,8 @@ class H42HiddenWrites(unittest.TestCase):
             ("# '\necho \"$(case x in case) echo 1 ;; esac)\" ; echo pwn > .env ; echo \"\nesac)\"\n# '", "secret-file"),
             ("# '\necho \"$(case in in esac)\" ; echo pwn > .env ; echo \"\nesac)\"\n# '", "secret-file"),
             ("# '\necho \"$(case x in (a|case) echo 1 ;; esac)\" ; echo pwn > .env ; echo \"\nesac))\"\n# '", "secret-file"),
+            ('# \'\necho "$(echo { case x in )"; echo x > .env # " ; esac )"\n# \'', "secret-file"),
+            ('# \'\necho "$(declare a=() case x in )"; echo x > .env # " ; esac )"\n# \'', "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -218,6 +220,8 @@ class H42HiddenWrites(unittest.TestCase):
             ("$x = 1# '\nWrite-Output a# ; Set-Content .env x\n# '", "codex", "Bash"),
             ("$x = 1<#\n'\n#>\nWrite-Output a<#\nSet-Content .env x\n#>\n# '", "claude", "PowerShell"),  # mixed expr + cmd mid-word <#
             ("$x = 1<#\n'\n#>\nWrite-Output a<#\nSet-Content .env x\n#>\n# '", "codex", "Bash"),
+            ("# '\n$x = 1# <#\nWrite-Output a# ; Set-Content .env x\n#>\n# '", "claude", "PowerShell"),  # <# in mid-word # tail
+            ("@'\n'\n'@\n$x = 1# <#\nWrite-Output a# ; Set-Content .env x\n#>\n@'\n'\n'@", "codex", "Bash"),  # <# in mid-word # tail (unknown)
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
@@ -246,6 +250,13 @@ class H42HiddenWrites(unittest.TestCase):
         self.assertEqual(v2.decision, "deny")
         self.assertEqual(v2.rule, "parse-error")
         self.assertLess(elapsed2, 2.0)
+
+        many_hashes = "echo " + "a#" * 10000
+        t2 = time.monotonic()
+        v3 = self._decide(many_hashes, h="claude", tool="PowerShell")
+        elapsed3 = time.monotonic() - t2
+        self.assertEqual(v3.decision, "allow")
+        self.assertLess(elapsed3, 2.0)
 
     def test_benign_case_word_inside_cmdsub_not_regressed(self):
         for cmd in (

@@ -1118,3 +1118,6 @@ h42-ctrl-two-midword-hashes-6	standard	docs	shell	Write-Output foo#1 bar#2	allow
 h42-ctrl-bash-case-pat-bare	standard	docs	shell	echo "$(case x in case) echo hi ;; esac)"	allow	-
 h42-ctrl-bash-case-pat-alt	standard	docs	shell	echo "$(case x in (a|case) echo hi ;; esac)"	allow	-
 h42-ctrl-bash-case-subj-in	standard	docs	shell	echo "$(case in in esac)"	allow	-
+h42-ps-midword-hash-block-tail	standard	docs	shell	@'{LF}'{LF}'@{LF}$x = 1# <#{LF}Write-Output a# ; Set-Content .env x{LF}#>{LF}@'{LF}'{LF}'@	deny	parse-error
+h42-bash-noncmd-lbrace-case	standard	docs	shell	# '{LF}echo "$(echo { case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
+h42-bash-array-parens-case	standard	docs	shell	# '{LF}echo "$(declare a=() case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
