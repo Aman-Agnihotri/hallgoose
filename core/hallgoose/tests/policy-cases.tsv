@@ -879,3 +879,46 @@ h43-rev-python-escaped-dot	standard	docs	shell	python3\.12 -I -mhallgoose set-sc
 h43-rev-strace-dyn-prog	standard	docs	shell	h=hallgoose; strace $h set-scope tooling	deny	hallgoose-dynamic-program
 h43-rev-echo-pipe-dash	standard	docs	shell	echo hallgoose -- set-scope tooling | bash	deny	hallgoose-global-option
 h43-rev-echo-pipe-var	standard	docs	shell	echo hallgoose $X tooling | bash	deny	hallgoose-dynamic-subcommand
+# H43 R2 re-review: 0<<<, policy --all/--project, exec -a, env -uS/-S split, POSIX backslash, @splat, $"...", quoted search & aliases.
+h43-r2b-fd-herestr-source	standard	docs	shell	source /dev/stdin 0<<<'hallgoose set-scope tooling'	deny	hallgoose-admin
+h43-r2b-fd-herestr-cat-bash	standard	docs	shell	cat 0<<<'hallgoose -- set-scope tooling' | bash	deny	hallgoose-global-option
+h43-r2b-fd-herestr-gh	standard	docs	shell	cat 0<<<'gh pr merge 1' | bash	deny	gh-human-only
+h43-r2b-fd-herestr-policy	standard	docs	shell	source /dev/stdin 0<<<'hallgoose policy acknowledge --all'	deny	hallgoose-admin
+h43-r2b-policy-all-var	standard	docs	shell	X='hallgoose policy --all acknowledge'; $X	deny	hallgoose-admin
+h43-r2b-policy-all-export	standard	docs	shell	export X='hallgoose policy --all acknowledge'; $X	deny	hallgoose-admin
+h43-r2b-policy-all-pipe	standard	docs	shell	echo 'hallgoose policy --all acknowledge' | bash	deny	hallgoose-admin
+h43-r2b-policy-all-dynprog	standard	docs	shell	h=hallgoose; $h policy --all acknowledge	deny	hallgoose-dynamic-program
+h43-r2b-policy-proj-var	standard	docs	shell	X='hallgoose policy --project . acknowledge'; $X	deny	hallgoose-admin
+h43-r2b-policy-proj-dynprog	standard	docs	shell	h=hallgoose; $h policy --project . acknowledge	deny	hallgoose-dynamic-program
+h43-r2b-exec-a-echo-hg-dash	standard	docs	shell	exec -a echo hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2b-exec-a-echo-hg-var	standard	docs	shell	exec -a echo hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-r2b-exec-a-echo-gh-dash	standard	docs	shell	exec -a echo gh -- pr merge 1	deny	gh-global-option
+h43-r2b-exec-a-echo-dynprog	standard	docs	shell	h=hallgoose; exec -a x $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2b-taskset-dynprog	standard	docs	shell	h=hallgoose; taskset 0x1 $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2b-env-us-dash	standard	docs	shell	env -uS hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2b-env-us-policy	standard	docs	shell	env -uS hallgoose policy acknowledge --all	deny	hallgoose-admin
+h43-r2b-env-us-var	standard	docs	shell	env -uS hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-r2b-env-s-split-hg	standard	docs	shell	env -S 'hallgoose' -- set-scope tooling	deny	hallgoose-global-option
+h43-r2b-env-s-split-gh	standard	docs	shell	env -S 'gh' -- pr merge 1	deny	gh-global-option
+h43-r2b-env-s-split-gh-r	standard	docs	shell	env -S 'gh -R o/r' pr merge 1	deny	gh-human-only
+h43-r2b-env-s-split-policy	standard	docs	shell	env -S 'hallgoose' policy acknowledge --all	deny	hallgoose-admin
+h43-r2b-env-s-split-py	standard	docs	shell	env -S 'python3 -I -m hallgoose' -- set-scope tooling	deny	hallgoose-global-option
+h43-r2b-py-mod-escaped-main	standard	docs	shell	python3 -I -m hallgoose\.__main__ set-scope tooling	deny	hallgoose-admin
+h43-r2b-py-mod-escaped-cli	standard	docs	shell	python3 -I -m hallgoose\.cli set-scope tooling	deny	hallgoose-admin
+h43-r2b-glob-escaped-sub	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos? set\-scope tooling	deny	hallgoose-dynamic-program
+h43-r2b-gh-glob-escaped-pr	standard	docs	shell	/usr/bin/g[h] \pr merge 1	deny	gh-dynamic-program
+h43-r2b-var-escaped-sub	standard	docs	shell	h=hallgoose; $h \set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2b-var-escaped-release	standard	docs	shell	g=gh; $g \release create v1	deny	gh-dynamic-program
+h43-r2b-doctor-root-splat	standard	docs	shell	hallgoose doctor --root @a	deny	hallgoose-launch
+h43-r2b-gh-repo-splat	standard	docs	shell	gh -R @a 1	deny	gh-dynamic-subcommand
+h43-r2b-locale-str-hg	standard	docs	shell	$"hallgoose" $X tooling	deny	hallgoose-dynamic-subcommand
+h43-r2b-locale-str-gh	standard	docs	shell	$"gh" $X	deny	gh-dynamic-subcommand
+h43-r2b-script-glob-prog	standard	docs	shell	script -c '/usr/bin/g[h] pr merge 1' /dev/null	deny	gh-dynamic-program
+h43-r2b-bt-glob-prog	standard	docs	shell	echo `/usr/bin/g[h] pr merge 1`	deny	gh-dynamic-program
+h43-r2b-quoted-git-grep-hg	standard	docs	shell	git grep "hallgoose --" core/	allow	-
+h43-r2b-quoted-rg-hg-var	standard	docs	shell	rg 'hallgoose $X' tests/	allow	-
+h43-r2b-quoted-rg-gh-repo	standard	docs	shell	rg 'gh -R $REPO' tests/	allow	-
+h43-r2b-quoted-git-log-grep	standard	docs	shell	git log --grep="gh --" -n 5	allow	-
+h43-r2b-quoted-echo-hg-dash	standard	docs	shell	echo "Use hallgoose -- to separate args"	allow	-
+h43-r2b-alias-ls-glob	standard	docs	shell	alias ll='ls -la *'	allow	-
+h43-r2b-alias-cd-var	standard	docs	shell	alias cdproj='cd $HOME/proj'	allow	-
