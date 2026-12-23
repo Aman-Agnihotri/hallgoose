@@ -970,3 +970,28 @@ h43-r2d-pipe-dot-stdin-glob	standard	docs	shell	cat 0<<<'/usr/bin/g[h] pr merge 
 h43-r2d-policy-dquoted-var-pipe	standard	docs	shell	echo 'FLAG=-project; hallgoose policy "-$FLAG" . acknowledge' | bash	deny	hallgoose-dynamic-subcommand
 h43-r2d-policy-dquoted-var-dyn	standard	docs	shell	FLAG=-project; h=hallgoose; $h policy "-$FLAG" . acknowledge	deny	hallgoose-dynamic-program
 h43-r2d-env-s-deep-splice	standard	docs	shell	env -S '-i' -S '-i' -S '-i' -S '-i' -S '$h' set-scope tooling	deny	hallgoose-dynamic-program
+# H43 R2 N1-N5: out-of-band herestrs, >&-/<&-/|> redirects, env -S overflow, git log --grep, wrapped alias.
+h43-r2e-herestr-inline-hg-admin	standard	docs	shell	hallgoose <<<x set-scope tooling	deny	hallgoose-admin
+h43-r2e-herestr-inline-hg-launch	standard	docs	shell	hallgoose <<<x launch	deny	hallgoose-launch
+h43-r2e-herestr-inline-policy	standard	docs	shell	hallgoose policy <<<x acknowledge	deny	hallgoose-admin
+h43-r2e-herestr-inline-gh-rel	standard	docs	shell	gh <<<x release create v1	deny	gh-human-only
+h43-r2e-herestr-inline-gh-sec	standard	docs	shell	gh <<<x secret set K	deny	gh-human-only
+h43-r2e-herestr-inline-gh-repo	standard	docs	shell	gh repo <<<x delete o/r	deny	gh-human-only
+h43-r2e-herestr-inline-env	standard	docs	shell	env <<<x /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2e-herestr-inline-dot	standard	docs	shell	. <<<'/usr/bin/g[h] pr merge 1' /dev/stdin	deny	gh-dynamic-program
+h43-r2e-herestr-prefix-dot	standard	docs	shell	<<<'/usr/bin/g[h] pr merge 1' . /dev/stdin	deny	gh-dynamic-program
+h43-r2e-herestr-prefix-source	standard	docs	shell	<<<'/usr/bin/g[h] pr merge 1' source /dev/stdin	deny	gh-dynamic-program
+h43-r2e-redir-close-fd-hg	standard	docs	shell	hallgoose 2>&- set-scope tooling	deny	hallgoose-admin
+h43-r2e-redir-close-in-hg	standard	docs	shell	hallgoose <&- set-scope tooling	deny	hallgoose-admin
+h43-r2e-redir-clobber-hg	standard	docs	shell	hallgoose >|/dev/null set-scope tooling	deny	hallgoose-admin
+h43-r2e-redir-close-fd-gh	standard	docs	shell	gh 2>&- pr merge 1	deny	gh-human-only
+h43-r2e-redir-close-fd-gh-rel	standard	docs	shell	gh 2>&- release create v1	deny	gh-human-only
+h43-r2e-env-s-5x-flag-glob	standard	docs	shell	env -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2e-env-s-5x-flag-var	standard	docs	shell	h=hallgoose; env -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2e-env-s-9x-overflow	standard	docs	shell	env -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' -S '-i' /usr/bin/g[h] pr merge 1	deny	parse-error
+h43-r2e-git-log-grep-gh	standard	docs	shell	git log --grep='gh pr merge'	allow	-
+h43-r2e-git-log-grep-hg	standard	docs	shell	git log --grep='hallgoose set-scope'	allow	-
+h43-r2e-rg-regexp-gh	standard	docs	shell	rg --regexp='gh pr merge' docs/	allow	-
+h43-r2e-alias-env-glob	standard	docs	shell	alias g='env /usr/bin/g[h]'; g pr merge 1	deny	hallgoose-alias
+h43-r2e-alias-exec-glob	standard	docs	shell	alias g='exec /usr/bin/g[h]'; g pr merge 1	deny	hallgoose-alias
+h43-r2e-alias-py-glob	standard	docs	shell	alias g='python3 -I .hallgoos?/bin/hallgoos?'; g set-scope tooling	deny	hallgoose-alias
