@@ -143,6 +143,8 @@ class H42HiddenWrites(unittest.TestCase):
             ("echo $[ $(echo x > .env) ]", "secret-file"),
             ("# '\n((echo a); echo x > .env)\n# '", "secret-file"),
             ("(( x = 1 << 2 )) > .env", "secret-file"),
+            ("case a in 1) ((x=1<<2)) # it's\necho x > .env\n# don't\n2 ;; esac", "secret-file"),
+            ("f() ((x=1<<2)) # it's\necho x > .env\n# don't\n2", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -200,16 +202,16 @@ class H42HiddenWrites(unittest.TestCase):
             ("1<# it's #>\nSet-Content .env x\n2<# it's #>", "secret-file"),
             ("git log --% it's\nSet-Content .env x\n# don't", "secret-file"),
             ('git log --% "unclosed\nSet-Content .env x\n# "', "secret-file"),
-            ("git log --% 'a | Set-Content .env x", "secret-file"),
+            ("git log --% 'a | Set-Content .env x\n# don't", "secret-file"),
             ("git log --% it's\r\nSet-Content .env x\r\n# don't", "secret-file"),
             ("# '\ncp --% docs/a.md AGENTS.md\n# '", "guard-file"),
             ('# \'\ngit commit --% -m "a Co-Authored-By: Claude"\n# \'', "attribution"),
             ("Write-Output ${a'b}\nSet-Content .env x\n# don't", "secret-file"),
             ("${a'b}=1\nSet-Content .env x\n# don't", "secret-file"),
             ("${a`}'b}=1\nSet-Content .env x\n# don't", "secret-file"),
-            ('Write-Output "${a\'b}"\nSet-Content .env x\n# don\'t', "secret-file"),
+            ('Write-Output "${a`}"\'b}"\nSet-Content .env x\n# don\'t', "secret-file"),
             ('Write-Output "${a"\'b}"\nSet-Content .env x\n# don\'t', "secret-file"),
-            ('Write-Output "$(Write-Output ${a\'b})"\nSet-Content .env x\n# don\'t', "secret-file"),
+            ("Write-Output $(Write-Output ${a'b}\nSet-Content .env x\n# don't\n)", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):

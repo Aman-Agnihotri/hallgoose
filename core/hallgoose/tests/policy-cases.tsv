@@ -1123,7 +1123,7 @@ h42-bash-noncmd-lbrace-case	standard	docs	shell	# '{LF}echo "$(echo { case x in 
 h42-bash-array-parens-case	standard	docs	shell	# '{LF}echo "$(declare a=() case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
 h42-ps-stop-parsing-secret	standard	docs	shell	git log --% it's{LF}Set-Content .env x{LF}# don't	deny	secret-file
 h42-ps-stop-parsing-dquote	standard	docs	shell	git log --% "unclosed{LF}Set-Content .env x{LF}# "	deny	secret-file
-h42-ps-stop-parsing-pipe	standard	docs	shell	git log --% 'a | Set-Content .env x	deny	secret-file
+h42-ps-stop-parsing-pipe	standard	docs	shell	git log --% 'a | Set-Content .env x{LF}# don't	deny	secret-file
 h42-ps-stop-parsing-guard-arg	standard	docs	shell	# '{LF}cp --% docs/a.md AGENTS.md{LF}# '	deny	guard-file
 h42-ps-braced-var-secret	standard	docs	shell	Write-Output ${a'b}{LF}Set-Content .env x{LF}# don't	deny	secret-file
 h42-ps-braced-var-assign	standard	docs	shell	${a'b}=1{LF}Set-Content .env x{LF}# don't	deny	secret-file
