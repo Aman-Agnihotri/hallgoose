@@ -254,17 +254,22 @@ def _control_flow_segments(s: str) -> list[str]:
         raw_segs.append(tail)
 
     out: list[str] = []
+    seen_out: set[str] = set()
+    _MAX_SEG_CANDS = 64
+    _MAX_TOTAL_OUT = 256
     for seg in raw_segs:
+        if len(out) >= _MAX_TOTAL_OUT:
+            break
         seg_in = quoted_positions(seg)
         # Unwrap outer subshell parens `(cmd)`, embedded subshells `coproc name (cmd)`,
         # and extract case-arm / function-header tails after unquoted `)`.
         cands = [seg]
-        if seg.startswith("(") and seg.endswith(")") and len(seg) > 2:
-            cands.append(seg[1:-1].strip())
         # Case arm `case x in pat) cmd`, `(pat) cmd`, `pat) cmd`, or `f() cmd`, plus ` (cmd)`
         depth = 0
         lparen_stack: list[int] = []
         for idx, ch in enumerate(seg):
+            if len(cands) >= _MAX_SEG_CANDS:
+                break
             if seg_in[idx]:
                 continue
             if ch == "(":
@@ -285,17 +290,21 @@ def _control_flow_segments(s: str) -> list[str]:
                     inner = seg[open_idx + 1:idx].strip()
                     if inner:
                         cands.append(inner)
-                if depth == 0 and (seg.startswith("case ") or seg.startswith("case\t") or seg.startswith("(") or re.match(r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)", seg)):
+                if depth == 0 and (seg.startswith("case ") or seg.startswith("case\t") or re.match(r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)", seg) or (seg.startswith("(") and idx + 1 < len(seg) and seg[idx + 1:].lstrip()[:1] not in ("", "+", "-", "."))):
                     after = seg[idx + 1:].strip()
                     if after:
                         cands.append(after)
         for cand in cands:
+            if len(out) >= _MAX_TOTAL_OUT:
+                break
             stripped = _CF_PREFIX.sub("", _blank(cand).lstrip()).lstrip()
-            if stripped:
+            if stripped and stripped not in seen_out:
+                seen_out.add(stripped)
                 out.append(stripped)
-                dq = _CF_PREFIX.sub("", _blank(dequote(cand)).lstrip()).lstrip()
-                if dq and dq != stripped:
-                    out.append(dq)
+            dq = _CF_PREFIX.sub("", _blank(dequote(cand)).lstrip()).lstrip()
+            if dq and dq not in seen_out:
+                seen_out.add(dq)
+                out.append(dq)
     return out
 
 

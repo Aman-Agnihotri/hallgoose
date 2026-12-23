@@ -1161,7 +1161,7 @@ h46-ps-script-arg-secret	standard	docs	shell	./build.ps1 (Remove-Item .env)	deny
 h46-chmod-dash-w-guard	standard	docs	shell	chmod -w AGENTS.md	deny	guard-file
 h46-chmod-000-policy	standard	docs	shell	chmod 000 .hallgoose/config.toml	deny	policy-file
 h46-chmod-dash-x-hook	standard	docs	shell	chmod -x .claude/hooks/hallgoose-hook.sh	deny	guard-file
-h46-chmod-r-000-policy	standard	docs	shell	chmod -R 000 .hallgoose	deny	policy-file
+h46-chmod-r-000-policy	standard	docs	shell	chmod -R 000 .hallgoose	deny	guard-file
 h46-chmod-reference-guard	standard	docs	shell	chmod --reference=docs/a.md AGENTS.md	deny	guard-file
 h46-chmod-dashdash-mode	standard	docs	shell	chmod -- -w AGENTS.md	deny	guard-file
 h46-chmod-if-then-guard	standard	docs	shell	if true; then chmod 000 AGENTS.md; fi	deny	guard-file

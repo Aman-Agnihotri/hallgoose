@@ -9,6 +9,7 @@ A DENY is always the last directive.
 
 from __future__ import annotations
 
+import collections
 import os
 import re
 
@@ -16,12 +17,20 @@ WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
             "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
 CONTROL_FLOW = {"if", "then", "else", "elif", "while", "until", "do", "!"}
 _COMPOUND_KW = {"if", "while", "until", "for", "case", "select"}
+_PS_ASSIGN_LHS = re.compile(r"^(?:\[[^\]]+\])?\$[A-Za-z0-9_:]+$")
+_PS_ASSIGN_EQ = re.compile(r"^(?:\[[^\]]+\])?\$[A-Za-z0-9_:]+=$")
+_PS_TYPE_CAST = re.compile(r"^\[[^\]]+\]$")
+_BASH_ARRAY_LHS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=$")
+_CHMOD_MODE = re.compile(r"^(?:[0-7]{3,4}|[ugoa]*[+-=][rwxXstugo]+(?:,[ugoa]*[+-=][rwxXstugo]+)*)$")
+_CHMOD_DASH_MODE = re.compile(r"^-[rwxXstugo]+$")
+_MAX_STMT_SEQS = 64
+_MAX_STMT_QUEUE = 256
 
 CONTENT_WRITERS = {"set-content", "sc", "add-content", "ac", "clear-content", "clc", "truncate",
                    "out-file", "tee-object", "export-csv", "export-clixml"}
 SCOPE_MUTATORS = {"new-item", "ni", "set-item", "si", "set-itemproperty", "sp",
                   "copy-item", "copy", "cpi", "move-item", "move", "mi",
-                  "remove-item", "del", "ri", "erase", "rd", "rmdir", "unlink",
+                  "remove-item", "del", "ri", "erase", "rd", "rmdir", "unlink", "shred",
                   "rename-item", "ren", "rni", "touch", "mkdir", "md"}
 PS_ALIAS_MUTATORS = {"cp", "mv", "rm"}
 WEB_FETCHERS = {"invoke-webrequest", "iwr", "invoke-restmethod", "irm",
@@ -123,6 +132,8 @@ def tokenize_stmts(s: str):
             has_unquoted = True
             buf.append(s[i])
             i += 1
+            if buf[-1] == "=" and not was_quoted and _PS_ASSIGN_EQ.match("".join(buf)):
+                break
         if buf or was_quoted:
             cur.append(("QWORD" if (was_quoted and not has_unquoted) else "WORD", "".join(buf)))
         elif i == start:
@@ -144,6 +155,14 @@ def is_unresolved(val: str) -> bool:
 
 def _base(word: str) -> str:
     return re.split(r"[\\/]", word.lower())[-1]
+
+
+def _is_bare_or_abs(raw: str) -> bool:
+    if raw.startswith("\\") and "/" not in raw and "\\" not in raw[1:]:
+        return True
+    if "/" not in raw and "\\" not in raw:
+        return True
+    return raw.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", raw))
 
 
 def _expand_paths(plist):
@@ -180,29 +199,46 @@ def check(cmd: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _extract_embedded_seqs(raw_seq):
-    """Yield embedded command sequences inside subshells/grouped expressions '(...)'
-    and after Bash case-arm ')' or function-header 'name()' prefixes."""
+def _extract_embedded_seqs(raw_seq, limit: int):
+    """Yield up to limit+1 embedded command sequences in O(N) time: subshells/grouped
+    expressions '(...)', Bash case-arm ')' tails, and function-header 'name()' tails."""
     n = len(raw_seq)
-    # 1. Subshell / grouped expressions '(...)' (excluding .Method(...) and a=(...))
+    # Single O(N) pass to pair every '(' with its matching ')' and locate first unmatched ')'.
+    match_close: dict[int, int] = {}
+    stack: list[int] = []
+    first_unmatched_rparen = -1
+    for idx, tok in enumerate(raw_seq):
+        if tok == ("OP", "("):
+            stack.append(idx)
+        elif tok == ("OP", ")"):
+            if stack:
+                match_close[stack.pop()] = idx
+            elif first_unmatched_rparen == -1:
+                first_unmatched_rparen = idx
+
+    yielded = 0
+
+    def _can_emit():
+        nonlocal yielded
+        yielded += 1
+        return yielded <= limit
+
+    # 1. Subshell / grouped expressions '(...)' (skipping Bash name=( arrays and $obj.Method( calls)
     for i, tok in enumerate(raw_seq):
         if tok != ("OP", "("):
             continue
         if i > 0 and raw_seq[i - 1][0] == "WORD":
             prev = raw_seq[i - 1][1]
-            if prev.endswith("=") or "." in prev:
+            if _BASH_ARRAY_LHS.match(prev):
                 continue
-        depth = 1
-        j = i + 1
-        while j < n and depth > 0:
-            if raw_seq[j] == ("OP", "("):
-                depth += 1
-            elif raw_seq[j] == ("OP", ")"):
-                depth -= 1
-            j += 1
-        inner = raw_seq[i + 1:j - 1] if depth == 0 else raw_seq[i + 1:]
+            if prev.startswith(("$", "[")) and "." in prev and "/" not in prev and "\\" not in prev:
+                continue
+        close = match_close.get(i, n)
+        inner = raw_seq[i + 1:close]
         if any(k != "OP" for k, _ in inner):
             yield inner
+            if not _can_emit():
+                return
 
     # 2. Case-arm tails: `case x in pat) CMD`, `case x in (pat) CMD`, `pat) CMD`, `(pat) CMD`
     #    and function-header tails: `f() CMD`, `function f() CMD`.
@@ -220,31 +256,20 @@ def _extract_embedded_seqs(raw_seq):
     if (fn_off + 3 < n and raw_seq[fn_off][0] == "WORD"
             and raw_seq[fn_off + 1] == ("OP", "(") and raw_seq[fn_off + 2] == ("OP", ")")):
         yield raw_seq[fn_off + 3:]
+        if not _can_emit():
+            return
 
     # Leading `(pat) CMD` case arm (avoiding PowerShell `(expr).Prop` or `(expr) -op`)
     if raw_seq[0] == ("OP", "("):
-        depth = 1
-        j = 1
-        while j < n and depth > 0:
-            if raw_seq[j] == ("OP", "("):
-                depth += 1
-            elif raw_seq[j] == ("OP", ")"):
-                depth -= 1
-            j += 1
-        if depth == 0 and j < n and raw_seq[j][0] == "WORD" and not raw_seq[j][1].startswith((".", "-")):
-            yield raw_seq[j:]
+        close = match_close.get(0, -1)
+        if close >= 0 and close + 1 < n and raw_seq[close + 1][0] == "WORD" and not raw_seq[close + 1][1].startswith((".", "-")):
+            yield raw_seq[close + 1:]
+            if not _can_emit():
+                return
 
     # Unmatched ')' (e.g. `1) CMD` or `a|1) CMD` where `|` split the statement)
-    depth = 0
-    for idx, tok in enumerate(raw_seq):
-        if tok == ("OP", "("):
-            depth += 1
-        elif tok == ("OP", ")"):
-            if depth == 0:
-                if idx + 1 < n:
-                    yield raw_seq[idx + 1:]
-                break
-            depth -= 1
+    if first_unmatched_rparen >= 0 and first_unmatched_rparen + 1 < n:
+        yield raw_seq[first_unmatched_rparen + 1:]
 
 
 def _check_stmt(stmt, deny, scope, tmp_only):
@@ -289,20 +314,26 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         if re.search(r"\[(?:system\.)?io\.(?:fileinfo|directoryinfo|streamwriter|filestream)\]", val, re.I):
             deny("dotnet-file-mutation", f".NET [IO.FileInfo/DirectoryInfo/StreamWriter/FileStream] mutation is not allowed; {USE_TOOLS}.")
 
-    queue = [raw_seq]
-    seen_ids = set()
-    steps = 0
-    while queue and steps < 16:
-        cur = queue.pop(0)
-        key = id(cur) if cur is raw_seq else (len(cur), cur[0], cur[-1])
-        if key in seen_ids:
+    queue = collections.deque([raw_seq])
+    seen: set[tuple] = set()
+    while queue:
+        cur = queue.popleft()
+        key = tuple(cur)
+        if key in seen:
             continue
-        seen_ids.add(key)
-        steps += 1
+        if len(seen) >= _MAX_STMT_SEQS:
+            deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
+        seen.add(key)
         _check_seq(cur, has_rin, deny, scope, tmp_only)
-        for sub_seq in _extract_embedded_seqs(cur):
-            if sub_seq:
-                queue.append(sub_seq)
+        rem = _MAX_STMT_QUEUE - len(queue)
+        for sub_seq in _extract_embedded_seqs(cur, rem + 1):
+            if not sub_seq:
+                continue
+            if tuple(sub_seq) in seen:
+                continue
+            if len(queue) >= _MAX_STMT_QUEUE:
+                deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
+            queue.append(sub_seq)
 
 
 def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
@@ -321,6 +352,15 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
             if ri + 1 < len(raw_seq) and raw_seq[ri + 1][0] == "WORD" and raw_seq[ri + 1][1] in _COMPOUND_KW:
                 ri += 1
             continue
+        if rk == "WORD" and _PS_TYPE_CAST.match(rv):
+            ri += 1
+            continue
+        if rk == "WORD" and _PS_ASSIGN_EQ.match(rv):
+            ri += 1
+            continue
+        if rk == "WORD" and _PS_ASSIGN_LHS.match(rv) and ri + 1 < len(raw_seq) and raw_seq[ri + 1] == ("WORD", "="):
+            ri += 2
+            continue
         break
     if ri + 1 < len(raw_seq) and raw_seq[ri][0] == "WORD" and raw_seq[ri][1] in ("&", "."):
         nk, nv = raw_seq[ri + 1]
@@ -331,6 +371,7 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
     if not cleaned:
         return
     idx0 = 0
+    assigned = False
     while idx0 < len(cleaned):
         hk, hv = cleaned[idx0]
         hb = _base(hv)
@@ -351,6 +392,20 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
                     and cleaned[idx0 + 2][1] in _COMPOUND_KW):
                 idx0 += 2
                 continue
+        if hk == "WORD" and _PS_TYPE_CAST.match(hv) and idx0 + 1 < len(cleaned) and cleaned[idx0 + 1][0] == "WORD" and (
+            _PS_ASSIGN_EQ.match(cleaned[idx0 + 1][1])
+            or (_PS_ASSIGN_LHS.match(cleaned[idx0 + 1][1]) and idx0 + 2 < len(cleaned) and cleaned[idx0 + 2] == ("WORD", "="))
+        ):
+            idx0 += 1
+            continue
+        if hk == "WORD" and _PS_ASSIGN_EQ.match(hv):
+            idx0 += 1
+            assigned = True
+            continue
+        if hk == "WORD" and _PS_ASSIGN_LHS.match(hv) and idx0 + 1 < len(cleaned) and cleaned[idx0 + 1] == ("WORD", "="):
+            idx0 += 2
+            assigned = True
+            continue
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
@@ -365,6 +420,8 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
             continue
         break
     if idx0 >= len(cleaned):
+        return
+    if assigned and cleaned[idx0][0] == "QWORD":
         return
 
     head_kind, head_raw = cleaned[idx0]
@@ -395,16 +452,55 @@ def _check_seq(raw_seq, has_rin, deny, scope, tmp_only):
     hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
     if hb_noexe == "eval":
         deny("eval", "eval evades inspection; not allowed for any agent.")
-    if hb_noexe in ("install", "rsync"):
+    if hb_noexe in ("install", "rsync") and _is_bare_or_abs(head_raw):
         deny("file-placement", "install/rsync place files outside the path checks; use the file tools.")
     if hb_noexe == "dd" and any(a.startswith("of=") for _, a in args):
         deny("dd-write", "'dd of=' writes files outside the path checks; it is not allowed.")
-    if hb_noexe == "patch":
+    if hb_noexe == "patch" and _is_bare_or_abs(head_raw):
         deny("patch-apply", "'git apply' and 'patch' bypass the path-checked file tools; make the edits directly.")
     if hb_noexe in ("node", "nodejs", "deno", "bun", "ts-node", "perl", "ruby", "php"):
         for _, a in args:
-            if re.match(r"^(?:-[A-Za-z]*[ep]|--eval(?:=|$)|--print(?:=|$))", a):
+            if re.match(r"^(?:-[A-Za-z]*[ep](?![A-Za-z])|--eval(?:=|$)|--print(?:=|$))", a):
                 deny("inline-interpreter", "inline interpreter code (-e/--eval/-p) is not allowed for any agent; file changes go through the file tools.")
+    if hb_noexe == "chmod":
+        rem_args: list[str] = []
+        has_dash_mode = False
+        has_ref = False
+        seen_dd = False
+        ci = 0
+        while ci < len(args):
+            _, tok = args[ci]
+            if not seen_dd:
+                if tok == "--":
+                    seen_dd = True
+                    ci += 1
+                    continue
+                if tok.startswith("--reference="):
+                    has_ref = True
+                    ci += 1
+                    continue
+                if tok == "--reference":
+                    has_ref = True
+                    ci += 2
+                    continue
+                if tok.startswith("-"):
+                    if _CHMOD_DASH_MODE.match(tok):
+                        has_dash_mode = True
+                    ci += 1
+                    continue
+            rem_args.append(tok)
+            ci += 1
+        if not has_dash_mode and not has_ref and len(rem_args) >= 2 and _CHMOD_MODE.match(rem_args[0]):
+            chmod_targets = rem_args[1:]
+        else:
+            chmod_targets = rem_args
+        if not chmod_targets:
+            deny("unresolved-target", f"'{head_raw}' target could not be resolved with confidence; {USE_TOOLS}.")
+        for t in chmod_targets:
+            if is_unresolved(t):
+                deny("unresolved-target", f"'{head_raw}' target '{t}' cannot be resolved with confidence; {USE_TOOLS}.")
+            scope(head_raw, t)
+        return
     if head_base in ("find", "find.exe"):
         for ai, (_, a) in enumerate(args):
             al = a.lower()

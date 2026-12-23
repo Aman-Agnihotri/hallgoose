@@ -133,7 +133,7 @@ class H46ControlFlowBypass(unittest.TestCase):
             ("chmod -w AGENTS.md", "guard-file"),
             ("chmod 000 .hallgoose/config.toml", "policy-file"),
             ("chmod -x .claude/hooks/hallgoose-hook.sh", "guard-file"),
-            ("chmod -R 000 .hallgoose", "policy-file"),
+            ("chmod -R 000 .hallgoose", "guard-file"),
             ("chmod --reference=docs/a.md AGENTS.md", "guard-file"),
             ("chmod -- -w AGENTS.md", "guard-file"),
             ("if true; then chmod 000 AGENTS.md; fi", "guard-file"),
