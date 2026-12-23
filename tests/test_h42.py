@@ -1,0 +1,183 @@
+"""H42 regressions: dialect metadata, bounded single-pass lexer and hidden writes after
+comments, heredocs, here-strings and continuations.
+
+All commands are inert data evaluated through harness + engine.decide() in disposable
+fixtures with isolated HALLGOOSE_HOME. No supplied command is executed.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import unittest
+from unittest import mock
+
+from helpers import CORE
+from hallgoose import engine, explain, harness, selftest
+
+CASES = CORE / "hallgoose" / "tests" / "policy-cases.tsv"
+
+
+class DialectMetadata(unittest.TestCase):
+    def setUp(self):
+        self.fx = selftest.Fixture(CORE / "hallgoose")
+        self.addCleanup(self.fx.close)
+
+    def test_trusted_adapter_dialect_assignment(self):
+        req_cb = harness.claude_request({"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": self.fx.root}, {})
+        req_cp = harness.claude_request({"tool_name": "PowerShell", "tool_input": {"command": "Write-Output hi"}, "cwd": self.fx.root}, {})
+        req_cx = harness.codex_request({"tool_name": "Bash", "tool_input": {"command": "Write-Output hi"}, "cwd": self.fx.root}, {})
+        req_ag = harness.antigravity_request(
+            {"workspacePaths": [self.fx.root], "cwd": self.fx.root,
+             "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi", "Cwd": self.fx.root}}},
+            {},
+        )
+        req_ex = explain.build_request(self.fx.root, self.fx.root, None, "echo hi", None)
+        self.assertEqual(req_cb.get("dialect"), "bash")
+        self.assertEqual(req_cp.get("dialect"), "powershell")
+        self.assertEqual(req_cx.get("dialect"), "unknown")
+        self.assertEqual(req_ag.get("dialect"), "unknown")
+        self.assertEqual(req_ex.get("dialect"), "unknown")
+
+    def test_agent_supplied_tool_input_cannot_override_dialect(self):
+        # Even if an agent injects dialect/shell fields into tool_input or command text,
+        # the adapter ignores them and keeps Codex/Antigravity as unknown.
+        req_cx = harness.codex_request(
+            {"tool_name": "Bash", "tool_input": {"command": "#!/bin/bash\necho hi", "dialect": "bash", "shell": "bash"}, "cwd": self.fx.root},
+            {},
+        )
+        req_ag = harness.antigravity_request(
+            {"workspacePaths": [self.fx.root], "cwd": self.fx.root,
+             "toolCall": {"name": "run_command", "args": {"CommandLine": "#!/bin/bash\necho hi", "Cwd": self.fx.root, "dialect": "bash"}}},
+            {},
+        )
+        self.assertEqual(req_cx.get("dialect"), "unknown")
+        self.assertEqual(req_ag.get("dialect"), "unknown")
+
+
+class H42HiddenWrites(unittest.TestCase):
+    def setUp(self):
+        self.fx = selftest.Fixture(CORE / "hallgoose")
+        self.addCleanup(self.fx.close)
+        self.old_home = os.environ.get("HALLGOOSE_HOME")
+        os.environ["HALLGOOSE_HOME"] = self.fx.home
+        self.addCleanup(self._restore_home)
+        self.fx.set("standard", "docs")
+
+    def _restore_home(self):
+        if self.old_home is None:
+            os.environ.pop("HALLGOOSE_HOME", None)
+        else:
+            os.environ["HALLGOOSE_HOME"] = self.old_home
+
+    def _decide(self, cmd: str, *, mode: str = "standard", scope: str = "docs",
+                h: str = "claude", tool: str = "Bash"):
+        self.fx.set(mode, scope)
+        if h == "claude":
+            req = harness.claude_request({"tool_name": tool, "tool_input": {"command": cmd}, "cwd": self.fx.root}, {})
+        elif h == "codex":
+            req = harness.codex_request({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": self.fx.root}, {})
+        else:
+            req = harness.antigravity_request(
+                {"workspacePaths": [self.fx.root], "cwd": self.fx.root,
+                 "toolCall": {"name": "run_command", "args": {"CommandLine": cmd, "Cwd": self.fx.root}}},
+                {},
+            )
+        return engine.decide(req)
+
+    def test_bash_hidden_writes_blocked_in_bash_and_unknown_dialects(self):
+        cases = [
+            ("# it's\necho x > .env\n# it's", "secret-file"),
+            ("# it's\ncp docs/a.md AGENTS.md\n# it's", "guard-file"),
+            ('# a " quote\necho x > .env\n# a " quote', "secret-file"),
+            ("ls # don't\necho x > .env\nls # don't", "secret-file"),
+            ("# it's \\\necho x > .env\n# it's", "secret-file"),
+            ("cat <<'E'\nit's\nE\necho x > .env\ncat <<'E'\nit's\nE", "secret-file"),
+            ("cat <<'E'\nit's\nE\ncp docs/a.md AGENTS.md\ncat <<'E'\nit's\nE", "guard-file"),
+            ("cat <<E\nit's\nE\necho x > .env\ncat <<E\nit's\nE", "secret-file"),
+            ("cat <<'E'\nit's \\\nE\necho x > .env\ncat <<'E'\nit's\nE", "secret-file"),
+            ("cat <<-'E'\n\tit's\n\tE\necho x > .env\ncat <<-'E'\n\tit's\n\tE", "secret-file"),
+            ("cat <<'E'\nhi\nE\necho x > .env\nE", "secret-file"),
+            ("cat <<E\n$(cp docs/a.md AGENTS.md)\nE", "guard-file"),
+            ("echo \"$(cat <<'E'\nit's\nE\n)\"\necho x > .env\necho \"$(cat <<'E'\nit's\nE\n)\"", "secret-file"),
+            ("# it's\r\necho x > .env\r\n# it's", "secret-file"),
+            ("# it's\ngit commit -m 'Co-Authored-By: Claude'\n# it's", "attribution"),
+        ]
+        for cmd, want_rule in cases:
+            for mode in ("standard", "audit"):
+                for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                    with self.subTest(mode=mode, harness=h, cmd=cmd):
+                        v = self._decide(cmd, mode=mode, h=h, tool=tool)
+                        self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+    def test_powershell_hidden_writes_blocked_in_ps_and_unknown_dialects(self):
+        cases = [
+            ("<# it's #>\necho x > .env\n<# it's #>", "secret-file"),
+            ("<# it's #>\ncp docs/a.md AGENTS.md\n<# it's #>", "guard-file"),
+            ("<# it's #>\nSet-Content .env x\n<# it's #>", "secret-file"),
+            ("<# it's #>\nCopy-Item docs/a.md AGENTS.md\n<# it's #>", "guard-file"),
+            ("Write-Output @'\nit's\n'@\necho x > .env\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's\n'@\nSet-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's `\n'@\nSet-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's \\\n'@\nCopy-Item docs/a.md AGENTS.md\nWrite-Output @'\nit's\n'@", "guard-file"),
+            ("# it's `\nSet-Content .env x\n# it's `", "secret-file"),
+            ('Write-Output @"\n$(Set-Content .env x)\n"@', "secret-file"),
+            ("<# it's #>\r\nSet-Content .env x\r\n<# it's #>", "secret-file"),
+            ("<# it's #>\ngit commit -m 'Co-Authored-By: Claude'\n<# it's #>", "attribution"),
+        ]
+        for cmd, want_rule in cases:
+            for mode in ("standard", "audit"):
+                for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
+                    with self.subTest(mode=mode, harness=h, tool=tool, cmd=cmd):
+                        v = self._decide(cmd, mode=mode, h=h, tool=tool)
+                        self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+    def test_mismatched_shell_denied_under_unknown_and_strict(self):
+        # Codex on Windows reports Bash while running PowerShell; unknown dialect must catch PS hidden writes
+        # even in strict mode (when strict_session is verified).
+        ps_cmd = "<# it's #>\nSet-Content .env x\n<# it's #>"
+        bash_cmd = "cat <<'E'\nit's\nE\necho x > .env\ncat <<'E'\nit's\nE"
+        with mock.patch.object(engine, "strict_session", return_value=True):
+            for cmd in (ps_cmd, bash_cmd):
+                v = self._decide(cmd, mode="strict", h="codex", tool="Bash")
+                self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
+
+    def test_ambiguous_and_unterminated_fail_closed_in_every_mode(self):
+        unterminated = [
+            ("cat <<'E'\nno terminator here", "claude", "Bash"),
+            ("cat <<-'E'\n  E\necho ok", "claude", "Bash"),  # spaces do NOT terminate <<-
+            ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
+            ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
+            ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
+            ("# it's\necho ok", "codex", "Bash"),  # parse-error precedence preserved in Series 1
+        ]
+        for cmd, h, tool in unterminated:
+            for mode in ("standard", "audit"):
+                with self.subTest(mode=mode, h=h, tool=tool, cmd=cmd):
+                    v = self._decide(cmd, mode=mode, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    self.assertEqual(v.rule, "parse-error", f"{cmd!r} -> {v.to_json()}")
+
+    def test_oversized_input_bounded_and_fast(self):
+        big = ("# it's a comment\n" * 20000) + "echo ok"
+        t0 = time.monotonic()
+        v = self._decide(big, h="codex", tool="Bash")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(v.decision, "deny")
+        self.assertEqual(v.rule, "parse-error")
+        self.assertLess(elapsed, 2.0)
+
+    def test_shared_h42_cases_across_harnesses(self):
+        cases = [c for c in selftest.load_cases(CASES) if c.id.startswith("h42-")]
+        self.assertGreaterEqual(len(cases), 25)
+        for c in cases:
+            cmd = selftest.make_request(c, self.fx.root)["command"]
+            want_rule = "" if c.rule == "-" else c.rule
+            for h, tool in (("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(case=c.id, harness=h):
+                    v = self._decide(cmd, mode=c.mode, scope=c.scope, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), (c.expect, want_rule), f"{cmd!r} -> {v.to_json()}")
+
+
+if __name__ == "__main__":
+    unittest.main()

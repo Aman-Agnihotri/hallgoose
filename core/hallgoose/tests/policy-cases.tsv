@@ -1030,3 +1030,38 @@ h43-r2g-ctrl-rg-squoted-cmdsub-gh	standard	docs	shell	rg '$(gh -- pr merge 1)' d
 h43-r2g-ctrl-git-grep-squoted-cmdsub	standard	docs	shell	git grep '$(gh -- pr merge)' docs/	allow	-
 h43-r2g-ctrl-rg-squoted-cmdsub-hg	standard	docs	shell	rg '$(hallgoose -- set-scope)' docs/	allow	-
 h43-r2g-rg-dquoted-cmdsub-gh	standard	docs	shell	rg "$(gh -- pr merge 1)" docs/	deny	gh-global-option
+# H42 Series 1: hidden writes and commits after comments, heredocs, here-strings and continuations.
+h42-comment-secret	standard	docs	shell	# it's{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-comment-guard	standard	docs	shell	# it's{LF}cp docs/a.md AGENTS.md{LF}# it's	deny	guard-file
+h42-double-secret	standard	docs	shell	# a " quote{LF}echo x > .env{LF}# a " quote	deny	secret-file
+h42-double-guard	standard	docs	shell	# a " quote{LF}cp docs/a.md AGENTS.md{LF}# a " quote	deny	guard-file
+h42-trailing-secret	standard	docs	shell	ls # don't{LF}echo x > .env{LF}ls # don't	deny	secret-file
+h42-trailing-guard	standard	docs	shell	ls # don't{LF}cp docs/a.md AGENTS.md{LF}ls # don't	deny	guard-file
+h42-heredoc-secret	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}echo x > .env{LF}cat <<'E'{LF}it's{LF}E	deny	secret-file
+h42-heredoc-guard	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}cp docs/a.md AGENTS.md{LF}cat <<'E'{LF}it's{LF}E	deny	guard-file
+h42-unquoted-secret	standard	docs	shell	cat <<E{LF}it's{LF}E{LF}echo x > .env{LF}cat <<E{LF}it's{LF}E	deny	secret-file
+h42-unquoted-guard	standard	docs	shell	cat <<E{LF}it's{LF}E{LF}cp docs/a.md AGENTS.md{LF}cat <<E{LF}it's{LF}E	deny	guard-file
+h42-ps-block-secret	standard	docs	shell	<# it's #>{LF}echo x > .env{LF}<# it's #>	deny	secret-file
+h42-ps-block-guard	standard	docs	shell	<# it's #>{LF}cp docs/a.md AGENTS.md{LF}<# it's #>	deny	guard-file
+h42-ps-here-secret	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}echo x > .env{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-guard	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}cp docs/a.md AGENTS.md{LF}Write-Output @'{LF}it's{LF}'@	deny	guard-file
+h42-ps-block-setcontent	standard	docs	shell	<# it's #>{LF}Set-Content .env x{LF}<# it's #>	deny	secret-file
+h42-ps-here-setcontent	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-end-bt	standard	docs	shell	Write-Output @'{LF}it's `{LF}'@{LF}Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-end-bs	standard	docs	shell	Write-Output @'{LF}it's \{LF}'@{LF}Copy-Item docs/a.md AGENTS.md{LF}Write-Output @'{LF}it's{LF}'@	deny	guard-file
+h42-ps-comment-end-bt	standard	docs	shell	# it's `{LF}Set-Content .env x{LF}# it's `	deny	secret-file
+h42-bash-comment-end-bs	standard	docs	shell	# it's \{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-bash-heredoc-end-bs	standard	docs	shell	cat <<'E'{LF}it's \{LF}E{LF}echo x > .env{LF}cat <<'E'{LF}it's{LF}E	deny	secret-file
+h42-bash-heredoc-space-no-term	standard	docs	shell	cat <<-'E'{LF}  E{LF}echo ok	deny	parse-error
+h42-bash-repeated-term	standard	docs	shell	cat <<'E'{LF}hi{LF}E{LF}echo x > .env{LF}E	deny	secret-file
+h42-bash-unquoted-subst	standard	docs	shell	cat <<E{LF}$(cp docs/a.md AGENTS.md){LF}E	deny	guard-file
+h42-ps-dquoted-subexpr	standard	docs	shell	Write-Output @"{LF}$(Set-Content .env x){LF}"@	deny	secret-file
+h42-cmdsub-heredoc-paired	standard	docs	shell	echo "$(cat <<'E'{LF}it's{LF}E{LF})"{LF}echo x > .env{LF}echo "$(cat <<'E'{LF}it's{LF}E{LF})"	deny	secret-file
+h42-crlf-comment-secret	standard	docs	shell	# it's{CRLF}echo x > .env{CRLF}# it's	deny	secret-file
+h42-crlf-ps-block-secret	standard	docs	shell	<# it's #>{CRLF}Set-Content .env x{CRLF}<# it's #>	deny	secret-file
+h42-locked-comment-write	standard	-	shell	# it's{LF}echo x > docs/a.md{LF}# it's	deny	shell-redirect
+h42-audit-comment-secret	audit	docs	shell	# it's{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-comment-attribution	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: Claude'{LF}# it's	deny	attribution
+h42-comment-commit-file	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
+h42-unterminated-ps-block	standard	docs	shell	<# unclosed block{LF}echo ok	deny	parse-error
+h42-unterminated-ps-here	standard	docs	shell	Write-Output @'{LF}unclosed	deny	parse-error
