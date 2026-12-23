@@ -2086,5 +2086,7 @@ def kit_main(argv: list[str], kit: Path) -> int:
     args = list(argv)
     if args and args[0] == "--":
         ap.error("unexpected '--' before subcommand")
+    if len(args) >= 2 and args[0] == "policy" and args[1] == "--":
+        ap.error("unexpected '--' before 'policy' action")
     a = ap.parse_args(args)
     return run(a, kit)
