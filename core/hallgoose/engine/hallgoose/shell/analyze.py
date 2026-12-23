@@ -94,8 +94,7 @@ def analyze(command: str, ctx) -> V.Verdict:
 
     lex_verdicts: list[V.Verdict] = []
     seen_texts = {command}
-    for d in lexer.dialects_for(dialect):
-        lx = lexer.lex(command, d)
+    for lx in lexer.lex_views(command, dialect):
         if lx.ambiguous:
             lex_verdicts.append(V.deny("parse-error", parse_message, V.EVASION))
             continue

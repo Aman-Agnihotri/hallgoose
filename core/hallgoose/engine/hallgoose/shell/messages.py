@@ -245,8 +245,7 @@ def check(command: str, forbid_attribution=True, *, original: str, dialect: str 
     lex_fallback = None
     if use_lexer and ambiguous:
         seen = {original}
-        for d in lexer.dialects_for(dialect):
-            lx = lexer.lex(original, d)
+        for lx in lexer.lex_views(original, dialect):
             if lx.ambiguous:
                 continue
             candidates = []
