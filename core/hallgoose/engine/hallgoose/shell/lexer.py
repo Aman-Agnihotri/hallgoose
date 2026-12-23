@@ -608,16 +608,17 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
     # Each case frame is [paren_depth, phase, pat_paren]:
     # phase transitions: "word" -> "word_seen" -> "in" -> "pat_start" -> "pat" -> "body" -> "pat_start".
     case_frames: list[list] = []
-    empty_paren: list[bool] = []
+    paren_meta: list[list] = []  # each item: [is_empty, allow_func]
     at_word_start = True
     at_cmd_pos = True
+    can_func_parens = False
     prefix_arg_mode = ""  # "", "time", or "one-ident"
     pending: list[tuple[str, bool, bool]] = []
     heredoc_count = 0
 
     def _mark_non_empty() -> None:
-        if empty_paren:
-            empty_paren[-1] = False
+        if paren_meta:
+            paren_meta[-1][0] = False
 
     def _frame_at_depth() -> list | None:
         if not case_frames:
@@ -684,6 +685,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             _finish_case_word_boundary()
             at_word_start = True
             at_cmd_pos = not _in_case_header_or_pat()
+            can_func_parens = False
             prefix_arg_mode = ""
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=True)
@@ -697,6 +699,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             _finish_case_word_boundary()
             at_word_start = True
             at_cmd_pos = not _in_case_header_or_pat()
+            can_func_parens = False
             prefix_arg_mode = ""
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=False)
@@ -888,48 +891,76 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i += 1
             at_word_start = True
             at_cmd_pos = False
+            can_func_parens = False
             prefix_arg_mode = ""
             continue
-        if c in ";&|{":
+        if c in ";&|":
             _mark_non_empty()
             i += 1
             at_word_start = True
             at_cmd_pos = True
+            can_func_parens = False
             prefix_arg_mode = ""
+            continue
+        if c == "{":
+            _mark_non_empty()
+            after_b = _peek_bash_cont(s, i + 1)
+            is_brace_kw = (
+                at_word_start
+                and at_cmd_pos
+                and (
+                    after_b >= n
+                    or s[after_b] in _BASH_WORD_BREAK
+                    or (s[after_b] == "\r" and after_b + 1 < n and s[after_b + 1] == "\n")
+                )
+            )
+            i += 1
+            can_func_parens = False
+            prefix_arg_mode = ""
+            if is_brace_kw:
+                at_word_start = True
+                at_cmd_pos = True
+            else:
+                _advance_case_token()
+                at_word_start = False
+                at_cmd_pos = False
             continue
         if c == "(":
             _mark_non_empty()
             if f_cur is not None and f_cur[1] == "pat_start" and not f_cur[2]:
                 parens += 1
-                empty_paren.append(True)
+                paren_meta.append([True, False])
                 f_cur[1] = "pat"
                 f_cur[2] = True
                 i += 1
                 at_word_start = True
                 at_cmd_pos = False
+                can_func_parens = False
                 prefix_arg_mode = ""
                 continue
             parens += 1
-            empty_paren.append(True)
+            paren_meta.append([True, can_func_parens])
             i += 1
             at_word_start = True
             at_cmd_pos = True
+            can_func_parens = False
             prefix_arg_mode = ""
             continue
         if c == ")":
             if f_cur is not None and f_cur[1] in ("pat_start", "pat"):
                 if f_cur[2] and parens == f_cur[0] + 1:
-                    if empty_paren:
-                        empty_paren.pop()
+                    if paren_meta:
+                        paren_meta.pop()
                     parens -= 1
                     f_cur[2] = False
                 f_cur[1] = "body"
                 i += 1
                 at_word_start = True
                 at_cmd_pos = True
+                can_func_parens = False
                 prefix_arg_mode = ""
                 continue
-            was_empty = empty_paren.pop() if empty_paren else False
+            was_empty, allow_func = paren_meta.pop() if paren_meta else (False, False)
             parens -= 1
             if parens == 0:
                 if pending or case_frames:
@@ -937,8 +968,9 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 return s[start:i], i + 1
             i += 1
             at_word_start = True
+            can_func_parens = False
             prefix_arg_mode = ""
-            at_cmd_pos = was_empty
+            at_cmd_pos = was_empty and allow_func
             continue
         # Flags after `time` (e.g. `time -p case ...`, `time -- case ...`) preserve command position.
         if at_word_start and at_cmd_pos and prefix_arg_mode == "time" and c == "-":
@@ -966,10 +998,12 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                     # Subject word of `case <word> in` (even if the word is literally "in" or "case").
                     f_cur[1] = "word_seen"
                     at_cmd_pos = False
+                    can_func_parens = False
                     prefix_arg_mode = ""
                 elif f_cur is not None and f_cur[1] == "in" and word == "in":
                     f_cur[1] = "pat_start"
                     at_cmd_pos = False
+                    can_func_parens = False
                     prefix_arg_mode = ""
                 elif f_cur is not None and f_cur[1] == "pat_start" and not f_cur[2]:
                     if word == "esac":
@@ -977,25 +1011,31 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                     else:
                         f_cur[1] = "pat"
                     at_cmd_pos = False
+                    can_func_parens = False
                     prefix_arg_mode = ""
                 elif f_cur is not None and f_cur[1] == "pat":
                     # Word inside pattern (e.g. `case` in `(a|case)` or `esac` in `a|esac)`): never a keyword.
                     at_cmd_pos = False
+                    can_func_parens = False
                     prefix_arg_mode = ""
                 elif at_cmd_pos:
                     if prefix_arg_mode == "one-ident" and word not in _BASH_CMD_PREFIX_KW and word not in ("case", "esac"):
                         prefix_arg_mode = ""
                         at_cmd_pos = True
+                        can_func_parens = True
                     elif word == "case":
                         case_frames.append([parens, "word", False])
                         at_cmd_pos = False
+                        can_func_parens = False
                         prefix_arg_mode = ""
                     elif word == "esac" and f_cur is not None and f_cur[1] == "body":
                         case_frames.pop()
                         at_cmd_pos = False
+                        can_func_parens = False
                         prefix_arg_mode = ""
                     elif word in _BASH_CMD_PREFIX_KW:
                         at_cmd_pos = True
+                        can_func_parens = False
                         if word == "time":
                             prefix_arg_mode = "time"
                         elif word in ("function", "coproc"):
@@ -1004,7 +1044,10 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                             prefix_arg_mode = ""
                     else:
                         at_cmd_pos = False
+                        can_func_parens = True
                         prefix_arg_mode = ""
+                else:
+                    can_func_parens = False
                 at_word_start = False
                 i = j
                 continue
@@ -1012,6 +1055,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
         _advance_case_token()
         at_word_start = False
         at_cmd_pos = False
+        can_func_parens = False
         prefix_arg_mode = ""
         i += 1
     return None
@@ -1390,12 +1434,12 @@ def _read_ps_herestring(s: str, i: int) -> tuple[str, str, int] | None:
 
 
 def _record_ps_midword(s: str, i: int, state: list | None, *, is_block: bool = False) -> None:
-    """Record an unquoted mid-word '#' or '<#' in PowerShell.
+    """Record an unquoted mid-word '#' or '<#' in PowerShell in strictly O(N) total time.
 
-    Mid-word '<#' always marks state[1]=True because block comments span lines even when
-    the opening line's remainder is empty. Mid-word '#' marks state[1]=True when the
-    remainder of its physical line contains quotes or backtick (the constructs that can
-    alter cross-line lexer state in View 1).
+    state is [count, dangerous, last_clean_eol]. Mid-word '<#' always marks dangerous=True
+    because block comments span lines even when the opening line's remainder is empty.
+    Mid-word '#' marks dangerous=True when the remainder of its physical line contains
+    quotes, backtick, or '<#' (the constructs that can alter cross-line lexer state in View 1).
     """
     if state is None:
         return
@@ -1405,13 +1449,16 @@ def _record_ps_midword(s: str, i: int, state: list | None, *, is_block: bool = F
     if is_block:
         state[1] = True
         return
+    if i <= state[2]:
+        return
     n = len(s)
     j = i
     while j < n and s[j] not in ("\n", "\r"):
-        if s[j] in _PS_DANGEROUS_TAIL:
+        if s[j] in _PS_DANGEROUS_TAIL or (s[j] == "<" and j + 1 < n and s[j + 1] == "#"):
             state[1] = True
             return
         j += 1
+    state[2] = j
 
 
 def _read_ps_subexpr(
@@ -1621,7 +1668,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
 
     out: list[str] = []
     subs: list[str] = []
-    midword_state = [0, False]
+    midword_state = [0, False, -1]
     at_word_start = True
     i, n = 0, len(text)
 
