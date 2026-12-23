@@ -110,6 +110,8 @@ class H47StopAssignmentLifecycle(unittest.TestCase):
         self.addCleanup(self.p.close)
         for h in test_adapters.HARNESSES:
             test_adapters.install_adapter(self.p, h)
+        git(self.p.root, "add", "-A")
+        git(self.p.root, "commit", "-q", "--no-verify", "-m", "chore: install adapters")
         self.p.bin("set-scope", "docs", "--branch")
         self.val = _s("hunter2", "hunter2")
         self.line1 = f'{"pass" + "word"} = "{self.val}"\n'
