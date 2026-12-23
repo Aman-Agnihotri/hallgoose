@@ -955,3 +955,18 @@ h43-r2c-echo-pipe-glob-hg	standard	docs	shell	echo 'hallgoos? set-scope tooling'
 h43-r2c-rg-doctor-root-var	standard	docs	shell	rg 'hallgoose doctor --root $X' tests/	allow	-
 h43-r2c-rg-doctor-root-splat	standard	docs	shell	rg 'hallgoose doctor --root @a' tests/	allow	-
 h43-r2c-echo-doctor-flag	standard	docs	shell	echo 'hallgoose doctor $FLAG'	allow	-
+# H43 R2 final polish: escaped wrapper/python flags, POSIX dot builtin, double-quoted policy var, deep env -S.
+h43-r2d-py-escaped-m	standard	docs	shell	python3 \-m hallgoose.__main__ set-scope tooling	deny	hallgoose-admin
+h43-r2d-py-i-escaped-m	standard	docs	shell	python3 -I \-m hallgoose.__main__ set-scope tooling	deny	hallgoose-admin
+h43-r2d-py-escaped-i-glob	standard	docs	shell	python3 \-I .hallgoose/bin/hallgoos? set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2d-env-escaped-i-glob	standard	docs	shell	env \-i /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2d-env-escaped-s-glob	standard	docs	shell	env \-S '/usr/bin/g[h] pr merge 1'	deny	gh-dynamic-program
+h43-r2d-exec-escaped-a-dyn	standard	docs	shell	h=hallgoose; exec \-a echo $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2d-strace-escaped-o-glob	standard	docs	shell	strace \-o /dev/null /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2d-dot-herestr-glob-gh	standard	docs	shell	. /dev/stdin 0<<<'/usr/bin/g[h] pr merge 1'	deny	gh-dynamic-program
+h43-r2d-dot-herestr-glob-hg	standard	docs	shell	. /dev/stdin <<< 'hallgoos? set-scope tooling'	deny	hallgoose-dynamic-program
+h43-r2d-dot-procsub-glob	standard	docs	shell	. <(echo '/usr/bin/g[h] pr merge 1')	deny	gh-dynamic-program
+h43-r2d-pipe-dot-stdin-glob	standard	docs	shell	cat 0<<<'/usr/bin/g[h] pr merge 1' | . /dev/stdin	deny	gh-dynamic-program
+h43-r2d-policy-dquoted-var-pipe	standard	docs	shell	echo 'FLAG=-project; hallgoose policy "-$FLAG" . acknowledge' | bash	deny	hallgoose-dynamic-subcommand
+h43-r2d-policy-dquoted-var-dyn	standard	docs	shell	FLAG=-project; h=hallgoose; $h policy "-$FLAG" . acknowledge	deny	hallgoose-dynamic-program
+h43-r2d-env-s-deep-splice	standard	docs	shell	env -S '-i' -S '-i' -S '-i' -S '-i' -S '$h' set-scope tooling	deny	hallgoose-dynamic-program
