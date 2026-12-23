@@ -43,6 +43,7 @@ HALLGOOSE_ADMIN = frozenset({
     "set-scope", "set-roles", "worktree", "orchestration",
     "install", "add", "remove", "upgrade", "uninstall",
 })
+HALLGOOSE_DASHBOARD = frozenset({"ui", "dashboard"})
 HALLGOOSE_PLAIN_OPTS = frozenset({"--version", "--help", "-h"})
 
 GH_PLAIN_OPTS = frozenset({"--version", "--help", "-h"})
@@ -782,6 +783,12 @@ def _check_hallgoose_args(rest: list[Tok], *, strict_options: bool = True, data_
             "starting a role or verifying its sandbox belongs to the person at the keyboard.",
             V.HUMAN_ONLY,
         )
+    if sub in HALLGOOSE_DASHBOARD:
+        return V.deny(
+            "hallgoose-dashboard",
+            "the interactive settings dashboard belongs to a person. Use hallgoose status --all to inspect worktrees.",
+            V.HUMAN_ONLY,
+        )
     if sub == "policy":
         return _check_policy_args(rest, strict_options=strict_options, data_tail=data_tail)
     if sub == "doctor":
@@ -932,7 +939,7 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
     if i >= len(rest):
         return None
     sub = _posix_dequote(rest[i].val).lower()
-    if sub in HALLGOOSE_ADMIN or sub == "launch":
+    if sub in HALLGOOSE_ADMIN or sub == "launch" or sub in HALLGOOSE_DASHBOARD:
         return V.deny(
             "hallgoose-dynamic-program",
             f"invoking a glob, brace or variable program with '{sub}' is not allowed; run plain commands.",
