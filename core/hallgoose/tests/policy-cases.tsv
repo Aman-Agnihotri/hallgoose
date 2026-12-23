@@ -1083,3 +1083,17 @@ h42-bash-arith-param-comment	standard	docs	shell	# it's{LF}echo $(( ${SECONDS:-)
 h42-bash-case-esac-arg-bypass	standard	docs	shell	echo "$(case b in a) echo esac ;; b) echo "a" ; echo x > .env ; echo "b" ;; esac)"	deny	secret-file
 h42-ctrl-bash-grep-case	standard	docs	shell	echo $(grep case docs/a.md)	allow	-
 h42-ctrl-bash-echo-case	standard	docs	shell	echo "$(echo case)"	allow	-
+h42-ps-cmdmode-eq-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output a=b# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-cmdmode-paren-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output (1) a# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-cmdmode-brace-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output {1} 2# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-expr-float-hash	standard	docs	shell	.5# it's{LF}Set-Content .env x{LF}.6# it's	deny	secret-file
+h42-ps-expr-member-hash	standard	docs	shell	(Write-Output a).Length# it's{LF}Set-Content .env x{LF}(Write-Output b).Length# it's	deny	secret-file
+h42-ps-expr-return-hash	standard	docs	shell	if ($false) { return $x# it's{LF}}{LF}Set-Content .env x{LF}if ($false) { return $y# it's{LF}}	deny	secret-file
+h42-bash-dquote-param-squote-bt	standard	docs	shell	echo "${x:-'} `echo x > .env` '}"	deny	secret-file
+h42-bash-heredoc-param-squote-bt	standard	docs	shell	cat <<E{LF}${x:-'} `echo x > .env` '}{LF}E	deny	secret-file
+h42-bash-case-nested-lparen	standard	docs	shell	echo "$(case b in (a) case y in y) echo 1 ;; esac ;; b) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-subshell	standard	docs	shell	echo "$( (case a in a) echo 1 ;; esac) ; echo "1" ; echo x > .env ; echo "2" )"	deny	secret-file
+h42-bash-case-cont-kw	standard	docs	shell	echo "$(ca\{LF}se b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-time-kw	standard	docs	shell	echo "$(time case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-func-body	standard	docs	shell	echo "$(f() case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac; f)"	deny	secret-file
+h42-ctrl-bash-empty-case	standard	docs	shell	echo "$(case a in esac)"	allow	-

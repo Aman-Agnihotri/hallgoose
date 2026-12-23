@@ -115,6 +115,14 @@ class H42HiddenWrites(unittest.TestCase):
             ('# it\'s\necho "${x:-$(( 1 + `cp docs/a.md AGENTS.md` ))}"\n# it\'s', "guard-file"),
             ("# it's\necho $(( ${SECONDS:-)) # } + $(echo x > .env) ))\n# it's", "secret-file"),
             ('echo "$(case b in a) echo esac ;; b) echo "a" ; echo x > .env ; echo "b" ;; esac)"', "secret-file"),
+            ('echo "${x:-\'} `echo x > .env` \'}"', "secret-file"),
+            ('echo "${x:-\'} $(echo x > .env) \'}"', "secret-file"),
+            ("cat <<E\n${x:-'} `echo x > .env` '}\nE", "secret-file"),
+            ('echo "$(case b in (a) case y in y) echo 1 ;; esac ;; b) echo "1" ; echo x > .env ; echo "2" ;; esac)"', "secret-file"),
+            ('echo "$( (case a in a) echo 1 ;; esac) ; echo "1" ; echo x > .env ; echo "2" )"', "secret-file"),
+            ('echo "$(ca\\\nse b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"', "secret-file"),
+            ('echo "$(time case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"', "secret-file"),
+            ('echo "$(f() case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac; f)"', "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -155,6 +163,15 @@ class H42HiddenWrites(unittest.TestCase):
             ('Write-Output "$($x# it\'s\nSet-Content .env x\n$y# it\'s\n)"', "secret-file"),
             ("Write-Output @'\u00a0\nit's\n'@\nSet-Content .env x\nWrite-Output @'\u00a0\nit's\n'@", "secret-file"),
             ("# it's\nWrite-Output a# ; Set-Content .env x\n# it's", "secret-file"),
+            ("# it's\nWrite-Output a=b# ; Set-Content .env x\n# it's", "secret-file"),
+            ("Write-Output @'\nit's\n'@\nWrite-Output a=b# ; Set-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's\n'@\nWrite-Output (1) a# ; Set-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's\n'@\nWrite-Output {1} 2# ; Set-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            ("Write-Output @'\nit's\n'@\n1 && Write-Output a# ; Set-Content .env x\nWrite-Output @'\nit's\n'@", "secret-file"),
+            (".5# it's\nSet-Content .env x\n.6# it's", "secret-file"),
+            ("(Write-Output a).Length# it's\nSet-Content .env x\n(Write-Output b).Length# it's", "secret-file"),
+            ("Write-Output (Get-Date).Year# it's\nSet-Content .env x\nWrite-Output (Get-Date).Year# it's", "secret-file"),
+            ("if ($false) { return $x# it's\n}\nSet-Content .env x\nif ($false) { return $y# it's\n}", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -210,7 +227,7 @@ class H42HiddenWrites(unittest.TestCase):
         self.assertLess(elapsed2, 2.0)
 
     def test_benign_case_word_inside_cmdsub_not_regressed(self):
-        for cmd in ("echo $(grep case docs/a.md)", 'echo "$(echo case)"'):
+        for cmd in ("echo $(grep case docs/a.md)", 'echo "$(echo case)"', 'echo "$(case a in esac)"'):
             for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
                 with self.subTest(cmd=cmd, harness=h):
                     v = self._decide(cmd, h=h, tool=tool)
