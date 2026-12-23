@@ -21,7 +21,8 @@ KNOWN_DIALECTS = ("bash", "powershell")
 _BASH_WORD_BREAK = frozenset(" \t\n;&|()<>")
 _BASH_DELIM_STOP = frozenset(" \t\n;&|()<>")
 _BASH_CMD_PREFIX_KW = frozenset(("if", "then", "else", "elif", "while", "until", "do", "!", "time", "coproc", "function"))
-_PS_WORD_BREAK = frozenset(" \t\r\n;&|(){}[],=+-*/%!")
+_PS_WORD_BREAK = frozenset(" \t\r\n;&|(){}")
+_PS_DANGEROUS_TAIL = frozenset("'\u2018\u2019\u201a\u201b\"\u201c\u201d\u201e;#|&><$")
 _PS_SQUOTE = frozenset("'\u2018\u2019\u201a\u201b")
 _PS_DQUOTE = frozenset('"\u201c\u201d\u201e')
 _SIMPLE_CAT_HEREDOC = re.compile(
@@ -36,7 +37,8 @@ class LexResult:
     substitutions: tuple[str, ...] = ()
     ambiguous: bool = False
     reason: str = ""
-    has_midword_hash: bool = False
+    midword_count: int = 0
+    midword_dangerous: bool = False
 
 
 def dialects_for(dialect: str | None) -> tuple[str, ...]:
@@ -51,18 +53,26 @@ def dialects_for(dialect: str | None) -> tuple[str, ...]:
 def lex_views(text: str, dialect: str | None) -> list[LexResult]:
     """Return all conservative lexer views for a trusted adapter dialect tag.
 
-    In PowerShell, an unquoted mid-word '#' can either be a literal character (argument
-    mode: `Write-Output a=b# ; Set-Content .env x`) or start a line comment (expression
-    mode: `$x# it's`, `.5# it's`, `(Get-Date).Year# it's`). Rather than guessing the mode
-    and risking a false relaxation, when an unquoted mid-word '#' is encountered in
-    PowerShell we emit BOTH readings (literal '#' and comment '#') so any denial wins.
+    In PowerShell, an unquoted mid-word '#' or '<#' can either be a literal character
+    (argument mode: `Write-Output a=# ; Set-Content .env x`) or start a comment
+    (expression mode: `$x# it's`, `.5# it's`, `1<# it's #>`). Rather than guessing the
+    mode and risking a false relaxation:
+      1. Emit the literal mid-word view (strip_midword_hash=False).
+      2. If any unquoted mid-word '#' / '<#' appeared, also emit the comment-stripping
+         view (strip_midword_hash=True).
+      3. If >= 2 unquoted mid-word '#' / '<#' appeared with quotes or separators on the
+         same line (mixed expression + command mode ambiguity), also emit a fail-closed
+         ambiguous view (concrete mandatory hits from views 1/2 still take priority).
     """
     views: list[LexResult] = []
     for d in dialects_for(dialect):
         lx = lex(text, d)
         views.append(lx)
-        if d == "powershell" and lx.has_midword_hash:
-            views.append(lex(text, "powershell", strip_midword_hash=True))
+        if d == "powershell" and lx.midword_count >= 1:
+            lx2 = lex(text, "powershell", strip_midword_hash=True)
+            views.append(lx2)
+            if (lx.midword_count >= 2 and lx.midword_dangerous) or (lx2.midword_count >= 2 and lx2.midword_dangerous):
+                views.append(LexResult("powershell", "", (), True, "mixed PowerShell mid-word comment ambiguity"))
     return views
 
 
@@ -207,7 +217,7 @@ def _consume_bash_heredocs(
             cand = line.lstrip("\t") if strip_tabs else line
             i = next_i
             if cand == delim:
-                if has_cr and not opener_crlf:
+                if has_cr != opener_crlf and not (opener_crlf and nl == -1):
                     return None
                 found = True
                 break
@@ -393,7 +403,6 @@ def _read_bash_param_exp(
         return None
     n = len(s)
     start = i
-    braces = 1
     subs: list[str] = []
     while i < n:
         c = s[i]
@@ -469,16 +478,8 @@ def _read_bash_param_exp(
             if collect and not _append_bash_sub(subs, inner, depth + 1):
                 return None
             continue
-        if c == "{":
-            braces += 1
-            i += 1
-            continue
         if c == "}":
-            braces -= 1
-            if braces == 0:
-                return s[start:i], i + 1, subs
-            i += 1
-            continue
+            return s[start:i], i + 1, subs
         i += 1
     return None
 
@@ -605,9 +606,12 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
     start = i
     parens = 1
     case_paren_stack: list[int] = []
+    in_case_pattern: list[bool] = []
     empty_paren: list[bool] = []
     at_word_start = True
     at_cmd_pos = True
+    expect_redir_target = False
+    prefix_arg_mode = ""  # "", "time", or "one-ident"
     pending: list[tuple[str, bool, bool]] = []
     heredoc_count = 0
 
@@ -615,12 +619,46 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
         if empty_paren:
             empty_paren[-1] = False
 
+    def _in_pattern() -> bool:
+        return bool(case_paren_stack) and in_case_pattern[-1] and parens == case_paren_stack[-1]
+
+    def _skip_word_for_redir(pos: int) -> int | None:
+        """Consume one redirection target word starting at pos (skipping spaces/tabs)."""
+        while pos < n and s[pos] in " \t":
+            pos += 1
+        if pos >= n:
+            return pos
+        while pos < n and s[pos] not in _BASH_WORD_BREAK:
+            ch = s[pos]
+            if ch == "\r" and pos + 1 < n and s[pos + 1] == "\n":
+                break
+            if ch == "\\":
+                k2 = _peek_bash_cont(s, pos)
+                pos = k2 if k2 != pos else pos + 2
+                continue
+            if ch == "'":
+                j2 = s.find("'", pos + 1)
+                if j2 == -1:
+                    return None
+                pos = j2 + 1
+                continue
+            if ch == '"':
+                nxt2 = _scan_bash_dquote_embedded(s, pos + 1, depth + 1, None)
+                if nxt2 is None:
+                    return None
+                pos = nxt2
+                continue
+            pos += 1
+        return pos
+
     while i < n:
         c = s[i]
         if c == "\r" and i + 1 < n and s[i + 1] == "\n":
             i += 2
             at_word_start = True
             at_cmd_pos = True
+            expect_redir_target = False
+            prefix_arg_mode = ""
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=True)
                 if consumed is None:
@@ -632,6 +670,8 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i += 1
             at_word_start = True
             at_cmd_pos = True
+            expect_redir_target = False
+            prefix_arg_mode = ""
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=False)
                 if consumed is None:
@@ -656,6 +696,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i += 2
             at_word_start = False
             at_cmd_pos = False
+            prefix_arg_mode = ""
             continue
         if c == "$":
             _mark_non_empty()
@@ -672,6 +713,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 i = j + 1
                 at_word_start = False
                 at_cmd_pos = False
+                prefix_arg_mode = ""
                 continue
             if k < n and s[k] == "{":
                 res = _read_bash_param_exp(s, k + 1, depth + 1, collect=False)
@@ -680,6 +722,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 i = res[1]
                 at_word_start = False
                 at_cmd_pos = False
+                prefix_arg_mode = ""
                 continue
             if k < n and s[k] == "(":
                 m = _peek_bash_cont(s, k + 1)
@@ -690,6 +733,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                     i = res[1]
                     at_word_start = False
                     at_cmd_pos = False
+                    prefix_arg_mode = ""
                     continue
                 res = _read_bash_cmdsub(s, k + 1, depth + 1)
                 if res is None:
@@ -697,6 +741,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 i = res[1]
                 at_word_start = False
                 at_cmd_pos = False
+                prefix_arg_mode = ""
                 continue
         if c == "'":
             _mark_non_empty()
@@ -706,6 +751,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i = j + 1
             at_word_start = False
             at_cmd_pos = False
+            prefix_arg_mode = ""
             continue
         if c == '"':
             _mark_non_empty()
@@ -715,6 +761,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i = nxt
             at_word_start = False
             at_cmd_pos = False
+            prefix_arg_mode = ""
             continue
         if c == "`":
             _mark_non_empty()
@@ -724,14 +771,27 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i = res[1]
             at_word_start = False
             at_cmd_pos = False
+            prefix_arg_mode = ""
             continue
+        # Leading FD redirection like `0</dev/null case ...` or `2>/dev/null case ...`
+        if at_word_start and at_cmd_pos and c.isdigit():
+            d_end = i
+            while d_end < n and s[d_end].isdigit():
+                d_end += 1
+            if d_end < n and s[d_end] in "<>":
+                _mark_non_empty()
+                i = d_end
+                continue
         if c == "<":
             _mark_non_empty()
             k = _peek_bash_cont(s, i + 1)
             if k < n and s[k] == "<":
                 m = _peek_bash_cont(s, k + 1)
                 if m < n and s[m] == "<":
-                    i = m + 1
+                    nxt_pos = _skip_word_for_redir(m + 1) if at_cmd_pos else (m + 1)
+                    if nxt_pos is None:
+                        return None
+                    i = nxt_pos
                     at_word_start = True
                     continue
                 j = m
@@ -750,26 +810,75 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 i = nxt
                 at_word_start = True
                 continue
+            if at_cmd_pos:
+                op_end = i + 2 if (i + 1 < n and s[i + 1] in "&>") else i + 1
+                nxt_pos = _skip_word_for_redir(op_end)
+                if nxt_pos is None:
+                    return None
+                i = nxt_pos
+                at_word_start = True
+                continue
+            i += 1
+            at_word_start = True
+            continue
+        if c == ">":
+            _mark_non_empty()
+            if at_cmd_pos:
+                op_end = i + 2 if (i + 1 < n and s[i + 1] in ">&|") else i + 1
+                nxt_pos = _skip_word_for_redir(op_end)
+                if nxt_pos is None:
+                    return None
+                i = nxt_pos
+                at_word_start = True
+                continue
+            i += 1
+            at_word_start = True
+            continue
+        # Case arm terminators `;;`, `;&`, `;;&` enter next pattern list for the enclosing case.
+        if c == ";" and i + 1 < n and s[i + 1] in ";&":
+            _mark_non_empty()
+            step = 3 if (s[i:i + 3] == ";;&") else 2
+            i += step
+            at_word_start = True
+            at_cmd_pos = True
+            prefix_arg_mode = ""
+            if case_paren_stack and parens == case_paren_stack[-1]:
+                in_case_pattern[-1] = True
+            continue
+        if c == "|" and _in_pattern():
+            # Pattern alternation `a|b)` inside a case pattern does NOT start a new command!
+            _mark_non_empty()
+            i += 1
+            at_word_start = True
+            at_cmd_pos = False
+            prefix_arg_mode = ""
+            continue
         if c in ";&|{":
             _mark_non_empty()
             i += 1
             at_word_start = True
             at_cmd_pos = True
+            prefix_arg_mode = ""
             continue
         if c == "(":
             _mark_non_empty()
+            in_pat_open = _in_pattern()
             parens += 1
             empty_paren.append(True)
             i += 1
             at_word_start = True
-            at_cmd_pos = True
+            # Optional `(pat)` inside a case pattern is NOT command position (fixes `(case)`).
+            at_cmd_pos = not in_pat_open
+            prefix_arg_mode = ""
             continue
         if c == ")":
             if case_paren_stack and parens == case_paren_stack[-1]:
                 # Case pattern terminator at the enclosing case's paren level (never closes $(...))
+                in_case_pattern[-1] = False
                 i += 1
                 at_word_start = True
                 at_cmd_pos = True
+                prefix_arg_mode = ""
                 continue
             was_empty = empty_paren.pop() if empty_paren else False
             parens -= 1
@@ -779,8 +888,27 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 return s[start:i], i + 1
             i += 1
             at_word_start = True
-            # Closing '(pat)' in a case arm OR empty 'f()' function header restores command position.
-            at_cmd_pos = was_empty or (bool(case_paren_stack) and parens == case_paren_stack[-1])
+            prefix_arg_mode = ""
+            if case_paren_stack and parens == case_paren_stack[-1] and in_case_pattern[-1]:
+                # Closing `(pat)` in a case arm finishes the pattern and enters the arm body.
+                in_case_pattern[-1] = False
+                at_cmd_pos = True
+            elif was_empty:
+                # Empty `f()` function header restores command position.
+                at_cmd_pos = True
+            else:
+                at_cmd_pos = False
+            continue
+        # Flags after `time` (e.g. `time -p case ...`, `time -- case ...`) preserve command position.
+        if at_word_start and at_cmd_pos and prefix_arg_mode == "time" and c == "-":
+            _mark_non_empty()
+            j = i
+            while j < n and s[j] not in _BASH_WORD_BREAK:
+                j += 1
+            if s[i:j] == "--":
+                prefix_arg_mode = ""
+            at_word_start = False
+            i = j
             continue
         # Command-position keywords (continuation-aware for ca\<LF>se / es\<LF>ac) + 'in' inside case.
         if at_word_start and (c.isalpha() or c == "!"):
@@ -794,28 +922,43 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             )
             if is_word_end:
                 if at_cmd_pos:
-                    if word == "case":
+                    if prefix_arg_mode == "one-ident" and word not in _BASH_CMD_PREFIX_KW and word not in ("case", "esac"):
+                        # Function/coproc name (e.g. `function f case ...`, `coproc myjob case ...`)
+                        prefix_arg_mode = ""
+                        at_cmd_pos = True
+                    elif word == "case":
                         case_paren_stack.append(parens)
+                        in_case_pattern.append(False)
                         at_cmd_pos = False
+                        prefix_arg_mode = ""
                     elif word == "esac" and case_paren_stack and parens == case_paren_stack[-1]:
                         case_paren_stack.pop()
+                        in_case_pattern.pop()
                         at_cmd_pos = False
+                        prefix_arg_mode = ""
                     elif word in _BASH_CMD_PREFIX_KW:
                         at_cmd_pos = True
+                        if word == "time":
+                            prefix_arg_mode = "time"
+                        elif word in ("function", "coproc"):
+                            prefix_arg_mode = "one-ident"
+                        else:
+                            prefix_arg_mode = ""
                     else:
                         at_cmd_pos = False
-                elif word == "in" and case_paren_stack and parens == case_paren_stack[-1]:
-                    # After `case X in`, `esac` or `(pat)` may appear immediately.
+                        prefix_arg_mode = ""
+                elif word == "in" and case_paren_stack and parens == case_paren_stack[-1] and not in_case_pattern[-1]:
+                    # After `case X in`, enter case pattern list (allowing `esac` or `(pat)` immediately).
+                    in_case_pattern[-1] = True
                     at_cmd_pos = True
+                    prefix_arg_mode = ""
                 at_word_start = False
                 i = j
                 continue
         _mark_non_empty()
-        if c in "<>":
-            at_word_start = True
-        else:
-            at_word_start = False
-            at_cmd_pos = False
+        at_word_start = False
+        at_cmd_pos = False
+        prefix_arg_mode = ""
         i += 1
     return None
 
@@ -1192,13 +1335,30 @@ def _read_ps_herestring(s: str, i: int) -> tuple[str, str, int] | None:
     return None
 
 
+def _record_ps_midword(s: str, i: int, state: list | None) -> None:
+    """Record an unquoted mid-word '#' or '<#' in PowerShell and note if the remainder
+    of the physical line contains quotes or control/redirection operators."""
+    if state is None:
+        return
+    state[0] += 1
+    if state[1]:
+        return
+    n = len(s)
+    j = i
+    while j < n and s[j] not in ("\n", "\r"):
+        if s[j] in _PS_DANGEROUS_TAIL:
+            state[1] = True
+            return
+        j += 1
+
+
 def _read_ps_subexpr(
     s: str,
     i: int,
     depth: int,
     *,
     strip_midword_hash: bool = False,
-    midword_flag: list[bool] | None = None,
+    midword_state: list | None = None,
 ) -> tuple[str, int] | None:
     """Read a PowerShell $(...) subexpression starting after '$('."""
     if depth > MAX_DEPTH:
@@ -1220,19 +1380,25 @@ def _read_ps_subexpr(
             at_word_start = True
             continue
         if c == "<" and i + 1 < n and s[i + 1] == "#":
-            end = s.find("#>", i + 2)
-            if end == -1:
-                return None
-            i = end + 2
-            at_word_start = True
+            if not at_word_start:
+                _record_ps_midword(s, i + 2, midword_state)
+            if at_word_start or strip_midword_hash:
+                end = s.find("#>", i + 2)
+                if end == -1:
+                    return None
+                i = end + 2
+                at_word_start = True
+                continue
+            i += 2
+            at_word_start = False
             continue
         if c == "#":
+            if not at_word_start:
+                _record_ps_midword(s, i + 1, midword_state)
             if at_word_start or strip_midword_hash:
                 while i < n and s[i] not in ("\n", "\r"):
                     i += 1
                 continue
-            if midword_flag is not None:
-                midword_flag[0] = True
             i += 1
             at_word_start = False
             continue
@@ -1274,7 +1440,7 @@ def _read_ps_subexpr(
                 if s[i] == "$" and i + 1 < n and s[i + 1] == "(":
                     res = _read_ps_subexpr(
                         s, i + 2, depth + 1,
-                        strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                        strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                     )
                     if res is None:
                         return None
@@ -1291,7 +1457,7 @@ def _read_ps_subexpr(
         if c == "$" and i + 1 < n and s[i + 1] == "(":
             res = _read_ps_subexpr(
                 s, i + 2, depth + 1,
-                strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             )
             if res is None:
                 return None
@@ -1321,11 +1487,13 @@ def _append_ps_sub(
     depth: int,
     *,
     strip_midword_hash: bool = False,
-    midword_flag: list[bool] | None = None,
+    midword_state: list | None = None,
 ) -> bool:
     sub_res = _lex_powershell(inner, depth, strip_midword_hash=strip_midword_hash)
-    if sub_res.has_midword_hash and midword_flag is not None:
-        midword_flag[0] = True
+    if midword_state is not None:
+        midword_state[0] += sub_res.midword_count
+        if sub_res.midword_dangerous:
+            midword_state[1] = True
     if sub_res.ambiguous:
         return False
     subs.append(inner)
@@ -1340,7 +1508,7 @@ def _extract_ps_dquote_subs(
     depth: int,
     *,
     strip_midword_hash: bool = False,
-    midword_flag: list[bool] | None = None,
+    midword_state: list | None = None,
 ) -> tuple[list[str], str, bool]:
     """Extract PowerShell $(...) subexpressions from a double-quoted here-string body
     and build a sanitized double-quoted representation preserving non-subexpr text."""
@@ -1359,14 +1527,14 @@ def _extract_ps_dquote_subs(
         if c == "$" and i + 1 < n and body[i + 1] == "(":
             res = _read_ps_subexpr(
                 body, i + 2, depth + 1,
-                strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             )
             if res is None:
                 return [], "", True
             inner, nxt = res
             if not _append_ps_sub(
                 subs, inner, depth + 1,
-                strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             ):
                 return [], "", True
             safe.append("$(__HG_SUB__)")
@@ -1391,13 +1559,13 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
 
     out: list[str] = []
     subs: list[str] = []
-    midword_flag = [False]
+    midword_state = [0, False]
     at_word_start = True
     i, n = 0, len(text)
 
     while i < n:
         if len(subs) > MAX_SUBS:
-            return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_flag[0])
+            return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
         c = text[i]
 
         eol = _ps_eol(text, i)
@@ -1413,25 +1581,31 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
             at_word_start = True
             continue
 
-        # Block comment <# ... #> (non-nesting in PowerShell; unclosed -> fail closed)
+        # Block comment <# ... #> (gated on word start unless strip_midword_hash=True)
         if c == "<" and i + 1 < n and text[i + 1] == "#":
-            end = text.find("#>", i + 2)
-            if end == -1:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell block comment", midword_flag[0])
-            out.append("\n" if ("\n" in text[i + 2:end] or "\r" in text[i + 2:end]) else " ")
-            i = end + 2
-            at_word_start = True
+            if not at_word_start:
+                _record_ps_midword(text, i + 2, midword_state)
+            if at_word_start or strip_midword_hash:
+                end = text.find("#>", i + 2)
+                if end == -1:
+                    return LexResult("powershell", "", (), True, "unterminated PowerShell block comment", midword_state[0], midword_state[1])
+                out.append("\n" if ("\n" in text[i + 2:end] or "\r" in text[i + 2:end]) else " ")
+                i = end + 2
+                at_word_start = True
+                continue
+            out.append("<#")
+            i += 2
+            at_word_start = False
             continue
 
         # Line comment # ... (at word start, or mid-word when strip_midword_hash=True).
-        # Mid-word '#' when strip_midword_hash=False sets midword_flag[0]=True so lex_views
-        # also scans the comment-stripping view without ever relaxing the literal view.
         if c == "#":
+            if not at_word_start:
+                _record_ps_midword(text, i + 1, midword_state)
             if at_word_start or strip_midword_hash:
                 while i < n and text[i] not in ("\n", "\r"):
                     i += 1
                 continue
-            midword_flag[0] = True
             out.append(c)
             i += 1
             at_word_start = False
@@ -1441,17 +1615,17 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         if c == "@" and _ps_herestring_opener(text, i) is not None:
             res = _read_ps_herestring(text, i)
             if res is None:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell here-string", midword_flag[0])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell here-string", midword_state[0], midword_state[1])
             family, body, nxt = res
             if family == "'":
                 out.append(_safe_single_literal(body))
             else:
                 extracted, rendered, amb = _extract_ps_dquote_subs(
                     body, depth + 1,
-                    strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                    strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                 )
                 if amb:
-                    return LexResult("powershell", "", (), True, "ambiguous subexpression in PowerShell here-string", midword_flag[0])
+                    return LexResult("powershell", "", (), True, "ambiguous subexpression in PowerShell here-string", midword_state[0], midword_state[1])
                 subs.extend(extracted)
                 out.append(rendered)
             i = nxt
@@ -1496,7 +1670,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 buf.append(text[j])
                 j += 1
             if not closed:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell single quote", midword_flag[0])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell single quote", midword_state[0], midword_state[1])
             buf.append("'")
             out.append("".join(buf))
             i = j
@@ -1511,7 +1685,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
             standalone_literal: str | None = None
             while j < n:
                 if len(subs) > MAX_SUBS:
-                    return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_flag[0])
+                    return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
                 ch = text[j]
                 if ch == "`" and j + 1 < n:
                     if text[j + 1] in _PS_DQUOTE:
@@ -1524,10 +1698,10 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 if ch == "$" and j + 1 < n and text[j + 1] == "(":
                     res = _read_ps_subexpr(
                         text, j + 2, depth + 1,
-                        strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                        strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                     )
                     if res is None:
-                        return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_flag[0])
+                        return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1])
                     inner, nxt = res
                     lit = _pure_quoted_cat_heredoc(inner)
                     if lit is not None and len(buf) == 1 and nxt < n and text[nxt] in _PS_DQUOTE:
@@ -1537,9 +1711,9 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                         break
                     if not _append_ps_sub(
                         subs, inner, depth + 1,
-                        strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                        strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                     ):
-                        return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_flag[0])
+                        return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1])
                     buf.append("$(__HG_SUB__)")
                     j = nxt
                     continue
@@ -1550,7 +1724,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 buf.append(ch)
                 j += 1
             if not closed:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell double quote", midword_flag[0])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell double quote", midword_state[0], midword_state[1])
             if standalone_literal is not None:
                 out.append(standalone_literal)
             else:
@@ -1565,16 +1739,16 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         if c == "$" and i + 1 < n and text[i + 1] == "(":
             res = _read_ps_subexpr(
                 text, i + 2, depth + 1,
-                strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             )
             if res is None:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_flag[0])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1])
             inner, nxt = res
             if not _append_ps_sub(
                 subs, inner, depth + 1,
-                strip_midword_hash=strip_midword_hash, midword_flag=midword_flag,
+                strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             ):
-                return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_flag[0])
+                return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1])
             out.append("$(__HG_SUB__)")
             i = nxt
             at_word_start = False
@@ -1585,8 +1759,8 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         i += 1
 
     if len(subs) > MAX_SUBS:
-        return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_flag[0])
-    return LexResult("powershell", "".join(out), tuple(subs), False, "", midword_flag[0])
+        return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
+    return LexResult("powershell", "".join(out), tuple(subs), False, "", midword_state[0], midword_state[1])
 
 
 def lex(text: str, dialect: str, *, strip_midword_hash: bool = False) -> LexResult:
