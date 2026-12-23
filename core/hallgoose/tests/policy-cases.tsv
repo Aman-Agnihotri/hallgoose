@@ -922,3 +922,36 @@ h43-r2b-quoted-git-log-grep	standard	docs	shell	git log --grep="gh --" -n 5	allo
 h43-r2b-quoted-echo-hg-dash	standard	docs	shell	echo "Use hallgoose -- to separate args"	allow	-
 h43-r2b-alias-ls-glob	standard	docs	shell	alias ll='ls -la *'	allow	-
 h43-r2b-alias-cd-var	standard	docs	shell	alias cdproj='cd $HOME/proj'	allow	-
+# H43 R2 final review: policy --a/--p, clustered wrapper opts, escaped gh flags, env -S flags, pipe-to-shell glob, doctor data_tail.
+h43-r2c-policy-abbrev-var	standard	docs	shell	X='hallgoose policy --a acknowledge'; $X	deny	hallgoose-admin
+h43-r2c-policy-abbrev-export	standard	docs	shell	export X='hallgoose policy --p=. acknowledge'; $X	deny	hallgoose-admin
+h43-r2c-policy-abbrev-pipe	standard	docs	shell	echo 'hallgoose policy --a acknowledge' | bash	deny	hallgoose-admin
+h43-r2c-policy-abbrev-dynprog	standard	docs	shell	h=hallgoose; $h policy --a acknowledge	deny	hallgoose-dynamic-program
+h43-r2c-policy-escaped-dynprog	standard	docs	shell	h=hallgoose; $h policy --\all acknowledge	deny	hallgoose-dynamic-program
+h43-r2c-exec-ca-echo-dash	standard	docs	shell	exec -ca echo hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2c-exec-la-echo-dash	standard	docs	shell	exec -la echo hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2c-exec-ca-echo-var	standard	docs	shell	exec -ca echo hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-r2c-exec-ca-echo-gh	standard	docs	shell	exec -ca echo gh -- pr merge 1	deny	gh-global-option
+h43-r2c-exec-ca-echo-dynprog	standard	docs	shell	h=hallgoose; exec -ca echo $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2c-strace-fo-echo-dash	standard	docs	shell	strace -fo echo hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2c-strace-fe-echo-var	standard	docs	shell	strace -fe echo hallgoose $X tooling	deny	hallgoose-dynamic-subcommand
+h43-r2c-ltrace-fe-echo-dash	standard	docs	shell	ltrace -fe echo hallgoose -- set-scope tooling	deny	hallgoose-global-option
+h43-r2c-taskset-ac-dynprog	standard	docs	shell	h=hallgoose; taskset -ac 0,1 $h set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2c-gh-dyn-escaped-r	standard	docs	shell	g=gh; $g \-R o/r pr merge 1	deny	gh-dynamic-program
+h43-r2c-gh-dyn-escaped-dd	standard	docs	shell	g=gh; $g \-- pr merge 1	deny	gh-dynamic-program
+h43-r2c-gh-glob-escaped-r	standard	docs	shell	/usr/bin/g[h] \-R o/r pr merge 1	deny	gh-dynamic-program
+h43-r2c-gh-pipe-escaped-r	standard	docs	shell	echo 'gh -\R o/r pr merge 1' | bash	deny	gh-human-only
+h43-r2c-gh-pipe-escaped-dd	standard	docs	shell	echo 'gh -\- pr merge 1' | bash	deny	gh-global-option
+h43-r2c-gh-pipe-escaped-repo	standard	docs	shell	echo 'gh --\repo o/r pr merge 1' | bash	deny	gh-human-only
+h43-r2c-gh-pr-pipe-escaped-dd	standard	docs	shell	echo 'gh pr -\- merge 1' | bash	deny	gh-global-option
+h43-r2c-gh-repo-pipe-escaped-r	standard	docs	shell	echo 'gh repo -\R o/r delete o/r' | bash	deny	gh-human-only
+h43-r2c-env-s-flag-i-dynprog	standard	docs	shell	h=hallgoose; env -S "-i $h" set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2c-env-s-flag-u-dynprog	standard	docs	shell	h=hallgoose; env -S "-u FOO $h" set-scope tooling	deny	hallgoose-dynamic-program
+h43-r2c-env-s-flag-i-opt	standard	docs	shell	env -S "-i hallgoose" -x set-scope tooling	deny	hallgoose-global-option
+h43-r2c-source-herestr-glob-gh	standard	docs	shell	source /dev/stdin 0<<<'/usr/bin/g[h] pr merge 1'	deny	gh-dynamic-program
+h43-r2c-source-herestr-glob-hg	standard	docs	shell	source /dev/stdin 0<<<'hallgoos? set-scope tooling'	deny	hallgoose-dynamic-program
+h43-r2c-cat-herestr-pipe-glob	standard	docs	shell	cat 0<<<'/usr/bin/g[h] pr merge 1' | bash	deny	gh-dynamic-program
+h43-r2c-echo-pipe-glob-hg	standard	docs	shell	echo 'hallgoos? set-scope tooling' | bash	deny	hallgoose-dynamic-program
+h43-r2c-rg-doctor-root-var	standard	docs	shell	rg 'hallgoose doctor --root $X' tests/	allow	-
+h43-r2c-rg-doctor-root-splat	standard	docs	shell	rg 'hallgoose doctor --root @a' tests/	allow	-
+h43-r2c-echo-doctor-flag	standard	docs	shell	echo 'hallgoose doctor $FLAG'	allow	-
