@@ -1176,3 +1176,42 @@ h46-ctrl-rel-install-2	standard	docs	shell	./scripts/install	allow	-
 h46-ctrl-ps-assign-str	standard	docs	shell	$x = 'rm .env'	allow	-
 h46-ctrl-ps-assign-date	standard	docs	shell	$x = Get-Date	allow	-
 h46-ctrl-ps-build-date	standard	docs	shell	./build.ps1 (Get-Date)	allow	-
+h46-r3-locked-path-chmod	standard	-	shell	/bin/chmod 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-bs-chmod	standard	-	shell	\chmod 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-quoted-chmod	standard	-	shell	'chmod' 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-exe-chmod	standard	-	shell	chmod.exe 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-if-chmod	standard	-	shell	if true; then /bin/chmod 644 docs/a.md; fi	deny	locked-file-mutation
+h46-r3-install-dotdot	standard	docs	shell	../../usr/bin/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-install-tilde	standard	docs	shell	~/bin/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-install-var	standard	docs	shell	$P/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-ps-assign-git-push	standard	docs	shell	$x=git push	deny	git-push
+h46-r3-ps-null-git-push	standard	docs	shell	$null=git push	deny	git-push
+h46-r3-ps-plus-git-push	standard	docs	shell	$x+=git push	deny	git-push
+h46-r3-ps-typed-git-push	standard	docs	shell	[string]$x=git push	deny	git-push
+h46-r3-ps-assign-npm-pub	standard	docs	shell	$x=npm publish	deny	npm-publish
+h46-r3-ps-assign-vercel	standard	docs	shell	$x=vercel	deny	vercel-default
+h46-r3-ps-assign-sp-vercel	standard	docs	shell	$x = vercel	deny	vercel-default
+h46-r3-ps-plus-rm-secret	standard	docs	shell	$x += Remove-Item .env	deny	secret-file
+h46-r3-ps-braced-rm-secret	standard	docs	shell	${x} = Remove-Item .env	deny	secret-file
+h46-r3-ps-member-rm-secret	standard	docs	shell	$x.y = Remove-Item .env	deny	secret-file
+h46-r3-ps-index-rm-secret	standard	docs	shell	$x[0] = Remove-Item .env	deny	secret-file
+h46-r3-ps-multi-rm-secret	standard	docs	shell	$a, $b = Remove-Item .env	deny	secret-file
+h46-r3-ps-return-rm-secret	standard	docs	shell	return Remove-Item .env	deny	secret-file
+h46-r3-ps-amp-quoted-rm	standard	docs	shell	$x = & 'rm' .env	deny	secret-file
+h46-r3-chmod-slash-range	standard	docs	shell	chmod a/r docs/a.md	deny	outside-scope
+h46-r3-ctrl-find-node-name	standard	docs	shell	find packages/node -name '*.ts'	allow	-
+h46-r3-ctrl-find-node-type	standard	docs	shell	find src/node -type f	allow	-
+h46-r3-ctrl-git-log-node	standard	docs	shell	git log -- src/node -p	allow	-
+h46-r3-ctrl-grep-node-e	standard	docs	shell	grep -rn foo src/node -e bar	allow	-
+h46-r3-ctrl-npm-prefix-node	standard	docs	shell	npm --prefix apps/node test -p	allow	-
+h46-r3-ctrl-rel-install-bs	standard	docs	shell	.\install	allow	-
+h46-r3-ctrl-ps-git-status	standard	docs	shell	$x=git status	allow	-
+h46-r3-ctrl-ps-paren-status	standard	docs	shell	$x=(git status)	allow	-
+h46-r3-ctrl-ps-plus-date	standard	docs	shell	$x += Get-Date	allow	-
+h46-r3-ctrl-ps-member-date	standard	docs	shell	$x.y = Get-Date	allow	-
+h46-r3-ctrl-ps-return-date	standard	docs	shell	return Get-Date	allow	-
+h46-r3-ctrl-ps-env-push	standard	docs	shell	$env:X='git push'	allow	-
+h46-r3-ctrl-chmod-a-eq	standard	docs	shell	chmod a= docs/a.md	allow	-
+h46-r3-ctrl-chmod-go-eq	standard	docs	shell	chmod u=rwx,go= docs/a.md	allow	-
+h46-r3-ctrl-chmod-u-rw-x	standard	docs	shell	chmod u+rw-x docs/a.md	allow	-
+h46-r3-ctrl-chmod-00644	standard	docs	shell	chmod 00644 docs/a.md	allow	-
