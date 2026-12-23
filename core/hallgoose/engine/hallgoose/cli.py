@@ -166,7 +166,7 @@ def _from_kit(a, argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.")
+    ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.", allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--policy-dir", default=str(POLICY_HOME))
     st.add_argument("--quiet", action="store_true")
 
-    d = sub.add_parser("doctor", help="show which protections are verified on this machine")
+    d = sub.add_parser("doctor", help="show which protections are verified on this machine", allow_abbrev=False)
     d.add_argument("--root", help="project root (default: the current directory)")
     d.add_argument("--json", action="store_true", help="the same result as JSON")
     d.add_argument("--remote", action="store_true", help="also check branch protection and code-owner review on GitHub")
@@ -238,17 +238,24 @@ def main(argv: list[str] | None = None) -> int:
 
     from . import orchestration
     orchestration.arguments(sub)
-    from .install import add_arguments
+    from .install import add_arguments, has_policy_double_dash
     add_arguments(sub, from_kit=False)
 
-    a = ap.parse_args(argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "--":
+        ap.error("unexpected '--' before subcommand")
+    if has_policy_double_dash(args):
+        ap.error("unexpected '--' before 'policy' action")
+    if len(args) >= 2 and args[0] in ("worktree", "check", "evidence") and args[1] == "--":
+        ap.error(f"unexpected '--' before '{args[0]}' action")
+    a = ap.parse_args(args)
     if a.cmd in ("orchestration", "exchange", "roles", "set-roles", "worktree", "launch"):
         return orchestration.run(a)
     if a.cmd == "doctor":
         from . import doctor
         return doctor.run(a.root, a.json, a.remote, a.canary, True if a.ascii else None, not a.no_hook_run, a.cockpit, a.verify_sandbox)
     if a.cmd in ("add", "upgrade"):
-        return _from_kit(a, argv if argv is not None else sys.argv[1:])
+        return _from_kit(a, args)
     if a.cmd in ("remove", "uninstall", "policy"):
         from . import install
         return install.run(a, None)
