@@ -100,7 +100,7 @@ _ANSIC_SPAN = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 
 _BOUNDARY_NOBRACE = ";&|()\r\n"
 _HERESTR = re.compile(r"(?:[0-9]+)?<<<")
-_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>|>\||<>|>|<)(?:&(?:[0-9]+|-))?")
+_REDIRECT = re.compile(r"(?:[0-9]+|[&*])?(?:>>|>\||<>|(?:>|<)(?:&(?:[0-9]+|-)?)?)")
 MAX_ENV_SPLICES = 8
 _ANSIC_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -974,60 +974,30 @@ def _check_dynamic_program_args(rest: list[Tok]) -> V.Verdict | None:
     return None
 
 
-def _extract_substitutions(text: str) -> list[str]:
-    """Extract embedded $(...) and backtick command substitution bodies."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        if text[i] == "$" and i + 1 < n and text[i + 1] == "(":
-            depth = 1
-            j = i + 2
-            quote = ""
-            while j < n and depth > 0:
-                ch = text[j]
-                if quote:
-                    if quote == '"' and ch == "\\" and j + 1 < n:
-                        j += 2
-                        continue
-                    if ch == quote:
-                        quote = ""
-                elif ch in ("'", '"'):
-                    quote = ch
-                elif ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                j += 1
-            body = text[i + 2:j - 1] if depth == 0 else text[i + 2:]
-            if body:
-                out.append(body)
-            i = j
-            continue
-        if text[i] == "`":
-            j = i + 1
-            while j < n:
-                if text[j] == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if text[j] == "`":
-                    break
-                j += 1
-            body = text[i + 1:j]
-            if body:
-                out.append(body)
-            i = j + 1
-            continue
-        i += 1
-    return out
-
-
-def _extract_unquoted_backticks(text: str) -> list[str]:
-    """Extract backtick spans outside single quotes from a raw shell command."""
+def _extract_unquoted_substitutions(text: str, *, allow_blocks: bool = True) -> list[str]:
+    """Extract $(...) and backtick command substitution bodies outside single quotes and literal blocks."""
     out: list[str] = []
     i, n = 0, len(text)
     in_double = False
     while i < n:
         ch = text[i]
+        if not in_double and allow_blocks:
+            block = tokens.literal_block(text, i)
+            if block:
+                _, i = block
+                continue
+        if not in_double and ch == "$" and i + 1 < n and text[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "'":
+                    j += 1
+                    break
+                j += 1
+            i = j
+            continue
         if ch == "'" and not in_double:
             j = text.find("'", i + 1)
             if j == -1:
@@ -1040,6 +1010,33 @@ def _extract_unquoted_backticks(text: str) -> list[str]:
         if ch == '"':
             in_double = not in_double
             i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            quote = ""
+            while j < n and depth > 0:
+                c = text[j]
+                if quote:
+                    if quote == '"' and c == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == quote:
+                        quote = ""
+                elif c == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                elif c in ("'", '"'):
+                    quote = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                j += 1
+            body = text[i + 2:j - 1] if depth == 0 else text[i + 2:]
+            if body:
+                out.append(body)
+            i = j
             continue
         if ch == "`":
             j = i + 1
@@ -1176,14 +1173,14 @@ def _continued_parts(original: str):
 
 def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True,
           strict_options: bool = True, data_tail: bool = False) -> V.Verdict | None:
-    # Check backtick spans (including unquoted backticks split across tokens) first.
-    if "`" in command and depth < MAX_DEPTH:
-        for body in _extract_unquoted_backticks(command):
+    allow_blocks = gitnorm.join_continuations(original) == original
+    # Check $(...) and backtick command substitutions outside single quotes and literal blocks first.
+    if ("$(" in command or "`" in command) and depth < MAX_DEPTH:
+        for body in _extract_unquoted_substitutions(command, allow_blocks=allow_blocks):
             v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
             if v is not None:
                 return v
 
-    allow_blocks = gitnorm.join_continuations(original) == original
     has_markup = any(x in original for x in ("#", "<<", "@'", '@"'))
     hidden: list[int] | None = [] if (not allow_blocks or has_markup) and "\n" in original else None
     shell_sink = _has_shell_sink(command)
@@ -1228,13 +1225,6 @@ def _scan(command: str, *, original: str, depth: int, fail_on_parse: bool = True
                     v = _check_embedded(head_text, depth + 1, fail_on_parse=False, strict_options=strict_options, data_tail=data_tail)
                     if v is not None:
                         return v
-
-                for tok in argv[start:]:
-                    if not tok.literal and ("$(" in tok.val or "`" in tok.val):
-                        for body in _extract_substitutions(tok.val):
-                            v = _check_embedded(body, depth + 1, fail_on_parse=False, strict_options=True)
-                            if v is not None:
-                                return v
 
                 # Trailing target tokens in unknown launchers: never trigger dynamic-program checks on
                 # arbitrary arguments; keep admin/launch/gh/--/dynamic checks unless the command is a
