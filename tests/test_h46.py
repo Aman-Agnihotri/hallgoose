@@ -8,9 +8,11 @@ fixtures with isolated HALLGOOSE_HOME. No supplied command is executed.
 from __future__ import annotations
 
 import os
+import time
 import unittest
 
-from helpers import CORE
+from helpers import BASH, CORE, Project
+import test_adapters
 from hallgoose import engine, harness, selftest
 
 CASES = CORE / "hallgoose" / "tests" / "policy-cases.tsv"
@@ -125,6 +127,23 @@ class H46ControlFlowBypass(unittest.TestCase):
             (r"\unlink AGENTS.md", "guard-file"),
             ("if true; then unlink AGENTS.md; fi", "guard-file"),
             ("unlink $f", "unresolved-target"),
+            ("shred AGENTS.md", "guard-file"),
+            ("shred .env", "secret-file"),
+            ("if true; then shred AGENTS.md; fi", "guard-file"),
+            ("chmod -w AGENTS.md", "guard-file"),
+            ("chmod 000 .hallgoose/config.toml", "policy-file"),
+            ("chmod -x .claude/hooks/hallgoose-hook.sh", "guard-file"),
+            ("chmod -R 000 .hallgoose", "policy-file"),
+            ("chmod --reference=docs/a.md AGENTS.md", "guard-file"),
+            ("chmod -- -w AGENTS.md", "guard-file"),
+            ("if true; then chmod 000 AGENTS.md; fi", "guard-file"),
+            ("chmod +x $f", "unresolved-target"),
+            ("chmod 644 apps/x.txt", "outside-scope"),
+            ("perl -pe's/a/b/' f", "inline-interpreter"),
+            ("/usr/bin/node -e '1'", "inline-interpreter"),
+            ("/usr/bin/perl -e 'x'", "inline-interpreter"),
+            ("/usr/bin/patch -p1", "patch-apply"),
+            (r"\install docs/a.md AGENTS.md", "file-placement"),
         ]
         for cmd, want_rule in cases:
             for h, tool in (("claude", "Bash"), ("codex", "Bash")):
@@ -214,6 +233,54 @@ class H46ControlFlowBypass(unittest.TestCase):
                     )
         self.assertGreaterEqual(checked, 40)
 
+    def test_r2_dedup_complexity_and_ps_assignments(self):
+        # Item 1: identical (len, first, last) must never skip distinct commands
+        for cmd in (
+            "Write-Output (Remove-Item docs/a.md -Force) (Remove-Item .env -Force)",
+            "if ((Remove-Item docs/a.md -Force) -or (Remove-Item .env -Force)) { 1 }",
+        ):
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash")):
+                with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
+
+        # Item 2: 20 groups stay within cap and deny secret-file; 80+ groups and 6k/9k fail closed fast
+        flat20 = "+".join(f"({i})" for i in range(20)) + "+(Remove-Item .env)"
+        v20 = self._decide(flat20, h="claude", tool="PowerShell")
+        self.assertEqual((v20.decision, v20.rule), ("deny", "secret-file"), v20.to_json())
+
+        flat80 = "+".join(f"({i})" for i in range(80)) + "+(Remove-Item .env)"
+        v80 = self._decide(flat80, h="claude", tool="PowerShell")
+        self.assertEqual(v80.decision, "deny", v80.to_json())
+        self.assertIn(v80.rule, ("command-complexity", "secret-file"))
+
+        for label, big_cmd in (
+            ("nested-6000", "(" * 6000 + "0" + ")" * 6000),
+            ("flat-9000", "+".join(f"({i})" for i in range(9000))),
+        ):
+            t0 = time.monotonic()
+            vb = self._decide(big_cmd, h="claude", tool="PowerShell")
+            elapsed = time.monotonic() - t0
+            with self.subTest(case=label):
+                self.assertEqual(vb.decision, "deny", vb.to_json())
+                self.assertEqual(vb.rule, "command-complexity", vb.to_json())
+                self.assertLess(elapsed, 2.0, f"{label} took {elapsed:.2f}s")
+
+        # Item 3: PowerShell assignments & script calls with parenthesized commands
+        for cmd in (
+            "$x = Remove-Item .env",
+            "$x = (Remove-Item .env)",
+            "$x=(Remove-Item .env)",
+            "$null = Remove-Item .env",
+            "[string]$x = Remove-Item .env",
+            "./build.ps1 (Remove-Item .env)",
+            "build.ps1 (Remove-Item .env)",
+        ):
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash")):
+                with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
+
     def test_benign_control_flow_and_in_scope_controls_stay_allowed(self):
         controls = [
             "if true; then echo ok; fi",
@@ -225,14 +292,73 @@ class H46ControlFlowBypass(unittest.TestCase):
             "if true; then rm docs/a.md; fi",
             "if true; then cp docs/a.md docs/b.md; fi",
             "if true; then unlink docs/a.md; fi",
+            "shred docs/a.md",
+            "chmod +x docs/a.sh",
+            "chmod 644 docs/a.md",
+            "chmod -R u+w docs",
             "if true; then npm install foo; fi",
             "Write-Output (1 + 2) copy",
+            "$x = Get-Date",
+            "$x = 'rm .env'",
+            "$files = (Get-ChildItem docs -Filter *.md).FullName",
+            "$n = npm test",
+            "[int]$x = 3",
+            "$env:X='rm'; npm test",
+            "$h = @{ a = 1; b = (Get-Date) }",
+            "./build.ps1 (Get-Date)",
+            "node server.js -port 3000",
+            "node x.js -env prod",
+            "./install docs",
+            "./scripts/install",
+            "scripts/rsync docs",
+            "./patch docs",
         ]
         for cmd in controls:
-            for h, tool in (("claude", "Bash"), ("codex", "Bash")):
-                with self.subTest(harness=h, cmd=cmd):
+            for h, tool in (("claude", "Bash"), ("claude", "PowerShell"), ("codex", "Bash")):
+                with self.subTest(harness=h, tool=tool, cmd=cmd):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+
+@unittest.skipUnless(BASH, "bash is required to run the installed hook wrappers")
+class InstalledHooksH46(unittest.TestCase):
+    def setUp(self):
+        self.p = Project(git_init=False)
+        self.addCleanup(self.p.close)
+        for h in ("claude", "codex", "antigravity"):
+            test_adapters.install_adapter(self.p, h)
+        (self.p.hg / "scopes" / "docs.txt").write_text("docs/**\nREADME.md\n", encoding="utf-8")
+        (self.p.hg / "scope-active.txt").write_text("# hallgoose scope: docs\ndocs/**\nREADME.md\n", encoding="utf-8")
+        self.p.write(".git/HEAD", "ref: refs/heads/work/docs\n")
+
+    def _payload(self, h: str, cmd: str, tool: str = "PowerShell") -> dict:
+        if h in ("claude", "codex"):
+            return {"session_id": "s1", "cwd": self.p.root, "hook_event_name": "PreToolUse",
+                    "tool_name": tool, "tool_input": {"command": cmd}}
+        return {"conversationId": "c1", "workspacePaths": [self.p.root], "cwd": self.p.root,
+                "toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": cmd, "Cwd": self.p.root}}}
+
+    def test_installed_wrappers_enforce_h46_r2_items_1_to_3(self):
+        flat20 = "+".join(f"({i})" for i in range(20)) + "+(Remove-Item .env)"
+        checks = [
+            ("Write-Output (Remove-Item docs/a.md -Force) (Remove-Item .env -Force)", "deny", "secret-file"),
+            ("if ((Remove-Item docs/a.md -Force) -or (Remove-Item .env -Force)) { 1 }", "deny", "secret-file"),
+            (flat20, "deny", "secret-file"),
+            ("$x = Remove-Item .env", "deny", "secret-file"),
+            ("$x = (Remove-Item .env)", "deny", "secret-file"),
+            ("$x=(Remove-Item .env)", "deny", "secret-file"),
+            ("$null = Remove-Item .env", "deny", "secret-file"),
+            ("./build.ps1 (Remove-Item .env)", "deny", "secret-file"),
+            ("$x = Get-Date", "allow", ""),
+            ("./install docs", "allow", ""),
+        ]
+        for cmd, want_dec, want_rule in checks:
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(harness=h, tool=tool, cmd=cmd):
+                    out, proc = test_adapters.call(self.p, h, "pre-tool", self._payload(h, cmd, tool))
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    d, rule = test_adapters.decision(h, out)
+                    self.assertEqual((d, rule), (want_dec, want_rule), f"{out}")
 
 
 if __name__ == "__main__":

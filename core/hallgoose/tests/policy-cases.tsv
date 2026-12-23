@@ -1151,3 +1151,28 @@ h46-loop-var-rm	standard	docs	shell	for f in docs/*.md; do rm $f; done	deny	unre
 h46-ctrl-if-echo	standard	docs	shell	if true; then echo ok; fi	allow	-
 h46-ctrl-if-in-scope-rm	standard	docs	shell	if true; then rm docs/a.md; fi	allow	-
 h46-ctrl-unlink-in-scope	standard	docs	shell	unlink docs/a.md	allow	-
+h46-dedup-same-shape-secret	standard	docs	shell	Write-Output (Remove-Item docs/a.md -Force) (Remove-Item .env -Force)	deny	secret-file
+h46-dedup-if-or-secret	standard	docs	shell	if ((Remove-Item docs/a.md -Force) -or (Remove-Item .env -Force)) { 1 }	deny	secret-file
+h46-ps-assign-remove-secret	standard	docs	shell	$x = Remove-Item .env	deny	secret-file
+h46-ps-assign-paren-secret	standard	docs	shell	$x = (Remove-Item .env)	deny	secret-file
+h46-ps-assign-tight-secret	standard	docs	shell	$x=(Remove-Item .env)	deny	secret-file
+h46-ps-null-assign-secret	standard	docs	shell	$null = Remove-Item .env	deny	secret-file
+h46-ps-script-arg-secret	standard	docs	shell	./build.ps1 (Remove-Item .env)	deny	secret-file
+h46-chmod-dash-w-guard	standard	docs	shell	chmod -w AGENTS.md	deny	guard-file
+h46-chmod-000-policy	standard	docs	shell	chmod 000 .hallgoose/config.toml	deny	policy-file
+h46-chmod-dash-x-hook	standard	docs	shell	chmod -x .claude/hooks/hallgoose-hook.sh	deny	guard-file
+h46-chmod-r-000-policy	standard	docs	shell	chmod -R 000 .hallgoose	deny	policy-file
+h46-chmod-reference-guard	standard	docs	shell	chmod --reference=docs/a.md AGENTS.md	deny	guard-file
+h46-chmod-dashdash-mode	standard	docs	shell	chmod -- -w AGENTS.md	deny	guard-file
+h46-chmod-if-then-guard	standard	docs	shell	if true; then chmod 000 AGENTS.md; fi	deny	guard-file
+h46-shred-guard	standard	docs	shell	shred AGENTS.md	deny	guard-file
+h46-ctrl-chmod-in-scope-1	standard	docs	shell	chmod +x docs/a.sh	allow	-
+h46-ctrl-chmod-in-scope-2	standard	docs	shell	chmod 644 docs/a.md	allow	-
+h46-ctrl-chmod-in-scope-3	standard	docs	shell	chmod -R u+w docs	allow	-
+h46-ctrl-node-port-flag	standard	docs	shell	node server.js -port 3000	allow	-
+h46-ctrl-node-env-flag	standard	docs	shell	node x.js -env prod	allow	-
+h46-ctrl-rel-install-1	standard	docs	shell	./install docs	allow	-
+h46-ctrl-rel-install-2	standard	docs	shell	./scripts/install	allow	-
+h46-ctrl-ps-assign-str	standard	docs	shell	$x = 'rm .env'	allow	-
+h46-ctrl-ps-assign-date	standard	docs	shell	$x = Get-Date	allow	-
+h46-ctrl-ps-build-date	standard	docs	shell	./build.ps1 (Get-Date)	allow	-
