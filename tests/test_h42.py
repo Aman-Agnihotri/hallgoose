@@ -102,6 +102,14 @@ class H42HiddenWrites(unittest.TestCase):
             ("echo \"$(cat <<'E'\nit's\nE\n)\"\necho x > .env\necho \"$(cat <<'E'\nit's\nE\n)\"", "secret-file"),
             ("# it's\r\necho x > .env\r\n# it's", "secret-file"),
             ("# it's\ngit commit -m 'Co-Authored-By: Claude'\n# it's", "attribution"),
+            ("# a\r'\necho x > .env\n# b\r'", "secret-file"),
+            ('echo "\\\\" ; echo x > .env ; echo "\\""', "secret-file"),
+            ("cat <<E\n$\\\n(cp docs/a.md AGENTS.md)\nE", "guard-file"),
+            ('echo "$\\\n(cp docs/a.md AGENTS.md)"', "guard-file"),
+            ("cat <\\\n<'E'\nit's\nE\necho x > .env\ncat <\\\n<'E'\nit's\nE", "secret-file"),
+            ('echo "${x:-"\'"}"\necho x > .env\necho "${x:-"\'"}"', "secret-file"),
+            ('echo "$(case a in a) echo "\'" ;; esac)"\necho x > .env\necho "$(case a in a) echo "\'" ;; esac)"', "secret-file"),
+            ("# it's\ngit commit -m \"$(cat <<'EOF'\n&\nCo-Authored-By: Claude\nEOF\n)\"\n# it's", "attribution"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -124,6 +132,18 @@ class H42HiddenWrites(unittest.TestCase):
             ('Write-Output @"\n$(Set-Content .env x)\n"@', "secret-file"),
             ("<# it's #>\r\nSet-Content .env x\r\n<# it's #>", "secret-file"),
             ("<# it's #>\ngit commit -m 'Co-Authored-By: Claude'\n<# it's #>", "attribution"),
+            ("Write-Output @' \nit's\n'@\nSet-Content .env x\nWrite-Output @' \nit's\n'@", "secret-file"),
+            ("Write-Output @'\t\nit's\n'@\nCopy-Item docs/a.md AGENTS.md\nWrite-Output @'\t\nit's\n'@", "guard-file"),
+            ('Write-Output @" \na"b\n"@\nSet-Content .env x\nWrite-Output @" \na"b\n"@', "secret-file"),
+            ('Write-Output "a"# it\'s\nSet-Content .env x\nWrite-Output "b"# it\'s', "secret-file"),
+            ("Write-Output 'a'# it's\nSet-Content .env x\nWrite-Output 'b'# it's", "secret-file"),
+            ("$x=# it's\n1\nSet-Content .env x\n$y=# it's\n2", "secret-file"),
+            ("Write-Output 1,# it's\n2\nSet-Content .env x\nWrite-Output 3,# it's\n4", "secret-file"),
+            ("$x = 1+# it's\n2\nSet-Content .env x\n$y = 3+# it's\n4", "secret-file"),
+            ("$a = @(1,2)\n$x = $a[0]# it's\nSet-Content .env x\n$y = $a[1]# it's", "secret-file"),
+            ('Write-Output "$(\'"\')" ; Set-Content .env x ; Write-Output "$(\'"\')"', "secret-file"),
+            ('Write-Output "a`\\" ; Set-Content .env x ; Write-Output "\\""', "secret-file"),
+            ("Write-Output @\u2018\nit's\n\u2019@\nSet-Content .env x\nWrite-Output @\u2018\nit's\n\u2019@", "secret-file"),
         ]
         for cmd, want_rule in cases:
             for mode in ("standard", "audit"):
@@ -148,6 +168,7 @@ class H42HiddenWrites(unittest.TestCase):
             ("cat <<-'E'\n  E\necho ok", "claude", "Bash"),  # spaces do NOT terminate <<-
             ("cat <<E\n$(unterminated\nE", "claude", "Bash"),  # unclosed cmdsub inside unquoted heredoc
             ("cat <<E\n`unterminated\nE", "claude", "Bash"),  # unclosed backtick inside unquoted heredoc
+            ("cat <<'E'\nE\r\n'\nE\necho x > .env\ncat <<'E'\nE\r\n'\nE", "claude", "Bash"),  # mixed LF opener + CRLF terminator
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),
