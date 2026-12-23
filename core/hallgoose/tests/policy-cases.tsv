@@ -666,9 +666,9 @@ h37-b2-tick-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EO
 h37-boundary-comment-git	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
 h37-boundary-heredoc-git	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -F docs/a.md{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
 h37-boundary-prefix-git	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -F docs/a.md ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
-h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	commit-message-source
-h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
-h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	attribution
+h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	attribution
+h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	attribution
 h37-boundary-comment-pr	standard	docs	shell	# it's{LF}gh pr new -F file{LF}# it's	deny	commit-message-source
 h37-boundary-heredoc-pr	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr new -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
 h37-boundary-prefix-pr	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr new -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source

@@ -146,6 +146,8 @@ class H42HiddenWrites(unittest.TestCase):
         unterminated = [
             ("cat <<'E'\nno terminator here", "claude", "Bash"),
             ("cat <<-'E'\n  E\necho ok", "claude", "Bash"),  # spaces do NOT terminate <<-
+            ("cat <<E\n$(unterminated\nE", "claude", "Bash"),  # unclosed cmdsub inside unquoted heredoc
+            ("cat <<E\n`unterminated\nE", "claude", "Bash"),  # unclosed backtick inside unquoted heredoc
             ("<# unclosed block comment\necho ok", "claude", "PowerShell"),
             ("Write-Output @'\nunclosed here-string", "claude", "PowerShell"),
             ('Write-Output @"\nunclosed double here-string', "claude", "PowerShell"),

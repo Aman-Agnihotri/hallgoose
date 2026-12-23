@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import commands, gitnorm, messages, pswrite, tokens
+from . import commands, gitnorm, lexer, messages, pswrite, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|\s])"
@@ -57,8 +57,64 @@ def _first(regex, lines):
     return any(regex.search(l) for l in lines)
 
 
+def _pick_verdict(orig: V.Verdict, lex_verdicts: list[V.Verdict]) -> V.Verdict:
+    """Combine the original-text backstop verdict and dialect-lexed verdicts without
+    ever relaxing a denial from orig. Concrete mandatory protection hits win over a
+    cross-dialect parse-error; parse-error remains non-relaxable in every mode."""
+    for v in lex_verdicts:
+        if v.denied and v.category not in V.RELAXABLE and v.rule != "parse-error":
+            return v
+    for v in lex_verdicts:
+        if v.denied and v.category not in V.RELAXABLE:
+            return v
+    if orig.denied:
+        return orig
+    for v in lex_verdicts:
+        if v.denied:
+            return v
+    return V.allow()
+
+
 def analyze(command: str, ctx) -> V.Verdict:
     """ctx provides: policy, state, check_target(label, raw) -> Verdict|None, resolve(raw)."""
+    if not command.strip():
+        return V.allow()
+    if len(command) > lexer.MAX_INPUT:
+        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+
+    # Backstop: always run original-text checks first (retained for all of 0.2.7).
+    orig = _analyze_single(command, ctx, lexed=False)
+    if orig.denied and orig.category not in V.RELAXABLE:
+        return orig
+
+    dialect = ctx.request.get("dialect") if isinstance(getattr(ctx, "request", None), dict) else None
+    parse_message = gitnorm.PARSE_MSG
+    if "<<" in command and _first(GIT_COMMIT, gitnorm.normalize(command).lines):
+        parse_message += " Use repeated inline -m arguments for commit messages."
+
+    lex_verdicts: list[V.Verdict] = []
+    seen_texts = {command}
+    for d in lexer.dialects_for(dialect):
+        lx = lexer.lex(command, d)
+        if lx.ambiguous:
+            lex_verdicts.append(V.deny("parse-error", parse_message, V.EVASION))
+            continue
+        if lx.executable.strip() and lx.executable not in seen_texts:
+            seen_texts.add(lx.executable)
+            v = _analyze_single(lx.executable, ctx, lexed=True)
+            if v.denied:
+                lex_verdicts.append(v)
+        for sub in lx.substitutions:
+            if sub.strip() and sub not in seen_texts:
+                seen_texts.add(sub)
+                v = _analyze_single(sub, ctx, lexed=True)
+                if v.denied:
+                    lex_verdicts.append(v)
+
+    return _pick_verdict(orig, lex_verdicts)
+
+
+def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
     if not command.strip():
         return V.allow()
     pol = ctx.policy
@@ -93,7 +149,8 @@ def analyze(command: str, ctx) -> V.Verdict:
     if denied:
         return denied
 
-    denied = messages.check(cmd, pol.forbid_attribution, original=command)
+    dialect = ctx.request.get("dialect") if isinstance(getattr(ctx, "request", None), dict) else None
+    denied = messages.check(cmd, pol.forbid_attribution, original=command, dialect=dialect, use_lexer=not lexed)
     if denied:
         return denied
 

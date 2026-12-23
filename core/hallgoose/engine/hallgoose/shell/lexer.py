@@ -174,18 +174,20 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
             continue
         if c == "$" and i + 1 < n and body[i + 1] == "(":
             if i + 2 < n and body[i + 2] == "(":
-                inner, nxt = _read_bash_arith(body, i + 3, depth + 1)
-                if nxt is None:
+                res = _read_bash_arith(body, i + 3, depth + 1)
+                if res is None:
                     return [], True
+                inner, nxt = res
                 nested, amb = _extract_bash_unquoted_body_subs(inner, depth + 1)
                 if amb:
                     return [], True
                 subs.extend(nested)
                 i = nxt
                 continue
-            inner, nxt = _read_bash_cmdsub(body, i + 2, depth + 1)
-            if nxt is None:
+            res = _read_bash_cmdsub(body, i + 2, depth + 1)
+            if res is None:
                 return [], True
+            inner, nxt = res
             subs.append(inner)
             sub_res = _lex_bash(inner, depth + 1)
             if sub_res.ambiguous:
@@ -196,9 +198,10 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
             i = nxt
             continue
         if c == "`":
-            inner, nxt = _read_bash_backtick(body, i + 1, in_dquote=False)
-            if nxt is None:
+            res = _read_bash_backtick(body, i + 1, in_dquote=False)
+            if res is None:
                 return [], True
+            inner, nxt = res
             subs.append(inner)
             sub_res = _lex_bash(inner, depth + 1)
             if sub_res.ambiguous:

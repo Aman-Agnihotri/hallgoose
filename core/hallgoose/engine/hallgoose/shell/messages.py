@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, pswrite, tokens
+from . import gitnorm, lexer, pswrite, tokens
 
 ATTRIBUTION = re.compile(r"co-authored-by\s*:|generated\s+with\s.{0,8}(?:claude|antigravity|gemini|copilot|codex)", re.I)
 
@@ -191,15 +191,7 @@ def _continued_parts(original):
             yield rest
 
 
-def check(command: str, forbid_attribution=True, *, original: str):
-    # Git normalisation joins continuations even in quoted bodies. The first
-    # terminator may already be gone. Never infer a block from joined lines.
-    allow_blocks = gitnorm.join_continuations(original) == original
-    # Separate ordinary multiline prose from inputs where the two shells
-    # can disagree about a comment, a continuation or a block delimiter.
-    has_markup = any(x in original for x in ("#", "<<", "@'", '@"'))
-    ambiguous = not allow_blocks or has_markup
-    hidden = [] if ambiguous and "\n" in original else None
+def _check_invocations(command: str, forbid_attribution: bool, *, allow_blocks: bool, hidden=None):
     try:
         for argv in tokens.invocations(command, allow_blocks=allow_blocks, hidden=hidden):
             words = [gitnorm.dequote(w) for w, _ in argv]
@@ -231,10 +223,59 @@ def check(command: str, forbid_attribution=True, *, original: str):
                 return result
     except ValueError:
         return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+    return None
+
+
+def check(command: str, forbid_attribution=True, *, original: str, dialect: str | None = None,
+          use_lexer: bool = True):
+    # Git normalisation joins continuations even in quoted bodies. The first
+    # terminator may already be gone. Never infer a block from joined lines.
+    allow_blocks = gitnorm.join_continuations(original) == original
+    # Separate ordinary multiline prose from inputs where the two shells
+    # can disagree about a comment, a continuation or a block delimiter.
+    has_markup = any(x in original for x in ("#", "<<", "@'", '@"', "<#"))
+    ambiguous = not allow_blocks or has_markup
+
+    # Shared H42 lexer pass: inspect comment/heredoc/here-string-stripped executable views
+    # and extracted substitutions so concrete attribution or merge denials win directly
+    # without silent parser disagreement.
+    lex_fallback = None
+    if use_lexer and ambiguous:
+        seen = {original}
+        for d in lexer.dialects_for(dialect):
+            lx = lexer.lex(original, d)
+            if lx.ambiguous:
+                continue
+            candidates = []
+            if lx.executable.strip() and lx.executable not in seen:
+                seen.add(lx.executable)
+                candidates.append(lx.executable)
+            for sub in lx.substitutions:
+                if sub.strip() and sub not in seen:
+                    seen.add(sub)
+                    candidates.append(sub)
+            for part in candidates:
+                gn = gitnorm.normalize(part)
+                if gn.deny:
+                    continue
+                res = _check_invocations(gn.command, forbid_attribution, allow_blocks=True)
+                if res:
+                    if res.rule in ("attribution", "gh-human-only"):
+                        return res
+                    if lex_fallback is None:
+                        lex_fallback = res
+
+    hidden = [] if ambiguous and "\n" in original else None
+    result = _check_invocations(command, forbid_attribution, allow_blocks=allow_blocks, hidden=hidden)
+    if result:
+        return result
 
     if hidden:
         result = _ambiguous_commands(_hidden_parts(command, hidden), forbid_attribution)
         if result:
             return result
     if not allow_blocks and has_markup:
-        return _ambiguous_commands(_continued_parts(original), forbid_attribution)
+        result = _ambiguous_commands(_continued_parts(original), forbid_attribution)
+        if result:
+            return result
+    return lex_fallback
