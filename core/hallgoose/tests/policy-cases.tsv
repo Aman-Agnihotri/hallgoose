@@ -1014,3 +1014,19 @@ h43-r2f-redir-env-greatand	standard	docs	shell	env >&/dev/null /usr/bin/g[h] pr 
 h43-r2f-ctrl-squoted-cmdsub	standard	docs	shell	echo '$(/usr/bin/g[h] pr merge 1)'	allow	-
 h43-r2f-ctrl-safe-cmdsub	standard	docs	shell	echo "$(git status)"	allow	-
 h43-r2f-ctrl-ls-greatand	standard	docs	shell	ls >&/dev/null	allow	-
+# H43 R2 final: <<- heredoc redirect, move-FD 2>&1-, $'...' inside $(...), data_tail cmdsub guard.
+h43-r2g-heredoc-tab-hg	standard	docs	shell	hallgoose <<- EOF set-scope tooling{LF}EOF	deny	hallgoose-admin
+h43-r2g-heredoc-tab-gh	standard	docs	shell	gh <<- EOF pr merge 1{LF}EOF	deny	gh-human-only
+h43-r2g-heredoc-tab-fd	standard	docs	shell	hallgoose 0<<- EOF set-scope tooling{LF}EOF	deny	hallgoose-admin
+h43-r2g-heredoc-tab-glob	standard	docs	shell	<<- EOF /usr/bin/g[h] pr merge 1{LF}EOF	deny	gh-dynamic-program
+h43-r2g-movefd-prefix-glob	standard	docs	shell	2>&1- /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2g-movefd-in-glob	standard	docs	shell	0<&1- /usr/bin/g[h] pr merge 1	deny	gh-dynamic-program
+h43-r2g-movefd-exec-glob	standard	docs	shell	exec /usr/bin/g[h] 2>&1- pr merge 1	deny	gh-dynamic-program
+h43-r2g-cmdsub-ansic-herestr	standard	docs	shell	true <<<"$(echo $'x\')' ; /usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2g-cmdsub-ansic-assign	standard	docs	shell	X="$(echo $'x\')' ; /usr/bin/g[h] pr merge 1)"	deny	gh-dynamic-program
+h43-r2g-ctrl-heredoc-tab-cat	standard	docs	shell	cat <<- EOF{LF}hello{LF}EOF	allow	-
+h43-r2g-ctrl-ls-movefd	standard	docs	shell	ls 2>&1-	allow	-
+h43-r2g-ctrl-rg-squoted-cmdsub-gh	standard	docs	shell	rg '$(gh -- pr merge 1)' docs/	allow	-
+h43-r2g-ctrl-git-grep-squoted-cmdsub	standard	docs	shell	git grep '$(gh -- pr merge)' docs/	allow	-
+h43-r2g-ctrl-rg-squoted-cmdsub-hg	standard	docs	shell	rg '$(hallgoose -- set-scope)' docs/	allow	-
+h43-r2g-rg-dquoted-cmdsub-gh	standard	docs	shell	rg "$(gh -- pr merge 1)" docs/	deny	gh-global-option
