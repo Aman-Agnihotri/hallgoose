@@ -451,8 +451,9 @@ class InstalledHooksH46(unittest.TestCase):
         ]
         for cmd, tool, want_dec, want_rule in scoped_checks:
             for h in ("claude", "codex", "antigravity"):
+                h_tool = "Bash" if h == "codex" else tool
                 with self.subTest(mode="scoped", harness=h, cmd=cmd[:40]):
-                    out, proc = test_adapters.call(self.p, h, "pre-tool", self._payload(h, cmd, tool))
+                    out, proc = test_adapters.call(self.p, h, "pre-tool", self._payload(h, cmd, h_tool))
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     d, rule = test_adapters.decision(h, out)
                     self.assertEqual((d, rule), (want_dec, want_rule), f"{out}")
