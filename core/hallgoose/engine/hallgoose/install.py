@@ -2029,21 +2029,21 @@ def add_arguments(sub, from_kit: bool) -> None:
             p.add_argument("--from", dest="kit", required=True, metavar="KIT", help="a clone of the hallgoose kit to install from")
 
     if from_kit:
-        i = sub.add_parser("install", help="install hallgoose into a project for some harnesses")
+        i = sub.add_parser("install", help="install hallgoose into a project for some harnesses", allow_abbrev=False)
         i.add_argument("--harness", action="append", required=True, metavar="NAMES",
                        help="claude, codex, antigravity (comma separated, or repeat the flag)")
         common(i)
-    a = sub.add_parser("add", help="add harness adapters to an installed project")
+    a = sub.add_parser("add", help="add harness adapters to an installed project", allow_abbrev=False)
     a.add_argument("harness", nargs="+")
     common(a)
-    r = sub.add_parser("remove", help="remove harness adapters (only their own files and AGENTS.md sections)")
+    r = sub.add_parser("remove", help="remove harness adapters (only their own files and AGENTS.md sections)", allow_abbrev=False)
     r.add_argument("harness", nargs="+")
     common(r, adopt=False, force=True)
-    u = sub.add_parser("upgrade", help="update every installed package; a hand-edited file stops the upgrade")
+    u = sub.add_parser("upgrade", help="update every installed package; a hand-edited file stops the upgrade", allow_abbrev=False)
     common(u)
-    x = sub.add_parser("uninstall", help="remove hallgoose completely; leaves only what you wrote (and your customised policy)")
+    x = sub.add_parser("uninstall", help="remove hallgoose completely; leaves only what you wrote (and your customised policy)", allow_abbrev=False)
     common(x, adopt=False, force=True)
-    pp = sub.add_parser("policy", help="your policy files against the kit's defaults: status, diff, acknowledge")
+    pp = sub.add_parser("policy", help="your policy files against the kit's defaults: status, diff, acknowledge", allow_abbrev=False)
     pp.add_argument("action", choices=("status", "diff", "acknowledge"))
     pp.add_argument("files", nargs="*", metavar="FILE", help="policy files (e.g. config.toml or scopes/tooling.txt)")
     pp.add_argument("--all", action="store_true", help="acknowledge every pending kit change")
@@ -2076,12 +2076,36 @@ def run(a, kit: Path | None, out=print) -> int:
     return 2
 
 
+def has_policy_double_dash(args: list[str]) -> bool:
+    """True when '--' precedes the positional action of 'policy' (even after --all/--project)."""
+    if not args or args[0] != "policy":
+        return False
+    i = 1
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            return True
+        if tok == "--all" or tok.startswith("--project="):
+            i += 1
+            continue
+        if tok == "--project":
+            i += 2
+            continue
+        break
+    return False
+
+
 def kit_main(argv: list[str], kit: Path) -> int:
     """The kit's own launcher (installer/hallgoose)."""
     import argparse
-    ap = argparse.ArgumentParser(prog="hallgoose-install", description="Installs hallgoose into a project.")
+    ap = argparse.ArgumentParser(prog="hallgoose-install", description="Installs hallgoose into a project.", allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     add_arguments(sub, from_kit=True)
-    a = ap.parse_args(argv)
+    args = list(argv)
+    if args and args[0] == "--":
+        ap.error("unexpected '--' before subcommand")
+    if has_policy_double_dash(args):
+        ap.error("unexpected '--' before 'policy' action")
+    a = ap.parse_args(args)
     return run(a, kit)

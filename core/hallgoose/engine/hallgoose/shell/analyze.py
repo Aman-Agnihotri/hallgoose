@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import gitnorm, messages, pswrite, tokens
+from . import commands, gitnorm, messages, pswrite, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|\s])"
@@ -82,9 +82,18 @@ def analyze(command: str, ctx) -> V.Verdict:
         if _first(rule.regex, lines):
             return V.deny(rule.id, rule.reason, V.HUMAN_ONLY, policy=".hallgoose/deny-commands.txt")
 
+    # Built-in backstops for hallgoose-admin and gh-human-only run whatever deny-commands.txt says.
+    for rid, rx, msg in commands.BACKSTOP_DENY:
+        if _first(rx, lines):
+            return V.deny(rid, msg, V.HUMAN_ONLY)
+
     if pol.commit_mode == "human" and _first(GIT_COMMIT, lines):
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
+
+    denied = commands.check(cmd, original=command)
+    if denied:
+        return denied
 
     denied = messages.check(cmd, pol.forbid_attribution, original=command)
     if denied:
