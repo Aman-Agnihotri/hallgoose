@@ -14,11 +14,15 @@ from dataclasses import dataclass
 MAX_INPUT = 256_000
 MAX_HEREDOCS = 64
 MAX_DEPTH = 16
+MAX_SUBS = 256
 
 KNOWN_DIALECTS = ("bash", "powershell")
-_BASH_WORD_BREAK = frozenset(" \t\r\n;&|()<>")
-_BASH_DELIM_STOP = frozenset(" \t\r\n;&|()<>")
+# Note: lone CR (\r) is NOT a word break in Bash (only \r\n is handled explicitly as EOL).
+_BASH_WORD_BREAK = frozenset(" \t\n;&|()<>")
+_BASH_DELIM_STOP = frozenset(" \t\n;&|()<>")
+_BASH_CMD_PREFIX_KW = frozenset(("if", "then", "else", "elif", "while", "until", "do", "!"))
 _PS_WORD_BREAK = frozenset(" \t\r\n;&|(){}[],=+-*/%!")
+_PS_EXPR_START = frozenset("$0123456789[@(+-!")
 _PS_SQUOTE = frozenset("'\u2018\u2019\u201a\u201b")
 _PS_DQUOTE = frozenset('"\u201c\u201d\u201e')
 _SIMPLE_CAT_HEREDOC = re.compile(
@@ -94,6 +98,8 @@ def _parse_bash_delim(s: str, i: int) -> tuple[str, bool, int] | None:
     quoted = False
     while i < n and s[i] not in _BASH_DELIM_STOP:
         c = s[i]
+        if c == "\r" and i + 1 < n and s[i + 1] == "\n":
+            break
         if c == "'":
             quoted = True
             i += 1
@@ -172,8 +178,6 @@ def _consume_bash_heredocs(
             i = next_i
             if cand == delim:
                 if has_cr and not opener_crlf:
-                    # Mixed LF opener + CRLF terminator: POSIX Bash keeps '\r' so it does
-                    # NOT terminate, while Windows igncr strips '\r' and DOES terminate.
                     return None
                 found = True
                 break
@@ -184,8 +188,21 @@ def _consume_bash_heredocs(
     return bodies, i
 
 
+def _append_bash_sub(subs: list[str], inner: str, depth: int) -> bool:
+    """Lex a Bash substitution body and append it (and its nested subs) to subs.
+    Returns False if ambiguous or MAX_SUBS is exceeded."""
+    sub_res = _lex_bash(inner, depth)
+    if sub_res.ambiguous:
+        return False
+    subs.append(inner)
+    if sub_res.executable and sub_res.executable != inner:
+        subs.append(sub_res.executable)
+    subs.extend(sub_res.substitutions)
+    return len(subs) <= MAX_SUBS
+
+
 def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], bool]:
-    """Extract $(...) and `...` from an unquoted Bash heredoc body.
+    """Extract $(...), $((...)), ${...}, and `...` from an unquoted Bash heredoc body.
 
     Inside an unquoted heredoc body, single and double quotes are literal characters and
     do NOT suppress command substitution. Only backslash escapes (\\$, \\`, \\\\, and
@@ -199,52 +216,44 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
         c = body[i]
         if c == "\\":
             j = _peek_bash_cont(body, i)
-            if j != i:
-                i = j
-            else:
-                i += 2
+            i = j if j != i else i + 2
             continue
         if c == "$":
             j = _peek_bash_cont(body, i + 1)
+            if j < n and body[j] == "{":
+                res = _read_bash_param_exp(body, j + 1, depth + 1)
+                if res is None:
+                    return [], True
+                _, i, nested_subs = res
+                subs.extend(nested_subs)
+                if len(subs) > MAX_SUBS:
+                    return [], True
+                continue
             if j < n and body[j] == "(":
                 k = _peek_bash_cont(body, j + 1)
                 if k < n and body[k] == "(":
                     res = _read_bash_arith(body, k + 1, depth + 1)
                     if res is None:
                         return [], True
-                    inner, nxt = res
-                    nested, amb = _extract_bash_unquoted_body_subs(inner, depth + 1)
-                    if amb:
+                    _, i, arith_subs = res
+                    subs.extend(arith_subs)
+                    if len(subs) > MAX_SUBS:
                         return [], True
-                    subs.extend(nested)
-                    i = nxt
                     continue
                 res = _read_bash_cmdsub(body, j + 1, depth + 1)
                 if res is None:
                     return [], True
-                inner, nxt = res
-                subs.append(inner)
-                sub_res = _lex_bash(inner, depth + 1)
-                if sub_res.ambiguous:
+                inner, i = res
+                if not _append_bash_sub(subs, inner, depth + 1):
                     return [], True
-                if sub_res.executable and sub_res.executable != inner:
-                    subs.append(sub_res.executable)
-                subs.extend(sub_res.substitutions)
-                i = nxt
                 continue
         if c == "`":
             res = _read_bash_backtick(body, i + 1, in_dquote=False)
             if res is None:
                 return [], True
-            inner, nxt = res
-            subs.append(inner)
-            sub_res = _lex_bash(inner, depth + 1)
-            if sub_res.ambiguous:
+            inner, i = res
+            if not _append_bash_sub(subs, inner, depth + 1):
                 return [], True
-            if sub_res.executable and sub_res.executable != inner:
-                subs.append(sub_res.executable)
-            subs.extend(sub_res.substitutions)
-            i = nxt
             continue
         i += 1
     return subs, False
@@ -278,9 +287,64 @@ def _read_bash_backtick(s: str, i: int, *, in_dquote: bool) -> tuple[str, int] |
     return None
 
 
+def _scan_bash_dquote_embedded(s: str, i: int, depth: int, subs: list[str]) -> int | None:
+    """Scan a Bash double-quoted string starting at i (after opening '\"'), collecting any
+    nested $(...), $((...)), ${...}, and `...` into subs. Returns index after closing '\"'."""
+    if depth > MAX_DEPTH:
+        return None
+    n = len(s)
+    j = i
+    while j < n and s[j] != '"':
+        if s[j] == "\\":
+            k = _peek_bash_cont(s, j)
+            j = k if k != j else j + 2
+            continue
+        if s[j] == "$":
+            k = _peek_bash_cont(s, j + 1)
+            if k < n and s[k] == "(":
+                m = _peek_bash_cont(s, k + 1)
+                if m < n and s[m] == "(":
+                    res = _read_bash_arith(s, m + 1, depth + 1)
+                    if res is None:
+                        return None
+                    _, j, arith_subs = res
+                    subs.extend(arith_subs)
+                    if len(subs) > MAX_SUBS:
+                        return None
+                    continue
+                res = _read_bash_cmdsub(s, k + 1, depth + 1)
+                if res is None:
+                    return None
+                inner, j = res
+                if not _append_bash_sub(subs, inner, depth + 1):
+                    return None
+                continue
+            if k < n and s[k] == "{":
+                res = _read_bash_param_exp(s, k + 1, depth + 1)
+                if res is None:
+                    return None
+                _, j, nested_subs = res
+                subs.extend(nested_subs)
+                if len(subs) > MAX_SUBS:
+                    return None
+                continue
+        if s[j] == "`":
+            res = _read_bash_backtick(s, j + 1, in_dquote=True)
+            if res is None:
+                return None
+            inner, j = res
+            if not _append_bash_sub(subs, inner, depth + 1):
+                return None
+            continue
+        j += 1
+    if j >= n:
+        return None
+    return j + 1
+
+
 def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str]] | None:
     """Read a Bash ${...} parameter expansion starting after '${', respecting nested quotes
-    (POSIX allows \"${x:-"..."}\"), $(...), backticks, and nested ${...}."""
+    (POSIX allows \"${x:-"..."}\"), $(...), $((...)), backticks, and nested ${...}."""
     if depth > MAX_DEPTH:
         return None
     n = len(s)
@@ -291,10 +355,7 @@ def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str
         c = s[i]
         if c == "\\":
             j = _peek_bash_cont(s, i)
-            if j != i:
-                i = j
-            else:
-                i += 2
+            i = j if j != i else i + 2
             continue
         if c == "'":
             j = s.find("'", i + 1)
@@ -303,58 +364,10 @@ def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str
             i = j + 1
             continue
         if c == '"':
-            j = i + 1
-            while j < n and s[j] != '"':
-                if s[j] == "\\":
-                    k = _peek_bash_cont(s, j)
-                    j = k if k != j else j + 2
-                    continue
-                if s[j] == "$":
-                    k = _peek_bash_cont(s, j + 1)
-                    if k < n and s[k] == "(":
-                        m = _peek_bash_cont(s, k + 1)
-                        if m < n and s[m] == "(":
-                            res = _read_bash_arith(s, m + 1, depth + 1)
-                            if res is None:
-                                return None
-                            j = res[1]
-                            continue
-                        res = _read_bash_cmdsub(s, k + 1, depth + 1)
-                        if res is None:
-                            return None
-                        inner, j = res
-                        sub_res = _lex_bash(inner, depth + 1)
-                        if sub_res.ambiguous:
-                            return None
-                        subs.append(inner)
-                        if sub_res.executable and sub_res.executable != inner:
-                            subs.append(sub_res.executable)
-                        subs.extend(sub_res.substitutions)
-                        continue
-                    if k < n and s[k] == "{":
-                        res = _read_bash_param_exp(s, k + 1, depth + 1)
-                        if res is None:
-                            return None
-                        _, j, nested_subs = res
-                        subs.extend(nested_subs)
-                        continue
-                if s[j] == "`":
-                    res = _read_bash_backtick(s, j + 1, in_dquote=True)
-                    if res is None:
-                        return None
-                    inner, j = res
-                    sub_res = _lex_bash(inner, depth + 1)
-                    if sub_res.ambiguous:
-                        return None
-                    subs.append(inner)
-                    if sub_res.executable and sub_res.executable != inner:
-                        subs.append(sub_res.executable)
-                    subs.extend(sub_res.substitutions)
-                    continue
-                j += 1
-            if j >= n:
+            nxt = _scan_bash_dquote_embedded(s, i + 1, depth + 1, subs)
+            if nxt is None:
                 return None
-            i = j + 1
+            i = nxt
             continue
         if c == "$":
             k = _peek_bash_cont(s, i + 1)
@@ -375,19 +388,17 @@ def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str
                     res = _read_bash_arith(s, m + 1, depth + 1)
                     if res is None:
                         return None
-                    i = res[1]
+                    _, i, arith_subs = res
+                    subs.extend(arith_subs)
+                    if len(subs) > MAX_SUBS:
+                        return None
                     continue
                 res = _read_bash_cmdsub(s, k + 1, depth + 1)
                 if res is None:
                     return None
                 inner, i = res
-                sub_res = _lex_bash(inner, depth + 1)
-                if sub_res.ambiguous:
+                if not _append_bash_sub(subs, inner, depth + 1):
                     return None
-                subs.append(inner)
-                if sub_res.executable and sub_res.executable != inner:
-                    subs.append(sub_res.executable)
-                subs.extend(sub_res.substitutions)
                 continue
             if k < n and s[k] == "{":
                 res = _read_bash_param_exp(s, k + 1, depth + 1)
@@ -395,19 +406,16 @@ def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str
                     return None
                 _, i, nested_subs = res
                 subs.extend(nested_subs)
+                if len(subs) > MAX_SUBS:
+                    return None
                 continue
         if c == "`":
             res = _read_bash_backtick(s, i + 1, in_dquote=False)
             if res is None:
                 return None
             inner, i = res
-            sub_res = _lex_bash(inner, depth + 1)
-            if sub_res.ambiguous:
+            if not _append_bash_sub(subs, inner, depth + 1):
                 return None
-            subs.append(inner)
-            if sub_res.executable and sub_res.executable != inner:
-                subs.append(sub_res.executable)
-            subs.extend(sub_res.substitutions)
             continue
         if c == "{":
             braces += 1
@@ -423,39 +431,80 @@ def _read_bash_param_exp(s: str, i: int, depth: int) -> tuple[str, int, list[str
     return None
 
 
-def _read_bash_arith(s: str, i: int, depth: int) -> tuple[str, int] | None:
-    """Read $(( ... )) starting after '$(('."""
+def _read_bash_arith(s: str, i: int, depth: int) -> tuple[str, int, list[str]] | None:
+    """Read $(( ... )) starting after '$((', respecting ${...}, quotes, nested $((...)),
+    $(...), and backticks so '}}' or '))' inside expansions/quotes cannot close $(( early."""
     if depth > MAX_DEPTH:
         return None
     n = len(s)
     start = i
     parens = 0
+    subs: list[str] = []
     while i < n:
         c = s[i]
         if c == "\\":
             j = _peek_bash_cont(s, i)
             i = j if j != i else i + 2
             continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j == -1:
+                return None
+            i = j + 1
+            continue
+        if c == '"':
+            nxt = _scan_bash_dquote_embedded(s, i + 1, depth + 1, subs)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
         if c == "$":
             k = _peek_bash_cont(s, i + 1)
+            if k < n and s[k] == "'":
+                j = k + 1
+                while j < n and s[j] != "'":
+                    if s[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    j += 1
+                if j >= n:
+                    return None
+                i = j + 1
+                continue
+            if k < n and s[k] == "{":
+                res = _read_bash_param_exp(s, k + 1, depth + 1)
+                if res is None:
+                    return None
+                _, i, nested_subs = res
+                subs.extend(nested_subs)
+                if len(subs) > MAX_SUBS:
+                    return None
+                continue
             if k < n and s[k] == "(":
                 m = _peek_bash_cont(s, k + 1)
                 if m < n and s[m] == "(":
                     res = _read_bash_arith(s, m + 1, depth + 1)
                     if res is None:
                         return None
-                    i = res[1]
+                    _, i, nested_subs = res
+                    subs.extend(nested_subs)
+                    if len(subs) > MAX_SUBS:
+                        return None
                     continue
                 res = _read_bash_cmdsub(s, k + 1, depth + 1)
                 if res is None:
                     return None
-                i = res[1]
+                inner, i = res
+                if not _append_bash_sub(subs, inner, depth + 1):
+                    return None
                 continue
         if c == "`":
             res = _read_bash_backtick(s, i + 1, in_dquote=False)
             if res is None:
                 return None
-            i = res[1]
+            inner, i = res
+            if not _append_bash_sub(subs, inner, depth + 1):
+                return None
             continue
         if c == "(":
             parens += 1
@@ -468,7 +517,7 @@ def _read_bash_arith(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 continue
             k = _peek_bash_cont(s, i + 1)
             if k < n and s[k] == ")":
-                return s[start:i], k + 1
+                return s[start:i], k + 1, subs
             return None
         i += 1
     return None
@@ -477,9 +526,9 @@ def _read_bash_arith(s: str, i: int, depth: int) -> tuple[str, int] | None:
 def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
     """Read a Bash $(...) command substitution starting after '$('.
 
-    Respects single/double/ANSI-C quotes, comments (to LF only), ${...}, case ... esac
-    pattern terminators, nested $(...), backticks, \\<LF> continuations, and heredocs
-    inside $(...) so a ')' inside a heredoc or case pattern does not close $(...) early.
+    Respects single/double/ANSI-C quotes, comments (to LF only), ${...}, command-position
+    case ... esac pattern terminators, nested $(...), $((...)), backticks, \\<LF> continuations,
+    and heredocs inside $(...) so a ')' inside a heredoc or case pattern does not close $(...) early.
     """
     if depth > MAX_DEPTH:
         return None
@@ -488,14 +537,17 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
     parens = 1
     case_depth = 0
     at_word_start = True
+    at_cmd_pos = True
     pending: list[tuple[str, bool, bool]] = []
     heredoc_count = 0
+    scratch_subs: list[str] = []
 
     while i < n:
         c = s[i]
         if c == "\r" and i + 1 < n and s[i + 1] == "\n":
             i += 2
             at_word_start = True
+            at_cmd_pos = True
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=True)
                 if consumed is None:
@@ -506,12 +558,17 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
         if c == "\n":
             i += 1
             at_word_start = True
+            at_cmd_pos = True
             if pending:
                 consumed = _consume_bash_heredocs(s, i, pending, opener_crlf=False)
                 if consumed is None:
                     return None
                 _, i = consumed
                 pending.clear()
+            continue
+        if c in " \t":
+            i += 1
+            at_word_start = True
             continue
         if c == "#" and at_word_start:
             while i < n and s[i] != "\n":
@@ -524,6 +581,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 continue
             i += 2
             at_word_start = False
+            at_cmd_pos = False
             continue
         if c == "$":
             k = _peek_bash_cont(s, i + 1)
@@ -538,6 +596,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                     return None
                 i = j + 1
                 at_word_start = False
+                at_cmd_pos = False
                 continue
             if k < n and s[k] == "{":
                 res = _read_bash_param_exp(s, k + 1, depth + 1)
@@ -545,6 +604,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                     return None
                 i = res[1]
                 at_word_start = False
+                at_cmd_pos = False
                 continue
             if k < n and s[k] == "(":
                 m = _peek_bash_cont(s, k + 1)
@@ -554,61 +614,31 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                         return None
                     i = res[1]
                     at_word_start = False
+                    at_cmd_pos = False
                     continue
                 res = _read_bash_cmdsub(s, k + 1, depth + 1)
                 if res is None:
                     return None
                 i = res[1]
                 at_word_start = False
+                at_cmd_pos = False
                 continue
         if c == "'":
-            i += 1
-            while i < n and s[i] != "'":
-                i += 1
-            if i >= n:
+            j = s.find("'", i + 1)
+            if j == -1:
                 return None
-            i += 1
+            i = j + 1
             at_word_start = False
+            at_cmd_pos = False
             continue
         if c == '"':
-            i += 1
-            while i < n and s[i] != '"':
-                if s[i] == "\\":
-                    j = _peek_bash_cont(s, i)
-                    i = j if j != i else i + 2
-                    continue
-                if s[i] == "$":
-                    k = _peek_bash_cont(s, i + 1)
-                    if k < n and s[k] == "{":
-                        res = _read_bash_param_exp(s, k + 1, depth + 1)
-                        if res is None:
-                            return None
-                        i = res[1]
-                        continue
-                    if k < n and s[k] == "(":
-                        m = _peek_bash_cont(s, k + 1)
-                        if m < n and s[m] == "(":
-                            res = _read_bash_arith(s, m + 1, depth + 1)
-                            if res is None:
-                                return None
-                            i = res[1]
-                            continue
-                        res = _read_bash_cmdsub(s, k + 1, depth + 1)
-                        if res is None:
-                            return None
-                        i = res[1]
-                        continue
-                if s[i] == "`":
-                    res = _read_bash_backtick(s, i + 1, in_dquote=True)
-                    if res is None:
-                        return None
-                    i = res[1]
-                    continue
-                i += 1
-            if i >= n:
+            scratch_subs.clear()
+            nxt = _scan_bash_dquote_embedded(s, i + 1, depth + 1, scratch_subs)
+            if nxt is None:
                 return None
-            i += 1
+            i = nxt
             at_word_start = False
+            at_cmd_pos = False
             continue
         if c == "`":
             res = _read_bash_backtick(s, i + 1, in_dquote=False)
@@ -616,6 +646,7 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 return None
             i = res[1]
             at_word_start = False
+            at_cmd_pos = False
             continue
         if c == "<":
             k = _peek_bash_cont(s, i + 1)
@@ -641,27 +672,22 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 i = nxt
                 at_word_start = True
                 continue
-        if at_word_start and c in ("c", "e"):
-            if s.startswith("case", i) and (i + 4 >= n or s[i + 4] in _BASH_WORD_BREAK):
-                case_depth += 1
-                i += 4
-                at_word_start = False
-                continue
-            if s.startswith("esac", i) and (i + 4 >= n or s[i + 4] in _BASH_WORD_BREAK):
-                if case_depth > 0:
-                    case_depth -= 1
-                i += 4
-                at_word_start = False
-                continue
+        if c in ";&|{":
+            i += 1
+            at_word_start = True
+            at_cmd_pos = True
+            continue
         if c == "(":
             parens += 1
             i += 1
             at_word_start = True
+            at_cmd_pos = True
             continue
         if c == ")":
             if parens == 1 and case_depth > 0:
                 i += 1
                 at_word_start = True
+                at_cmd_pos = True
                 continue
             parens -= 1
             if parens == 0:
@@ -670,8 +696,34 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
                 return s[start:i], i + 1
             i += 1
             at_word_start = True
+            at_cmd_pos = False
             continue
-        at_word_start = c in _BASH_WORD_BREAK
+        # Track command-position keywords (case / esac / control prefixes) cleanly so
+        # arguments like `grep case` or `echo esac` never affect case_depth.
+        if at_word_start and at_cmd_pos and (c.isalpha() or c == "!"):
+            j = i
+            while j < n and (s[j].isalnum() or s[j] in "_!"):
+                j += 1
+            if j >= n or s[j] in _BASH_WORD_BREAK or (s[j] == "\r" and j + 1 < n and s[j + 1] == "\n"):
+                word = s[i:j]
+                if word == "case":
+                    case_depth += 1
+                    at_cmd_pos = False
+                elif word == "esac" and case_depth > 0:
+                    case_depth -= 1
+                    at_cmd_pos = False
+                elif word in _BASH_CMD_PREFIX_KW:
+                    at_cmd_pos = True
+                else:
+                    at_cmd_pos = False
+                at_word_start = False
+                i = j
+                continue
+        if c in "<>":
+            at_word_start = True
+        else:
+            at_word_start = False
+            at_cmd_pos = False
         i += 1
     return None
 
@@ -714,6 +766,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
     i, n = 0, len(text)
 
     while i < n:
+        if len(subs) > MAX_SUBS:
+            return LexResult("bash", "", (), True, "too many command substitutions")
         c = text[i]
 
         # Line endings (with pending heredoc consumption)
@@ -822,11 +876,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     res = _read_bash_arith(text, m + 1, depth + 1)
                     if res is None:
                         return LexResult("bash", "", (), True, "unterminated arithmetic expansion")
-                    inner, nxt = res
-                    extracted, amb = _extract_bash_unquoted_body_subs(inner, depth + 1)
-                    if amb:
-                        return LexResult("bash", "", (), True, "ambiguous substitution inside arithmetic")
-                    subs.extend(extracted)
+                    _, nxt, arith_subs = res
+                    subs.extend(arith_subs)
                     out.append("$((0))")
                     i = nxt
                     at_word_start = False
@@ -839,13 +890,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                 if lit is not None:
                     out.append(_safe_single_literal(lit))
                 else:
-                    sub_res = _lex_bash(inner, depth + 1)
-                    if sub_res.ambiguous:
+                    if not _append_bash_sub(subs, inner, depth + 1):
                         return LexResult("bash", "", (), True, "ambiguous command substitution")
-                    subs.append(inner)
-                    if sub_res.executable and sub_res.executable != inner:
-                        subs.append(sub_res.executable)
-                    subs.extend(sub_res.substitutions)
                     out.append("$(__HG_SUB__)")
                 i = nxt
                 at_word_start = False
@@ -867,6 +913,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             buf = ['"']
             standalone_literal: str | None = None
             while j < n and text[j] != '"':
+                if len(subs) > MAX_SUBS:
+                    return LexResult("bash", "", (), True, "too many command substitutions")
                 ch = text[j]
                 if ch == "\\":
                     k = _peek_bash_cont(text, j)
@@ -899,11 +947,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                             res = _read_bash_arith(text, m + 1, depth + 1)
                             if res is None:
                                 return LexResult("bash", "", (), True, "unterminated arithmetic expansion")
-                            inner, nxt = res
-                            extracted, amb = _extract_bash_unquoted_body_subs(inner, depth + 1)
-                            if amb:
-                                return LexResult("bash", "", (), True, "ambiguous substitution inside arithmetic")
-                            subs.extend(extracted)
+                            _, nxt, arith_subs = res
+                            subs.extend(arith_subs)
                             buf.append("$((0))")
                             j = nxt
                             continue
@@ -919,13 +964,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                                 break
                             buf.append(lit.replace("\r\n", " ").replace("\n", " ").replace('"', " ").replace("'", " ").replace("\\", " "))
                         else:
-                            sub_res = _lex_bash(inner, depth + 1)
-                            if sub_res.ambiguous:
+                            if not _append_bash_sub(subs, inner, depth + 1):
                                 return LexResult("bash", "", (), True, "ambiguous command substitution")
-                            subs.append(inner)
-                            if sub_res.executable and sub_res.executable != inner:
-                                subs.append(sub_res.executable)
-                            subs.extend(sub_res.substitutions)
                             buf.append("$(__HG_SUB__)")
                         j = nxt
                         continue
@@ -934,13 +974,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     if res is None:
                         return LexResult("bash", "", (), True, "unterminated backtick substitution")
                     inner, nxt = res
-                    sub_res = _lex_bash(inner, depth + 1)
-                    if sub_res.ambiguous:
+                    if not _append_bash_sub(subs, inner, depth + 1):
                         return LexResult("bash", "", (), True, "ambiguous backtick substitution")
-                    subs.append(inner)
-                    if sub_res.executable and sub_res.executable != inner:
-                        subs.append(sub_res.executable)
-                    subs.extend(sub_res.substitutions)
                     buf.append("`__HG_BT__`")
                     j = nxt
                     continue
@@ -964,13 +999,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             if res is None:
                 return LexResult("bash", "", (), True, "unterminated backtick substitution")
             inner, nxt = res
-            sub_res = _lex_bash(inner, depth + 1)
-            if sub_res.ambiguous:
+            if not _append_bash_sub(subs, inner, depth + 1):
                 return LexResult("bash", "", (), True, "ambiguous backtick substitution")
-            subs.append(inner)
-            if sub_res.executable and sub_res.executable != inner:
-                subs.append(sub_res.executable)
-            subs.extend(sub_res.substitutions)
             out.append("`__HG_BT__`")
             i = nxt
             at_word_start = False
@@ -1008,8 +1038,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
         at_word_start = c in _BASH_WORD_BREAK
         i += 1
 
-    # Single-line heredoc stub with no trailing newline (e.g. `cat <<EOF > apps/api/x.txt`)
-    # never started a body; leave its opener line's redirects intact for downstream checks.
+    if len(subs) > MAX_SUBS:
+        return LexResult("bash", "", (), True, "too many command substitutions")
     return LexResult("bash", "".join(out), tuple(subs))
 
 
@@ -1029,7 +1059,7 @@ def _ps_eol(s: str, i: int) -> int:
 
 def _ps_herestring_opener(s: str, i: int) -> tuple[str, int] | None:
     """If s[i:] starts a PowerShell here-string (@' or @\" or Unicode smart-quote equivalent,
-    followed by optional horizontal spaces/tabs and a line break), return (quote_family, body_start)."""
+    followed by optional horizontal whitespace and a line break), return (quote_family, body_start)."""
     n = len(s)
     if i + 2 >= n or s[i] != "@":
         return None
@@ -1041,7 +1071,7 @@ def _ps_herestring_opener(s: str, i: int) -> tuple[str, int] | None:
     else:
         return None
     j = i + 2
-    while j < n and s[j] in " \t":
+    while j < n and s[j].isspace() and s[j] not in "\r\n":
         j += 1
     eol = _ps_eol(s, j)
     if eol == 0:
@@ -1050,11 +1080,7 @@ def _ps_herestring_opener(s: str, i: int) -> tuple[str, int] | None:
 
 
 def _read_ps_herestring(s: str, i: int) -> tuple[str, str, int] | None:
-    """Read a PowerShell @'...'@ or @\"...\"@ here-string starting at '@' (index i).
-
-    Permits horizontal spaces/tabs after @'/@\" before newline, supports Unicode smart quotes,
-    and closes at column-0 '<quote>@'. Returns (quote_family, body, next_i) or None.
-    """
+    """Read a PowerShell @'...'@ or @\"...\"@ here-string starting at '@' (index i)."""
     opened = _ps_herestring_opener(s, i)
     if opened is None:
         return None
@@ -1082,12 +1108,20 @@ def _read_ps_subexpr(s: str, i: int, depth: int) -> tuple[str, int] | None:
     start = i
     parens = 1
     at_word_start = True
+    at_stmt_start = True
+    in_expr_stmt = False
 
     while i < n:
         c = s[i]
         eol = _ps_eol(s, i)
         if eol:
             i += eol
+            at_word_start = True
+            at_stmt_start = True
+            in_expr_stmt = False
+            continue
+        if c.isspace():
+            i += 1
             at_word_start = True
             continue
         if c == "<" and i + 1 < n and s[i + 1] == "#":
@@ -1097,10 +1131,13 @@ def _read_ps_subexpr(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i = end + 2
             at_word_start = True
             continue
-        if c == "#" and at_word_start:
+        if c == "#" and (at_word_start or in_expr_stmt):
             while i < n and s[i] not in ("\n", "\r"):
                 i += 1
             continue
+        if at_stmt_start:
+            in_expr_stmt = c in _PS_EXPR_START or c in _PS_SQUOTE or c in _PS_DQUOTE
+            at_stmt_start = False
         if c == "@" and _ps_herestring_opener(s, i) is not None:
             res = _read_ps_herestring(s, i)
             if res is None:
@@ -1161,6 +1198,8 @@ def _read_ps_subexpr(s: str, i: int, depth: int) -> tuple[str, int] | None:
             parens += 1
             i += 1
             at_word_start = True
+            at_stmt_start = True
+            in_expr_stmt = False
             continue
         if c == ")":
             parens -= 1
@@ -1169,9 +1208,28 @@ def _read_ps_subexpr(s: str, i: int, depth: int) -> tuple[str, int] | None:
             i += 1
             at_word_start = True
             continue
-        at_word_start = c in _PS_WORD_BREAK
+        if c in ";|{}":
+            at_stmt_start = True
+            in_expr_stmt = False
+            at_word_start = True
+        elif c == "=":
+            in_expr_stmt = True
+            at_word_start = True
+        else:
+            at_word_start = c in _PS_WORD_BREAK
         i += 1
     return None
+
+
+def _append_ps_sub(subs: list[str], inner: str, depth: int) -> bool:
+    sub_res = _lex_powershell(inner, depth)
+    if sub_res.ambiguous:
+        return False
+    subs.append(inner)
+    if sub_res.executable and sub_res.executable != inner:
+        subs.append(sub_res.executable)
+    subs.extend(sub_res.substitutions)
+    return len(subs) <= MAX_SUBS
 
 
 def _extract_ps_dquote_subs(body: str, depth: int) -> tuple[list[str], str, bool]:
@@ -1194,13 +1252,8 @@ def _extract_ps_dquote_subs(body: str, depth: int) -> tuple[list[str], str, bool
             if res is None:
                 return [], "", True
             inner, nxt = res
-            sub_res = _lex_powershell(inner, depth + 1)
-            if sub_res.ambiguous:
+            if not _append_ps_sub(subs, inner, depth + 1):
                 return [], "", True
-            subs.append(inner)
-            if sub_res.executable and sub_res.executable != inner:
-                subs.append(sub_res.executable)
-            subs.extend(sub_res.substitutions)
             safe.append("$(__HG_SUB__)")
             i = nxt
             continue
@@ -1224,15 +1277,27 @@ def _lex_powershell(text: str, depth: int = 0) -> LexResult:
     out: list[str] = []
     subs: list[str] = []
     at_word_start = True
+    at_stmt_start = True
+    in_expr_stmt = False
     i, n = 0, len(text)
 
     while i < n:
+        if len(subs) > MAX_SUBS:
+            return LexResult("powershell", "", (), True, "too many PowerShell subexpressions")
         c = text[i]
 
         eol = _ps_eol(text, i)
         if eol:
             out.append("\n")
             i += eol
+            at_word_start = True
+            at_stmt_start = True
+            in_expr_stmt = False
+            continue
+
+        if c.isspace():
+            out.append(c)
+            i += 1
             at_word_start = True
             continue
 
@@ -1246,13 +1311,17 @@ def _lex_powershell(text: str, depth: int = 0) -> LexResult:
             at_word_start = True
             continue
 
-        # Line comment # ... (trailing backtick inside comment is NOT a continuation)
-        if c == "#" and at_word_start:
+        # Line comment # ... (word start OR anywhere in expression mode; trailing ` is NOT continuation)
+        if c == "#" and (at_word_start or in_expr_stmt):
             while i < n and text[i] not in ("\n", "\r"):
                 i += 1
             continue
 
-        # Here-strings @'...'@ / @"..."@ (including optional trailing spaces/tabs and smart quotes)
+        if at_stmt_start:
+            in_expr_stmt = c in _PS_EXPR_START or c in _PS_SQUOTE or c in _PS_DQUOTE
+            at_stmt_start = False
+
+        # Here-strings @'...'@ / @"..."@ (including optional horizontal whitespace and smart quotes)
         if c == "@" and _ps_herestring_opener(text, i) is not None:
             res = _read_ps_herestring(text, i)
             if res is None:
@@ -1322,6 +1391,8 @@ def _lex_powershell(text: str, depth: int = 0) -> LexResult:
             closed = False
             standalone_literal: str | None = None
             while j < n:
+                if len(subs) > MAX_SUBS:
+                    return LexResult("powershell", "", (), True, "too many PowerShell subexpressions")
                 ch = text[j]
                 if ch == "`" and j + 1 < n:
                     if text[j + 1] in _PS_DQUOTE:
@@ -1342,13 +1413,8 @@ def _lex_powershell(text: str, depth: int = 0) -> LexResult:
                         closed = True
                         j = nxt + 1
                         break
-                    sub_res = _lex_powershell(inner, depth + 1)
-                    if sub_res.ambiguous:
+                    if not _append_ps_sub(subs, inner, depth + 1):
                         return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression")
-                    subs.append(inner)
-                    if sub_res.executable and sub_res.executable != inner:
-                        subs.append(sub_res.executable)
-                    subs.extend(sub_res.substitutions)
                     buf.append("$(__HG_SUB__)")
                     j = nxt
                     continue
@@ -1376,22 +1442,31 @@ def _lex_powershell(text: str, depth: int = 0) -> LexResult:
             if res is None:
                 return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression")
             inner, nxt = res
-            sub_res = _lex_powershell(inner, depth + 1)
-            if sub_res.ambiguous:
+            if not _append_ps_sub(subs, inner, depth + 1):
                 return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression")
-            subs.append(inner)
-            if sub_res.executable and sub_res.executable != inner:
-                subs.append(sub_res.executable)
-            subs.extend(sub_res.substitutions)
             out.append("$(__HG_SUB__)")
             i = nxt
             at_word_start = False
             continue
 
         out.append(c)
-        at_word_start = c in _PS_WORD_BREAK
+        if c in ";|{}":
+            at_stmt_start = True
+            in_expr_stmt = False
+            at_word_start = True
+        elif c == "(":
+            at_stmt_start = True
+            in_expr_stmt = False
+            at_word_start = True
+        elif c == "=":
+            in_expr_stmt = True
+            at_word_start = True
+        else:
+            at_word_start = c in _PS_WORD_BREAK
         i += 1
 
+    if len(subs) > MAX_SUBS:
+        return LexResult("powershell", "", (), True, "too many PowerShell subexpressions")
     return LexResult("powershell", "".join(out), tuple(subs))
 
 

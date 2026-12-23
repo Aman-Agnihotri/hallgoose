@@ -233,7 +233,10 @@ def check(command: str, forbid_attribution=True, *, original: str, dialect: str 
     allow_blocks = gitnorm.join_continuations(original) == original
     # Separate ordinary multiline prose from inputs where the two shells
     # can disagree about a comment, a continuation or a block delimiter.
-    has_markup = any(x in original for x in ("#", "<<", "@'", '@"', "<#"))
+    has_markup = any(x in original for x in (
+        "#", "<<", "@'", '@"', "<#",
+        "@\u2018", "@\u2019", "@\u201a", "@\u201b", "@\u201c", "@\u201d", "@\u201e",
+    ))
     ambiguous = not allow_blocks or has_markup
 
     # Shared H42 lexer pass: inspect comment/heredoc/here-string-stripped executable views
