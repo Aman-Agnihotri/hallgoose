@@ -93,11 +93,15 @@ def redirect_targets(cmd: str) -> list[str] | None:
     return out
 
 
-def shell_words(cmd: str) -> list[str] | None:
+def shell_words(cmd: str, *, keep_newlines: bool = False) -> list[str] | None:
     """Words and control operators of a command line. None on a parse error."""
     toks = []
     i, n = 0, len(cmd)
     while i < n:
+        if keep_newlines and cmd[i] in "\r\n":
+            toks.append("\n")
+            i += 1
+            continue
         if cmd[i].isspace():
             i += 1
             continue

@@ -276,8 +276,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
         if m:
             return m
 
-    if _first(SED_I, cmd_lines):
-        sed_files = _sed_files(words)
+    for sed_files in _sed_in_place_checks(cmd, cmd_lines, words):
         for f in sed_files:
             m = take(scratch_only("sed -i", f, "sed-in-place", "in-place sed on '{target}' is not allowed; edit the file with the file tools (they are path-checked)."))
             if m:
@@ -317,8 +316,10 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
     return found[0] if found else V.allow()
 
 
-OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@("}
+OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@(", "\n"}
 REDIR_WORD = re.compile(r"^[0-9*&]?>")
+_SED_SHORT_NO_VAL = frozenset("nErsuzb")
+_SED_SHORT_VAL = frozenset("efl")
 
 
 def _args_after(words: list[str], command: str) -> list[str]:
@@ -341,30 +342,127 @@ def _args_after(words: list[str], command: str) -> list[str]:
     return out
 
 
-def _sed_files(words: list[str]) -> list[str]:
-    """The files of every in-place sed: its arguments minus the script."""
-    out = []
-    i = 0
-    while i < len(words):
-        if re.split(r"[\\/]", words[i].lower())[-1] in ("sed", "sed.exe"):
+def _is_sed_cmd(word: str) -> bool:
+    low = word.lower()
+    if re.split(r"[\\/]", low)[-1] in ("sed", "sed.exe"):
+        return True
+    if "`" in word or "\\" in word:
+        unesc = re.sub(r"[`\\]", "", low)
+        if unesc in ("sed", "sed.exe"):
+            return True
+    return False
+
+
+def _is_sed_long_prefix(opt: str, full: str, min_len: int) -> bool:
+    return len(opt) >= min_len and full.startswith(opt)
+
+
+def _sed_invocations(words: list[str]) -> list[tuple[bool, list[str]]]:
+    """Parse every sed invocation in a tokenized word sequence.
+
+    Short options: n E r s u z b take no value; e f l take a value from the rest of the
+    word or the next word; i or any other character counts as in-place.
+    Long options: any prefix of --in-place (with or without =value) counts as in-place;
+    --expression, --file and --line-length take a value. Options may follow file names;
+    parsing stops at '--' and at shell operators.
+    """
+    out: list[tuple[bool, list[str]]] = []
+    i, n = 0, len(words)
+    while i < n:
+        if _is_sed_cmd(words[i]):
             j = i + 1
+            in_place = False
             script_given = False
-            args = []
-            while j < len(words) and words[j] not in OPERATORS:
+            end_opts = False
+            args: list[str] = []
+            while j < n and words[j] not in OPERATORS:
                 w = words[j]
                 if REDIR_WORD.match(w):
                     j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
                     continue
-                if w in ("-e", "-f", "--expression", "--file"):
-                    script_given = True
+                if w in ("<", "<<", "<<<", "0<"):
                     j += 2
                     continue
-                if w.startswith("--expression=") or w.startswith("--file="):
-                    script_given = True
-                elif not w.startswith("-"):
+                if w.startswith("<"):
+                    j += 1
+                    continue
+                if end_opts or not w.startswith("-") or w == "-":
                     args.append(w)
+                    j += 1
+                    continue
+                if w == "--":
+                    end_opts = True
+                    j += 1
+                    continue
+                if w.startswith("--"):
+                    opt, eq, _ = w.partition("=")
+                    if _is_sed_long_prefix(opt, "--in-place", 3):
+                        in_place = True
+                    elif _is_sed_long_prefix(opt, "--expression", 3) or _is_sed_long_prefix(opt, "--file", 4):
+                        script_given = True
+                        if not eq and j + 1 < n and words[j + 1] not in OPERATORS:
+                            j += 1
+                    elif _is_sed_long_prefix(opt, "--line-length", 3):
+                        if not eq and j + 1 < n and words[j + 1] not in OPERATORS:
+                            j += 1
+                    j += 1
+                    continue
+                k = 1
+                while k < len(w):
+                    ch = w[k]
+                    if ch in _SED_SHORT_NO_VAL:
+                        k += 1
+                        continue
+                    if ch in _SED_SHORT_VAL:
+                        if ch in ("e", "f"):
+                            script_given = True
+                        if k + 1 == len(w) and j + 1 < n and words[j + 1] not in OPERATORS:
+                            j += 1
+                        break
+                    in_place = True
+                    break
                 j += 1
-            out.extend(args if script_given else args[1:])
+            out.append((in_place, args if script_given else args[1:]))
             i = j
+            continue
         i += 1
+    return out
+
+
+def _sed_in_place_checks(cmd: str, cmd_lines: list[str], full_words: list[str]) -> list[list[str]]:
+    """Return the target file list for each in-place sed invocation across cmd_lines.
+
+    Checks each line via shell_words. When a line cannot be split on its own (for example
+    a multi-line quoted script), splits cmd on unquoted newlines via shell_words(...,
+    keep_newlines=True), and falls back to the legacy SED_I regex for any unparseable line.
+    """
+    hits: list[list[str]] = []
+    per_line = [(ln, tokens.shell_words(ln)) for ln in cmd_lines]
+    if all(lw is not None for _, lw in per_line):
+        for _, lw in per_line:
+            for in_place, files in _sed_invocations(lw):
+                if in_place:
+                    hits.append(files)
+        return hits
+    ml_words = tokens.shell_words(cmd, keep_newlines=True)
+    if ml_words is not None:
+        for in_place, files in _sed_invocations(ml_words):
+            if in_place:
+                hits.append(files)
+        return hits
+    for ln, lw in per_line:
+        if lw is not None:
+            for in_place, files in _sed_invocations(lw):
+                if in_place:
+                    hits.append(files)
+        elif SED_I.search(ln):
+            hits.append(_sed_files(full_words))
+    return hits
+
+
+def _sed_files(words: list[str]) -> list[str]:
+    """The files of every in-place sed: its arguments minus the script."""
+    out = []
+    for _in_place, files in _sed_invocations(words):
+        out.extend(files)
     return out

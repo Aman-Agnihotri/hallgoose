@@ -129,6 +129,11 @@ class H50SedInPlaceParsing(unittest.TestCase):
         v2 = self._decide("sed -i s/a/b/ /tmp/out.txt", h="claude", tool="Bash")
         self.assertEqual(v2.decision, "allow", v2.to_json())
 
+    def test_unparseable_line_falls_back_to_legacy_sed_regex(self):
+        from hallgoose.shell import analyze
+        self.assertEqual(analyze._sed_in_place_checks("sed -i 'unclosed", ["sed -i 'unclosed"], []), [[]])
+        self.assertEqual(analyze._sed_in_place_checks("sed -n 'unclosed", ["sed -n 'unclosed"], []), [])
+
 
 @unittest.skipUnless(BASH, "bash is required to run the installed hook wrappers")
 class InstalledHooksH50(unittest.TestCase):
