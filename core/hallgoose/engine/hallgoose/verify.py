@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 from . import gitutil as G
-from . import project, secrets
+from . import harness, project, secrets
 from . import verdict as V
 
 MAX_ATTEMPTS = 6
@@ -23,6 +23,14 @@ MAX_UNTRACKED_BYTES = 1_000_000
 
 def _deny(msg: str) -> V.Verdict:
     return V.deny("stop-checks", "pre-handoff verification failed. Fix the following before finishing:\n" + msg, V.INTERNAL)
+
+
+def _assignment_block_text(snippets: list[str]) -> str:
+    return (
+        "- Possible plaintext credential assignments:\n"
+        + "\n".join("    " + secrets.redact(h) for h in snippets[:10])
+        + "\n  Replace the values with REPLACE_ME_<PURPOSE>, or stop again to leave them for a person."
+    )
 
 
 def run(request: dict, policy) -> V.Verdict:
@@ -68,10 +76,7 @@ def run(request: dict, policy) -> V.Verdict:
     text = "\n".join(lines)
     if secrets.HIGH_CONFIDENCE.search(text):
         problems.append("- Secret-looking material in the changes (a private key block or a real credential). Remove it; use REPLACE_ME_<PURPOSE> placeholders.")
-    hits = secrets.find_assignments(lines)
-    if hits:
-        problems.append("- Possible plaintext credential assignments:\n" + "\n".join("    " + secrets.redact(h) for h in hits[:10])
-                        + "\n  Replace the values with REPLACE_ME_<PURPOSE>, or explain in your report if they are false positives.")
+    assignment_records = secrets.find_assignment_records(lines)
     for rel in sorted(changed):
         if policy.category(rel)[0] == "secret" and (Path(root) / rel).exists():
             problems.append(f"- '{rel}' is a secret file and must not be added or changed by an agent.")
@@ -119,5 +124,33 @@ def run(request: dict, policy) -> V.Verdict:
                                 f"Run bash scripts/checks/project-rules.sh --worktree {base} for details.")
 
     if problems:
+        if assignment_records:
+            problems.append(_assignment_block_text([s for _, s in assignment_records]))
         return _deny("\n".join(problems))
+
+    if assignment_records:
+        snippets = [s for _, s in assignment_records]
+        current_hashes = {d for d, _ in assignment_records}
+        stop_key = request.get("stop_key")
+        h_name = request.get("harness")
+        if not (isinstance(stop_key, str) and stop_key and isinstance(h_name, str) and h_name):
+            return _deny(_assignment_block_text(snippets))
+        seen = harness.load_seen_assignments(root, h_name, stop_key)
+        if seen is None:
+            return _deny(_assignment_block_text(snippets))
+        reported, warned = seen
+        if current_hashes - reported:
+            harness.save_seen_assignments(root, h_name, stop_key, reported | current_hashes, warned)
+            return _deny(_assignment_block_text(snippets))
+        if current_hashes - warned:
+            if not harness.save_seen_assignments(root, h_name, stop_key, reported | current_hashes, warned | current_hashes):
+                return _deny(_assignment_block_text(snippets))
+            warn_msg = (
+                f"{V.HONK} Leaving possible plaintext credential assignment(s) for a person to review:\n"
+                + "\n".join("    " + secrets.redact(s) for s in snippets[:10])
+                + "\nPre-commit and CI will still block these until they are removed or replaced."
+            )
+            return V.allow(rule="stop-assignment-warning", reason=warn_msg)
+        return V.allow(rule="stop-checks")
+
     return V.allow(rule="stop-checks")

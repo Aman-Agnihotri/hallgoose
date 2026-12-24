@@ -250,6 +250,52 @@ def _attempt_file(root: str, harness: str, key: str) -> Path:
     return repo.hallgoose_home() / "state" / repo.repo_id(root) / f"stop-{harness}-{safe}.n"
 
 
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _assignments_file(root: str, harness: str, key: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", key)[:120] or "session"
+    return repo.hallgoose_home() / "state" / repo.repo_id(root) / f"stop-{harness}-{safe}.assignments.json"
+
+
+def load_seen_assignments(root: str, harness: str, key: str) -> tuple[set[str], set[str]] | None:
+    """Load (reported, warned) SHA-256 sets for this stop session.
+
+    Returns (set(), set()) if absent, or None if unreadable or corrupt so callers fail closed.
+    """
+    f = _assignments_file(root, harness, key)
+    try:
+        raw = f.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set(), set()
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    rep, wrn = data.get("reported"), data.get("warned")
+    if not isinstance(rep, list) or not isinstance(wrn, list):
+        return None
+    if not all(isinstance(x, str) and _HEX64.match(x) for x in rep + wrn):
+        return None
+    return set(rep), set(wrn)
+
+
+def save_seen_assignments(root: str, harness: str, key: str, reported: set[str], warned: set[str]) -> bool:
+    """Persist (reported, warned) full-line SHA-256 digests next to the stop attempt counter."""
+    f = _assignments_file(root, harness, key)
+    payload = json.dumps({"reported": sorted(reported), "warned": sorted(warned)}, ensure_ascii=True, separators=(",", ":"))
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(payload, encoding="utf-8")
+        return f.read_text(encoding="utf-8") == payload
+    except OSError:
+        return False
+
+
 class AttemptStoreError(Exception):
     """The stop attempt counter cannot be read or saved, so the retry cap cannot be enforced."""
 
@@ -399,12 +445,15 @@ def handle(harness: str, event: str, raw: str | bytes, env: dict | None = None) 
                 return warning(f"{V.HONK} the stop checks failed {MAX_ATTEMPTS - 1} times in a row, so hallgoose lets the agent "
                                "stop. A person should look at what they report before using this work. [stop-attempt-cap]")
             req["attempt"] = attempt
+            req["stop_key"] = key
             v = decide(req)
             try:
                 record_attempt(root, harness, key, attempt, v.denied)
             except AttemptStoreError as e:
                 return warning(f"{_reason(v)}\n{V.HONK} hallgoose also {e}, so it lets the agent stop rather than risk a loop. "
                                "[stop-attempt-store]")
+            if not v.denied and v.rule == "stop-assignment-warning" and v.reason:
+                return warning(_reason(v))
             return render(harness, event, v)
 
         req = TRANSLATORS[harness](payload, env)
