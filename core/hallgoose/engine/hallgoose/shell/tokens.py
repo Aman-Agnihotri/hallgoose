@@ -93,34 +93,62 @@ def redirect_targets(cmd: str) -> list[str] | None:
     return out
 
 
-def shell_words(cmd: str) -> list[str] | None:
-    """Words and control operators of a command line. None on a parse error."""
+def shell_words(cmd: str, *, keep_newlines: bool = False, mark_quoted: bool = False) -> list | None:
+    """Words and control operators of a command line. None on a parse error.
+
+    When mark_quoted=True, returns (word, had_quotes) pairs and retains empty quoted
+    words so callers can distinguish quoted operators from real ones and never skip
+    empty option arguments.
+    """
     toks = []
     i, n = 0, len(cmd)
     while i < n:
+        if keep_newlines and cmd[i] in "\r\n":
+            toks.append(("\n", False) if mark_quoted else "\n")
+            i += 1
+            continue
         if cmd[i].isspace():
             i += 1
             continue
         if cmd[i:i + 2] in ("&&", "||", "$(", "@("):
-            toks.append(cmd[i:i + 2])
+            op = cmd[i:i + 2]
+            toks.append((op, False) if mark_quoted else op)
             i += 2
             continue
+        if cmd[i] == "&" and not cmd.startswith("&>", i):
+            toks.append(("&", False) if mark_quoted else "&")
+            i += 1
+            continue
         if cmd[i] in ";|(){}":
-            toks.append(cmd[i])
+            ch = cmd[i]
+            toks.append((ch, False) if mark_quoted else ch)
             i += 1
             continue
         buf: list[str] = []
+        had_quotes = False
         while i < n and not cmd[i].isspace() and cmd[i] not in ";|(){}":
             if cmd[i] in ("'", '"'):
+                had_quotes = True
                 j = _read_quoted(cmd, i + 1, cmd[i], buf)
                 if j is None:
                     return None
                 i = j
                 continue
+            if cmd[i] == "&":
+                if not buf and cmd.startswith("&>", i):
+                    buf.append("&>")
+                    i += 2
+                    continue
+                if buf and buf[-1] in "<>":
+                    buf.append("&")
+                    i += 1
+                    continue
+                break
             buf.append(cmd[i])
             i += 1
-        if buf:
-            toks.append("".join(buf))
+        if buf or (mark_quoted and had_quotes):
+            w = "".join(buf)
+            toks.append((w, had_quotes) if mark_quoted else w)
     return toks
 
 

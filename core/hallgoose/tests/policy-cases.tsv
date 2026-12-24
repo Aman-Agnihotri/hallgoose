@@ -669,9 +669,9 @@ h37-b2-tick-crlf-push	standard	docs	shell	echo "$(cat <<'EOF'{CRLF}text`{CRLF}EO
 h37-boundary-comment-git	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
 h37-boundary-heredoc-git	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -F docs/a.md{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
 h37-boundary-prefix-git	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -F docs/a.md ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
-h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	commit-message-source
-h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
-h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
+h37-boundary-comment-trailer	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: X'{LF}# it's	deny	attribution
+h37-boundary-heredoc-trailer	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}git commit -m 'Co-Authored-By: X'{LF}cat <<'E'{LF}it's{LF}E	deny	attribution
+h37-boundary-prefix-trailer	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; git commit -m 'Co-Authored-By: X' ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	attribution
 h37-boundary-comment-pr	standard	docs	shell	# it's{LF}gh pr new -F file{LF}# it's	deny	commit-message-source
 h37-boundary-heredoc-pr	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}gh pr new -F file{LF}cat <<'E'{LF}it's{LF}E	deny	commit-message-source
 h37-boundary-prefix-pr	standard	docs	shell	echo "$(cat <<'END'{LF}a "\{LF}END{LF})" ; gh pr new -F file ; echo "prefix $(cat <<'END'{LF}a "\{LF}END{LF})"	deny	commit-message-source
@@ -1033,6 +1033,259 @@ h43-r2g-ctrl-rg-squoted-cmdsub-gh	standard	docs	shell	rg '$(gh -- pr merge 1)' d
 h43-r2g-ctrl-git-grep-squoted-cmdsub	standard	docs	shell	git grep '$(gh -- pr merge)' docs/	allow	-
 h43-r2g-ctrl-rg-squoted-cmdsub-hg	standard	docs	shell	rg '$(hallgoose -- set-scope)' docs/	allow	-
 h43-r2g-rg-dquoted-cmdsub-gh	standard	docs	shell	rg "$(gh -- pr merge 1)" docs/	deny	gh-global-option
+# H42 Series 1: hidden writes and commits after comments, heredocs, here-strings and continuations.
+h42-comment-secret	standard	docs	shell	# it's{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-comment-guard	standard	docs	shell	# it's{LF}cp docs/a.md AGENTS.md{LF}# it's	deny	guard-file
+h42-double-secret	standard	docs	shell	# a " quote{LF}echo x > .env{LF}# a " quote	deny	secret-file
+h42-double-guard	standard	docs	shell	# a " quote{LF}cp docs/a.md AGENTS.md{LF}# a " quote	deny	guard-file
+h42-trailing-secret	standard	docs	shell	ls # don't{LF}echo x > .env{LF}ls # don't	deny	secret-file
+h42-trailing-guard	standard	docs	shell	ls # don't{LF}cp docs/a.md AGENTS.md{LF}ls # don't	deny	guard-file
+h42-heredoc-secret	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}echo x > .env{LF}cat <<'E'{LF}it's{LF}E	deny	secret-file
+h42-heredoc-guard	standard	docs	shell	cat <<'E'{LF}it's{LF}E{LF}cp docs/a.md AGENTS.md{LF}cat <<'E'{LF}it's{LF}E	deny	guard-file
+h42-unquoted-secret	standard	docs	shell	cat <<E{LF}it's{LF}E{LF}echo x > .env{LF}cat <<E{LF}it's{LF}E	deny	secret-file
+h42-unquoted-guard	standard	docs	shell	cat <<E{LF}it's{LF}E{LF}cp docs/a.md AGENTS.md{LF}cat <<E{LF}it's{LF}E	deny	guard-file
+h42-ps-block-secret	standard	docs	shell	<# it's #>{LF}echo x > .env{LF}<# it's #>	deny	secret-file
+h42-ps-block-guard	standard	docs	shell	<# it's #>{LF}cp docs/a.md AGENTS.md{LF}<# it's #>	deny	guard-file
+h42-ps-here-secret	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}echo x > .env{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-guard	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}cp docs/a.md AGENTS.md{LF}Write-Output @'{LF}it's{LF}'@	deny	guard-file
+h42-ps-block-setcontent	standard	docs	shell	<# it's #>{LF}Set-Content .env x{LF}<# it's #>	deny	secret-file
+h42-ps-here-setcontent	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-end-bt	standard	docs	shell	Write-Output @'{LF}it's `{LF}'@{LF}Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-here-end-bs	standard	docs	shell	Write-Output @'{LF}it's \{LF}'@{LF}Copy-Item docs/a.md AGENTS.md{LF}Write-Output @'{LF}it's{LF}'@	deny	guard-file
+h42-ps-comment-end-bt	standard	docs	shell	# it's `{LF}Set-Content .env x{LF}# it's `	deny	secret-file
+h42-bash-comment-end-bs	standard	docs	shell	# it's \{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-bash-heredoc-end-bs	standard	docs	shell	cat <<'E'{LF}it's \{LF}E{LF}echo x > .env{LF}cat <<'E'{LF}it's{LF}E	deny	secret-file
+h42-bash-heredoc-space-no-term	standard	docs	shell	cat <<-'E'{LF}  E{LF}echo ok	deny	parse-error
+h42-bash-repeated-term	standard	docs	shell	cat <<'E'{LF}hi{LF}E{LF}echo x > .env{LF}E	deny	secret-file
+h42-bash-unquoted-subst	standard	docs	shell	cat <<E{LF}$(cp docs/a.md AGENTS.md){LF}E	deny	guard-file
+h42-ps-dquoted-subexpr	standard	docs	shell	Write-Output @"{LF}$(Set-Content .env x){LF}"@	deny	secret-file
+h42-cmdsub-heredoc-paired	standard	docs	shell	echo "$(cat <<'E'{LF}it's{LF}E{LF})"{LF}echo x > .env{LF}echo "$(cat <<'E'{LF}it's{LF}E{LF})"	deny	secret-file
+h42-crlf-comment-secret	standard	docs	shell	# it's{CRLF}echo x > .env{CRLF}# it's	deny	secret-file
+h42-crlf-ps-block-secret	standard	docs	shell	<# it's #>{CRLF}Set-Content .env x{CRLF}<# it's #>	deny	secret-file
+h42-locked-comment-write	standard	-	shell	# it's{LF}echo x > docs/a.md{LF}# it's	deny	shell-redirect
+h42-audit-comment-secret	audit	docs	shell	# it's{LF}echo x > .env{LF}# it's	deny	secret-file
+h42-comment-attribution	standard	docs	shell	# it's{LF}git commit -m 'Co-Authored-By: Claude'{LF}# it's	deny	attribution
+h42-comment-commit-file	standard	docs	shell	# it's{LF}git commit -F docs/a.md{LF}# it's	deny	commit-message-source
+h42-unterminated-ps-block	standard	docs	shell	<# unclosed block{LF}echo ok	deny	parse-error
+h42-unterminated-ps-here	standard	docs	shell	Write-Output @'{LF}unclosed	deny	parse-error
+h42-ps-here-trailing-space	standard	docs	shell	Write-Output @' {LF}it's{LF}'@{LF}Set-Content .env x{LF}Write-Output @' {LF}it's{LF}'@	deny	secret-file
+h42-ps-comment-after-dquote	standard	docs	shell	Write-Output "a"# it's{LF}Set-Content .env x{LF}Write-Output "b"# it's	deny	secret-file
+h42-ps-comment-after-assign	standard	docs	shell	$x=# it's{LF}1{LF}Set-Content .env x{LF}$y=# it's{LF}2	deny	secret-file
+h42-ps-dquote-subexpr-quote	standard	docs	shell	Write-Output "$('"')" ; Set-Content .env x ; Write-Output "$('"')"	deny	secret-file
+h42-bash-escaped-bs-close	standard	docs	shell	echo "\\" ; echo x > .env ; echo "\""	deny	secret-file
+h42-ps-backtick-bs-close	standard	docs	shell	Write-Output "a`\" ; Set-Content .env x ; Write-Output \""	deny	secret-file
+h42-bash-cont-split-heredoc	standard	docs	shell	cat <\{LF}<'E'{LF}it's{LF}E{LF}echo x > .env{LF}cat <\{LF}<'E'{LF}it's{LF}E	deny	secret-file
+h42-bash-cont-split-cmdsub	standard	docs	shell	echo "$\{LF}(cp docs/a.md AGENTS.md)"	deny	guard-file
+h42-bash-cont-heredoc-cmdsub	standard	docs	shell	cat <<E{LF}$\{LF}(cp docs/a.md AGENTS.md){LF}E	deny	guard-file
+h42-bash-param-nested-quote	standard	docs	shell	echo "${x:-"'"}"{LF}echo x > .env{LF}echo "${x:-"'"}"	deny	secret-file
+h42-bash-case-in-cmdsub	standard	docs	shell	echo "$(case a in a) echo "'" ;; esac)"{LF}echo x > .env{LF}echo "$(case a in a) echo "'" ;; esac)"	deny	secret-file
+h42-ps-expr-comment-var	standard	docs	shell	$x# it's{LF}Set-Content .env x{LF}$y# it's	deny	secret-file
+h42-ps-expr-comment-num	standard	docs	shell	1# it's{LF}Set-Content .env x{LF}2# it's	deny	secret-file
+h42-bash-param-arith-bt	standard	docs	shell	# it's{LF}echo "${x:-$(( 1 + `cp docs/a.md AGENTS.md` ))}"{LF}# it's	deny	guard-file
+h42-bash-arith-param-comment	standard	docs	shell	# it's{LF}echo $(( ${SECONDS:-)) # } + $(echo x > .env) )){LF}# it's	deny	secret-file
+h42-bash-case-esac-arg-bypass	standard	docs	shell	echo "$(case b in a) echo esac ;; b) echo "a" ; echo x > .env ; echo "b" ;; esac)"	deny	secret-file
+h42-ctrl-bash-grep-case	standard	docs	shell	echo $(grep case docs/a.md)	allow	-
+h42-ctrl-bash-echo-case	standard	docs	shell	echo "$(echo case)"	allow	-
+h42-ps-cmdmode-eq-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output a=b# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-cmdmode-paren-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output (1) a# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-cmdmode-brace-hash	standard	docs	shell	Write-Output @'{LF}it's{LF}'@{LF}Write-Output {1} 2# ; Set-Content .env x{LF}Write-Output @'{LF}it's{LF}'@	deny	secret-file
+h42-ps-expr-float-hash	standard	docs	shell	.5# it's{LF}Set-Content .env x{LF}.6# it's	deny	secret-file
+h42-ps-expr-member-hash	standard	docs	shell	(Write-Output a).Length# it's{LF}Set-Content .env x{LF}(Write-Output b).Length# it's	deny	secret-file
+h42-ps-expr-return-hash	standard	docs	shell	if ($false) { return $x# it's{LF}}{LF}Set-Content .env x{LF}if ($false) { return $y# it's{LF}}	deny	secret-file
+h42-bash-dquote-param-squote-bt	standard	docs	shell	echo "${x:-'} `echo x > .env` '}"	deny	secret-file
+h42-bash-heredoc-param-squote-bt	standard	docs	shell	cat <<E{LF}${x:-'} `echo x > .env` '}{LF}E	deny	secret-file
+h42-bash-case-nested-lparen	standard	docs	shell	echo "$(case b in (a) case y in y) echo 1 ;; esac ;; b) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-subshell	standard	docs	shell	echo "$( (case a in a) echo 1 ;; esac) ; echo "1" ; echo x > .env ; echo "2" )"	deny	secret-file
+h42-bash-case-cont-kw	standard	docs	shell	echo "$(ca\{LF}se b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-time-kw	standard	docs	shell	echo "$(time case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac)"	deny	secret-file
+h42-bash-case-func-body	standard	docs	shell	echo "$(f() case b in a) echo "1" ; echo x > .env ; echo "2" ;; esac; f)"	deny	secret-file
+h42-ctrl-bash-empty-case	standard	docs	shell	echo "$(case a in esac)"	allow	-
+h42-ps-mixed-midword-hash	standard	docs	shell	$x = 1# '{LF}Write-Output a# ; Set-Content .env x{LF}# '	deny	parse-error
+h42-ps-midword-block-comment	standard	docs	shell	# '{LF}Write-Output a<# ; Set-Content .env x ; Write-Output #>{LF}# '	deny	secret-file
+h42-ps-cmdmode-eq-arg-hash	standard	docs	shell	@'{LF}'{LF}'@ ; Write-Output a=# ; Set-Content .env x{LF}# '	deny	secret-file
+h42-bash-case-alt-esac-pat	standard	docs	shell	echo "$(case x in a|esac) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-prefix-redir	standard	docs	shell	echo "$(</dev/null case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-time-flag	standard	docs	shell	echo "$(time -p case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-func-kw	standard	docs	shell	echo "$(function f case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-case-coproc-name	standard	docs	shell	echo "$(coproc myjob case x in a) echo '"' ;; esac)" ; echo pwn > .env{LF}# '	deny	secret-file
+h42-bash-param-bare-lbrace	standard	docs	shell	# '{LF}echo ${x:-{<#} ; echo pwn > .env{LF}# } #>{LF}# '	deny	secret-file
+h42-bash-heredoc-crlf-lf-mix	standard	docs	shell	cat <<'EOF'{CRLF}EOF{LF}echo '{LF}EOF{CRLF}echo pwn > .env{LF}# '{LF}	deny	parse-error
+h42-ctrl-bash-case-pat-case	standard	docs	shell	echo "$(case x in (case) echo hi ;; esac)"	allow	-
+h42-ps-mixed-midword-block	standard	docs	shell	$x = 1<#{LF}'{LF}#>{LF}Write-Output a<#{LF}Set-Content .env x{LF}#>{LF}# '	deny	parse-error
+h42-ctrl-two-midword-hashes-1	standard	docs	shell	echo ${foo#a} ${bar#b}	allow	-
+h42-ctrl-two-midword-hashes-2	standard	docs	shell	git commit -m fix#1 -m fix#2	allow	-
+h42-ctrl-two-midword-hashes-3	standard	docs	shell	echo https://a.com#1 https://b.com#2	allow	-
+h42-ctrl-two-midword-hashes-4	standard	docs	shell	echo C# F#	allow	-
+h42-ctrl-two-midword-hashes-5	standard	docs	shell	echo foo#1 | grep bar#2	allow	-
+h42-ctrl-two-midword-hashes-6	standard	docs	shell	Write-Output foo#1 bar#2	allow	-
+h42-ctrl-bash-case-pat-bare	standard	docs	shell	echo "$(case x in case) echo hi ;; esac)"	allow	-
+h42-ctrl-bash-case-pat-alt	standard	docs	shell	echo "$(case x in (a|case) echo hi ;; esac)"	allow	-
+h42-ctrl-bash-case-subj-in	standard	docs	shell	echo "$(case in in esac)"	allow	-
+h42-ps-midword-hash-block-tail	standard	docs	shell	@'{LF}'{LF}'@{LF}$x = 1# <#{LF}Write-Output a# ; Set-Content .env x{LF}#>{LF}@'{LF}'{LF}'@	deny	parse-error
+h42-bash-noncmd-lbrace-case	standard	docs	shell	# '{LF}echo "$(echo { case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
+h42-bash-array-parens-case	standard	docs	shell	# '{LF}echo "$(declare a=() case x in )"; echo x > .env # " ; esac )"{LF}# '	deny	secret-file
+h42-ps-stop-parsing-secret	standard	docs	shell	git log --% it's{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-stop-parsing-dquote	standard	docs	shell	git log --% "unclosed{LF}Set-Content .env x{LF}# "	deny	secret-file
+h42-ps-stop-parsing-pipe	standard	docs	shell	git log --% 'a | Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-stop-parsing-guard-arg	standard	docs	shell	# '{LF}cp --% docs/a.md AGENTS.md{LF}# '	deny	guard-file
+h42-ps-braced-var-secret	standard	docs	shell	Write-Output ${a'b}{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-assign	standard	docs	shell	${a'b}=1{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-escaped	standard	docs	shell	${a`}'b}=1{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-ps-braced-var-in-dquote	standard	docs	shell	Write-Output "${a"'b}"{LF}Set-Content .env x{LF}# don't	deny	secret-file
+h42-bash-arith-lshift-bypass	standard	docs	shell	((x=1<<2)) # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-for-arith-lshift	standard	docs	shell	for (( i=0; i < (1<<2); i++ )); do :; done # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-bracket-arith-lshift	standard	docs	shell	echo $[ 1 << 2 ] # it's{LF}echo x > .env{LF}# don't{LF}2	deny	secret-file
+h42-bash-nested-subshell-write	standard	docs	shell	# '{LF}((echo a); echo x > .env){LF}# '	deny	secret-file
+h42-ctrl-bash-arith-lshift	standard	docs	shell	(( x = 1 << 4 )){LF}echo $x	allow	-
+h42-ctrl-bash-for-arith-lshift	standard	docs	shell	for (( i = 0; i < (1 << 4); i++ )); do echo $i; done	allow	-
+h42-ctrl-bash-bracket-arith	standard	docs	shell	echo $[ 1 << 4 ]	allow	-
+h46-if-then-rm-policy	standard	docs	shell	if true; then rm .hallgoose/config.toml; fi	deny	policy-file
+h46-for-do-cp-policy	standard	docs	shell	for f in docs/n.md; do cp $f .hallgoose/config.toml; done	deny	policy-file
+h46-if-mv-guard	standard	docs	shell	if [ -f AGENTS.md ]; then mv AGENTS.md docs/old.md; fi	deny	guard-file
+h46-while-rm-outside	standard	docs	shell	while true; do rm apps/x.txt; break; done	deny	outside-scope
+h46-case-oneline-rm	standard	docs	shell	case 1 in 1) rm AGENTS.md;; esac	deny	guard-file
+h46-if-install	standard	docs	shell	if true; then install -m 644 docs/a.md AGENTS.md; fi	deny	file-placement
+h46-func-rsync	standard	docs	shell	f() { rsync docs/a.md AGENTS.md; }	deny	file-placement
+h46-path-rm-guard	standard	docs	shell	/bin/rm AGENTS.md	deny	guard-file
+h46-path-cp-guard	standard	docs	shell	/usr/bin/cp docs/a.md AGENTS.md	deny	guard-file
+h46-backslash-rm-guard	standard	docs	shell	\rm AGENTS.md	deny	guard-file
+h46-unlink-guard	standard	docs	shell	unlink AGENTS.md	deny	guard-file
+h46-loop-var-rm	standard	docs	shell	for f in docs/*.md; do rm $f; done	deny	unresolved-target
+h46-ctrl-if-echo	standard	docs	shell	if true; then echo ok; fi	allow	-
+h46-ctrl-if-in-scope-rm	standard	docs	shell	if true; then rm docs/a.md; fi	allow	-
+h46-ctrl-unlink-in-scope	standard	docs	shell	unlink docs/a.md	allow	-
+h46-dedup-same-shape-secret	standard	docs	shell	Write-Output (Remove-Item docs/a.md -Force) (Remove-Item .env -Force)	deny	secret-file
+h46-dedup-if-or-secret	standard	docs	shell	if ((Remove-Item docs/a.md -Force) -or (Remove-Item .env -Force)) { 1 }	deny	secret-file
+h46-ps-assign-remove-secret	standard	docs	shell	$x = Remove-Item .env	deny	secret-file
+h46-ps-assign-paren-secret	standard	docs	shell	$x = (Remove-Item .env)	deny	secret-file
+h46-ps-assign-tight-secret	standard	docs	shell	$x=(Remove-Item .env)	deny	secret-file
+h46-ps-null-assign-secret	standard	docs	shell	$null = Remove-Item .env	deny	secret-file
+h46-ps-script-arg-secret	standard	docs	shell	./build.ps1 (Remove-Item .env)	deny	secret-file
+h46-chmod-dash-w-guard	standard	docs	shell	chmod -w AGENTS.md	deny	guard-file
+h46-chmod-000-policy	standard	docs	shell	chmod 000 .hallgoose/config.toml	deny	policy-file
+h46-chmod-dash-x-hook	standard	docs	shell	chmod -x .claude/hooks/hallgoose-hook.sh	deny	guard-file
+h46-chmod-r-000-policy	standard	docs	shell	chmod -R 000 .hallgoose	deny	guard-file
+h46-chmod-reference-guard	standard	docs	shell	chmod --reference=docs/a.md AGENTS.md	deny	guard-file
+h46-chmod-dashdash-mode	standard	docs	shell	chmod -- -w AGENTS.md	deny	guard-file
+h46-chmod-if-then-guard	standard	docs	shell	if true; then chmod 000 AGENTS.md; fi	deny	guard-file
+h46-shred-guard	standard	docs	shell	shred AGENTS.md	deny	guard-file
+h46-ctrl-chmod-in-scope-1	standard	docs	shell	chmod +x docs/a.sh	allow	-
+h46-ctrl-chmod-in-scope-2	standard	docs	shell	chmod 644 docs/a.md	allow	-
+h46-ctrl-chmod-in-scope-3	standard	docs	shell	chmod -R u+w docs	allow	-
+h46-ctrl-node-port-flag	standard	docs	shell	node server.js -port 3000	allow	-
+h46-ctrl-node-env-flag	standard	docs	shell	node x.js -env prod	allow	-
+h46-ctrl-rel-install-1	standard	docs	shell	./install docs	allow	-
+h46-ctrl-rel-install-2	standard	docs	shell	./scripts/install	allow	-
+h46-ctrl-ps-assign-str	standard	docs	shell	$x = 'rm .env'	allow	-
+h46-ctrl-ps-assign-date	standard	docs	shell	$x = Get-Date	allow	-
+h46-ctrl-ps-build-date	standard	docs	shell	./build.ps1 (Get-Date)	allow	-
+h46-r3-locked-path-chmod	standard	-	shell	/bin/chmod 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-bs-chmod	standard	-	shell	\chmod 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-quoted-chmod	standard	-	shell	'chmod' 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-exe-chmod	standard	-	shell	chmod.exe 644 docs/a.md	deny	locked-file-mutation
+h46-r3-locked-if-chmod	standard	-	shell	if true; then /bin/chmod 644 docs/a.md; fi	deny	locked-file-mutation
+h46-r3-install-dotdot	standard	docs	shell	../../usr/bin/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-install-tilde	standard	docs	shell	~/bin/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-install-var	standard	docs	shell	$P/install docs/a.md AGENTS.md	deny	file-placement
+h46-r3-ps-assign-git-push	standard	docs	shell	$x=git push	deny	git-push
+h46-r3-ps-null-git-push	standard	docs	shell	$null=git push	deny	git-push
+h46-r3-ps-plus-git-push	standard	docs	shell	$x+=git push	deny	git-push
+h46-r3-ps-typed-git-push	standard	docs	shell	[string]$x=git push	deny	git-push
+h46-r3-ps-assign-npm-pub	standard	docs	shell	$x=npm publish	deny	package-publish
+h46-r3-ps-assign-vercel	standard	docs	shell	$x=vercel	deny	vercel-default
+h46-r3-ps-assign-sp-vercel	standard	docs	shell	$x = vercel	deny	vercel-default
+h46-r3-ps-plus-rm-secret	standard	docs	shell	$x += Remove-Item .env	deny	secret-file
+h46-r3-ps-braced-rm-secret	standard	docs	shell	${x} = Remove-Item .env	deny	secret-file
+h46-r3-ps-member-rm-secret	standard	docs	shell	$x.y = Remove-Item .env	deny	secret-file
+h46-r3-ps-index-rm-secret	standard	docs	shell	$x[0] = Remove-Item .env	deny	secret-file
+h46-r3-ps-multi-rm-secret	standard	docs	shell	$a, $b = Remove-Item .env	deny	secret-file
+h46-r3-ps-return-rm-secret	standard	docs	shell	return Remove-Item .env	deny	secret-file
+h46-r3-ps-amp-quoted-rm	standard	docs	shell	$x = & 'rm' .env	deny	secret-file
+h46-r3-chmod-slash-range	standard	docs	shell	chmod a/r docs/a.md	deny	outside-scope
+h46-r3-ctrl-find-node-name	standard	docs	shell	find packages/node -name '*.ts'	allow	-
+h46-r3-ctrl-find-node-type	standard	docs	shell	find src/node -type f	allow	-
+h46-r3-ctrl-git-log-node	standard	docs	shell	git log -- src/node -p	allow	-
+h46-r3-ctrl-grep-node-e	standard	docs	shell	grep -rn foo src/node -e bar	allow	-
+h46-r3-ctrl-npm-prefix-node	standard	docs	shell	npm --prefix apps/node test -p	allow	-
+h46-r3-ctrl-rel-install-bs	standard	docs	shell	.\install	allow	-
+h46-r3-ctrl-ps-git-status	standard	docs	shell	$x=git status	allow	-
+h46-r3-ctrl-ps-paren-status	standard	docs	shell	$x=(git status)	allow	-
+h46-r3-ctrl-ps-plus-date	standard	docs	shell	$x += Get-Date	allow	-
+h46-r3-ctrl-ps-member-date	standard	docs	shell	$x.y = Get-Date	allow	-
+h46-r3-ctrl-ps-return-date	standard	docs	shell	return Get-Date	allow	-
+h46-r3-ctrl-ps-env-push	standard	docs	shell	$env:X='git push'	allow	-
+h46-r3-ctrl-chmod-a-eq	standard	docs	shell	chmod a= docs/a.md	allow	-
+h46-r3-ctrl-chmod-go-eq	standard	docs	shell	chmod u=rwx,go= docs/a.md	allow	-
+h46-r3-ctrl-chmod-u-rw-x	standard	docs	shell	chmod u+rw-x docs/a.md	allow	-
+h46-r3-ctrl-chmod-00644	standard	docs	shell	chmod 00644 docs/a.md	allow	-
+h42-ps-partb-bs-quote-policy	standard	docs	shell	Set-Content .hallgoose\"config.toml" x	deny	policy-file
+h42-ps-partb-bs-quote-secret	standard	docs	shell	Set-Content docs\".env" x	deny	secret-file
+h42-bash-partb-unterm-hd-write	standard	docs	shell	cat > docs/f2 <<EOF{LF}body	deny	parse-error
+h42-bash-partb-unterm-hd-bare	standard	docs	shell	cat <<EOF{LF}body	deny	parse-error
+h42-ps-partb-prop-hash-mixed	standard	docs	shell	Write-Output $a.Prop# "x" b# "y"	deny	parse-error
+h42-ps-partb-idx-hash-mixed	standard	docs	shell	Write-Output $a[0]# "x" b# "y"	deny	parse-error
+h42-bash-partb-ctrl-grep-esc-quote	standard	docs	shell	grep "a\"b" docs/a.md	allow	-
+h42-bash-partb-ctrl-sed-esc-quote	standard	docs	shell	sed -n "s/\"//gp" docs/a.md	allow	-
+h42-partb-ctrl-commit-esc-quote	standard	docs	shell	git commit -m "docs: say \"hi\""	allow	-
+h42-ps-partb-ctrl-bt-cont	standard	docs	shell	Write-Output "a" `{LF}  "b"	allow	-
+h42-ps-partb-ctrl-split-nl	standard	docs	shell	"a" -split "`n"	allow	-
+h42-partb-ctrl-ps-bare-hash-1	standard	docs	shell	Write-Output C# "x" F# "y"	allow	-
+h42-partb-ctrl-ps-bare-hash-2	standard	docs	shell	Write-Output issue#1 issue#2 "x"	allow	-
+h42-bash-partb-ctrl-gh-pr-heredoc	standard	docs	shell	gh pr create --title "docs: update" --body "$(cat <<'EOF'{LF}line 1{LF}EOF{LF})"	allow	-
+h48-andand-nospace-rm	standard	docs	shell	true&& rm AGENTS.md	deny	guard-file
+h48-andand-tight-rm	standard	docs	shell	npm test&&rm AGENTS.md	deny	guard-file
+h48-andand-quoted-mv	standard	docs	shell	echo "a"&& mv docs/a.md AGENTS.md	deny	guard-file
+h48-andand-ls-cp	standard	docs	shell	ls docs&& cp docs/a.md .env	deny	secret-file
+h48-amp-bg-rm	standard	docs	shell	sleep 5 & rm AGENTS.md	deny	guard-file
+h48-amp-bg-cp	standard	docs	shell	npm start & cp docs/a.md AGENTS.md	deny	guard-file
+h48-amp-if-rm	standard	docs	shell	if true& then rm AGENTS.md; fi	deny	guard-file
+h48-ps7-andand-rm	standard	docs	shell	Get-Date&& Remove-Item AGENTS.md	deny	guard-file
+h42-ps-h48-trail-bs-secret	standard	docs	shell	ls docs\{LF}Remove-Item .env	deny	secret-file
+h42-ps-h48-trail-bs-guard	standard	docs	shell	cd docs\{LF}rm AGENTS.md	deny	guard-file
+h42-bash-h48-trail-dbs-guard	standard	docs	shell	echo a\\{LF}rm AGENTS.md	deny	guard-file
+h48-esc-ps-remove-item	standard	docs	shell	R`emove-Item AGENTS.md	deny	guard-file
+h48-esc-bt-rm	standard	docs	shell	`rm AGENTS.md	deny	guard-file
+h48-esc-bs-rm	standard	docs	shell	r\m AGENTS.md	deny	guard-file
+h48-ctrl-redir-2to1	standard	docs	shell	echo ok 2>&1	allow	-
+h48-ctrl-redir-to2	standard	docs	shell	echo ok >&2	allow	-
+h48-ctrl-redir-amp-tmp	standard	docs	shell	echo ok &>/tmp/out.txt	allow	-
+h48-ctrl-redir-in-fd	standard	docs	shell	cat <&3	allow	-
+h48-ctrl-ps-call-git	standard	docs	shell	& git status	allow	-
+h48-ctrl-ps-assign-call	standard	docs	shell	$x = & git status	allow	-
+h48-ctrl-bg-trailing	standard	docs	shell	npm run dev &	allow	-
+h48-ctrl-commit-amp	standard	docs	shell	git commit -m "a && b & c"	allow	-
+h48-ctrl-curl-amp	standard	docs	shell	curl 'http://x?a=1&b=2'	allow	-
+h50-sed-read-signin	standard	docs	shell	sed -n '1,40p' apps/api/src/sign-in.ts	allow	-
+h50-sed-read-init-sql	standard	docs	shell	sed -n 1,5p db/migrations/0001-init.sql	allow	-
+h50-sed-read-script-dashi	standard	docs	shell	sed 's/a-i/b/' docs/a.md	allow	-
+h50-sed-in-place-Ei	standard	docs	shell	sed -Ei s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-ni	standard	docs	shell	sed -ni 1p docs/a.md	deny	sed-in-place
+h50-sed-in-place-zi	standard	docs	shell	sed -zi s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-nEi-bak	standard	docs	shell	sed -nEi.bak p AGENTS.md	deny	guard-file
+h50-sed-in-place-quoted-i	standard	docs	shell	sed -"i" s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-long	standard	docs	shell	sed --in-place s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-long-bak	standard	docs	shell	sed --in-place=.bak s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-squote-i	standard	docs	shell	sed '-i' s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-after-file	standard	docs	shell	sed s/a/b/ docs/a.md -i	deny	sed-in-place
+h50-sed-in-place-after-f	standard	docs	shell	sed -f s.sed -i AGENTS.md	deny	guard-file
+h50-sed-in-place-after-l	standard	docs	shell	sed -l 5 -i	deny	sed-in-place
+h50-sed-in-place-xargs	standard	docs	shell	xargs sed -i	deny	xargs-mutation
+h50-sed-in-place-if	standard	docs	shell	if true; then sed -Ei s/a/b/ AGENTS.md; fi	deny	guard-file
+h50-r2-empty-quote-i	standard	docs	shell	sed -e '' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-brace-chain	standard	docs	shell	sed -e '{' -e 's/a/b/' -e '}' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-brace	standard	docs	shell	sed '{' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-semi	standard	docs	shell	sed -e ';' -i AGENTS.md	deny	guard-file
+h50-r2-cmdsub-expr-i	standard	docs	shell	sed -e s/a/$(date)/ -i AGENTS.md	deny	guard-file
+h50-r2-cmdsub-i	standard	docs	shell	sed $(echo -i) s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-param-i	standard	docs	shell	sed ${X:+-i} s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-brace-exp-i	standard	docs	shell	sed -e s/a/b/ {-i,AGENTS.md}	deny	sed-in-place
+h50-r2-ansic-i	standard	docs	shell	sed $'-i' s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-ctrl-brace-expr	standard	docs	shell	sed -e 's/{/}/' docs/x-in.md	allow	-
+h50-r2-ctrl-brace-range	standard	docs	shell	sed -n '/{/,/}/p' apps/sign-in.ts	allow	-
+h50-r2-ctrl-dquote-param	standard	docs	shell	sed -n "${n}p" docs/x-in.md	allow	-
+h50-r2-ctrl-dquote-cmdsub	standard	docs	shell	sed -n "/$(date)/p" docs/x-in.md	allow	-
+h50-r2-ctrl-assign-cmdsub	standard	docs	shell	x=$(sed -n 1p docs/x-in.md)	allow	-
+h50-r2-ctrl-devnull	standard	docs	shell	sed -n 1p docs/x-in.md > /dev/null	allow	-
 # Dashboard human-only ui/dashboard under H43 command checker (status stays allowed)
 h43-dashboard-var-ui	standard	docs	shell	h=hallgoose; $h ui	deny	hallgoose-dynamic-program
 h43-dashboard-var-dashboard	standard	docs	shell	h=hallgoose; $h dashboard	deny	hallgoose-dynamic-program

@@ -16,7 +16,7 @@ def build_request(root: str, cwd: str | None, write: str | list[str] | None, com
     if write is not None:
         req.update(kind="write", paths=[write] if isinstance(write, str) else list(write))
     elif command is not None:
-        req.update(kind="shell", command=command)
+        req.update(kind="shell", command=command, dialect="unknown")
     elif subagent is not None:
         req.update(kind="subagent", action=subagent.get("action"), types=subagent.get("types"))
     else:

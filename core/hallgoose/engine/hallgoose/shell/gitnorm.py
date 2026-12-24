@@ -206,8 +206,156 @@ def _normalize(s: str):
     return out, cdirs, deny
 
 
+_CF_PREFIX = re.compile(r"^(?:(?:if|then|else|elif|while|until|do|!|coproc)\s+)+")
+_PS_VAR = r"(?:\[[^\]]+\]\s*)*(?:\$\{[^}\s;|\r\n()'\"]+\}|\$[A-Za-z0-9_:]+)(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]\r\n;]+\])*"
+PS_ASSIGN_PREFIX = re.compile(
+    r"^(?:"
+    + _PS_VAR + r"(?:\s*,\s*" + _PS_VAR + r")*\s*[+\-*/%]?=(?!=)"
+    + r"|return(?=[\s;(]|$))"
+)
+
+
 def _blank(t: str) -> str:
     return re.sub(r"[(){}]", " ", t)
+
+
+def _control_flow_segments(s: str) -> tuple[list[str], bool, list[str], tuple[str, str, str]]:
+    """Extract individual unquoted command segments with leading shell control-flow
+    prefixes, PowerShell assignment/return prefixes, and case-arm ')' prefixes stripped,
+    so line-anchored deny rules catch commands inside if/for/while/until/case/function/
+    subshell/assignment wrappers and before ';'."""
+    inside = quoted_positions(s)
+    n = len(s)
+    raw_segs: list[str] = []
+    start = 0
+    i = 0
+    while i < n:
+        if inside[i]:
+            i += 1
+            continue
+        c = s[i]
+        if c in ";\r\n{}":
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 1
+            start = i
+            continue
+        if s[i:i + 2] in ("&&", "||"):
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 2
+            start = i
+            continue
+        if c == "&":
+            prev_ch = s[i - 1] if i > 0 else ""
+            nxt_ch = s[i + 1] if i + 1 < n else ""
+            if prev_ch not in "<>" and nxt_ch != ">":
+                seg = s[start:i].strip()
+                if seg and not seg.endswith(("=", "(")):
+                    raw_segs.append(seg)
+                    i += 1
+                    start = i
+                    continue
+        if c == "|":
+            seg = s[start:i].strip()
+            if seg:
+                raw_segs.append(seg)
+            i += 1
+            start = i
+            continue
+        i += 1
+    tail = s[start:].strip()
+    if tail:
+        raw_segs.append(tail)
+
+    out: list[str] = []
+    seen_out: set[str] = set()
+    extra_cdirs: list[str] = []
+    extra_deny: tuple[str, str, str] = ("", "", "")
+    overflow = False
+    _MAX_SEG_CANDS = 64
+    for seg in raw_segs:
+        seg_in = quoted_positions(seg)
+        # Unwrap outer subshell parens `(cmd)`, embedded subshells `coproc name (cmd)`,
+        # and extract case-arm / function-header tails after unquoted `)`.
+        cands = [seg]
+
+        def add_cand(val: str) -> bool:
+            nonlocal overflow
+            if not val:
+                return True
+            if len(cands) >= _MAX_SEG_CANDS:
+                overflow = True
+                return False
+            cands.append(val)
+            return True
+
+        # Case arm `case x in pat) cmd`, `(pat) cmd`, `pat) cmd`, or `f() cmd`, plus ` (cmd)`
+        depth = 0
+        lparen_stack: list[int] = []
+        for idx, ch in enumerate(seg):
+            if seg_in[idx]:
+                continue
+            if ch == "(":
+                if idx == 0 or seg[idx - 1].isspace() or seg[idx - 1] == "(":
+                    lparen_stack.append(idx)
+                else:
+                    lparen_stack.append(-1)
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    after = seg[idx + 1:].strip()
+                    if not add_cand(after):
+                        break
+                    break
+                depth -= 1
+                open_idx = lparen_stack.pop() if lparen_stack else -1
+                if open_idx >= 0 and idx > open_idx + 1:
+                    inner = seg[open_idx + 1:idx].strip()
+                    if not add_cand(inner):
+                        break
+                if depth == 0 and (seg.startswith("case ") or seg.startswith("case\t") or re.match(r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)", seg) or (seg.startswith("(") and idx + 1 < len(seg) and seg[idx + 1:].lstrip()[:1] not in ("", "+", "-", "."))):
+                    after = seg[idx + 1:].strip()
+                    if not add_cand(after):
+                        break
+
+        # Strip PowerShell assignment/return prefix on candidates when RHS is not a plain quoted string.
+        for cand in list(cands):
+            rest = _CF_PREFIX.sub("", cand).lstrip()
+            stripped_any = False
+            while True:
+                m_ps = PS_ASSIGN_PREFIX.match(rest)
+                if not m_ps:
+                    break
+                stripped_any = True
+                rest = rest[m_ps.end():].lstrip()
+            if stripped_any and rest and rest[0] not in ("'", '"'):
+                if rest[0] in ("&", ".") and len(rest) > 1 and rest[1].isspace():
+                    rest = rest[1:].lstrip()
+                if rest:
+                    add_cand(rest)
+                    if "git" in rest.lower():
+                        norm_rhs, rhs_cd, rhs_dn = _normalize(rest)
+                        if norm_rhs != rest:
+                            add_cand(norm_rhs)
+                        if rhs_dn[0] and not extra_deny[0]:
+                            extra_deny = rhs_dn
+                        for d in rhs_cd:
+                            if d not in extra_cdirs:
+                                extra_cdirs.append(d)
+
+        for cand in cands:
+            stripped = _CF_PREFIX.sub("", _blank(cand).lstrip()).lstrip()
+            if stripped and stripped not in seen_out:
+                seen_out.add(stripped)
+                out.append(stripped)
+            dq = _CF_PREFIX.sub("", _blank(dequote(cand)).lstrip()).lstrip()
+            if dq and dq not in seen_out:
+                seen_out.add(dq)
+                out.append(dq)
+    return out, overflow, extra_cdirs, extra_deny
 
 
 def normalize(command: str) -> GitNorm:
@@ -221,5 +369,21 @@ def normalize(command: str) -> GitNorm:
     cdirs = cd1 + [d for d in cd2 if d not in seen]
     # Leading whitespace (spaces, tabs, any indentation) is dropped from every analysis line,
     # so a rule anchored at the start of a command sees '  vercel' as 'vercel'.
-    lines = [l.lstrip() for l in (_blank(out1) + "\n" + _blank(out2)).split("\n")]
-    return GitNorm(out1, lines, cdirs, deny[0], deny[1], deny[2])
+    base_lines = [l.lstrip() for l in (_blank(out1) + "\n" + _blank(out2)).split("\n")]
+    seen_lines = set(base_lines)
+    cf_segs, overflow, extra_cdirs, extra_deny = _control_flow_segments(out1)
+    for d in extra_cdirs:
+        if d not in seen and dequote(d) not in seen:
+            seen.add(d)
+            cdirs.append(d)
+    if not deny[0]:
+        if extra_deny[0]:
+            deny = extra_deny
+        elif overflow:
+            deny = ("command-complexity", "evasion",
+                    "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
+    for seg in cf_segs:
+        if seg not in seen_lines:
+            seen_lines.add(seg)
+            base_lines.append(seg)
+    return GitNorm(out1, base_lines, cdirs, deny[0], deny[1], deny[2])

@@ -109,7 +109,8 @@ def claude_request(payload: dict, env: dict) -> dict:
     root = _root([env.get("CLAUDE_PROJECT_DIR", ""), cwd], env)
     req = _base("claude", root, cwd)
     if tool in CLAUDE_SHELL_TOOLS:
-        req.update(kind="shell", command=_str(ti.get("command")))
+        dialect = "powershell" if tool == "PowerShell" else "bash"
+        req.update(kind="shell", command=_str(ti.get("command")), dialect=dialect)
     elif tool in ("Write", "Edit", "MultiEdit"):
         req.update(kind="write", paths=[_str(ti.get("file_path"))])
     elif tool == "NotebookEdit":
@@ -132,7 +133,7 @@ def codex_request(payload: dict, env: dict) -> dict:
     root = _root([cwd], env)
     req = _base("codex", root, cwd)
     if tool == "Bash":
-        req.update(kind="shell", command=_str(ti.get("command")))
+        req.update(kind="shell", command=_str(ti.get("command")), dialect="unknown")
     elif tool in ("spawn_agent", "Agent"):
         # Codex has no stable role/permission contract for this input yet.
         req.update(kind="subagent", action="unverified-spawn", types=[])
@@ -201,7 +202,7 @@ def antigravity_request(payload: dict, env: dict) -> dict:
     root = _root(ws + [cwd], env)
     req = _base("antigravity", root, _str(args.get("Cwd")) or cwd)
     if tool == "run_command":
-        req.update(kind="shell", command=_str(args.get("CommandLine")))
+        req.update(kind="shell", command=_str(args.get("CommandLine")), dialect="unknown")
     elif tool in ("write_file", "edit_file"):
         req.update(kind="write", paths=[_str(args.get("Path")) or _str(args.get("TargetFile"))])
     elif tool == "define_subagent":

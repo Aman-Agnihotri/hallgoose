@@ -17,10 +17,10 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import commands, gitnorm, messages, pswrite, tokens
+from . import commands, gitnorm, lexer, messages, pswrite, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
-SEP = r"(?:^|[;&|\s])"
+SEP = r"(?:^|[;&|(){}\s])"
 
 # Built-in rules: commands that slip past the path checks. (rule, regex, message)
 BUILTIN = [
@@ -36,13 +36,13 @@ BUILTIN = [
      "install/rsync place files outside the path checks; use the file tools."),
     ("patch-apply", re.compile(SEP + r"git\s+apply(?:\s|$)|" + SEP + r"patch(?:\s|$)"),
      "'git apply' and 'patch' bypass the path-checked file tools; make the edits directly."),
-    ("inline-interpreter", re.compile(SEP + r"(?:node|nodejs|deno|bun|ts-node|perl|ruby|php)\s(?:[^|;&]*\s)?(?:-[A-Za-z]*[ep]|--eval|--print)(?:[\s=]|$)"),
+    ("inline-interpreter", re.compile(SEP + r"(?:node|nodejs|deno|bun|ts-node|perl|ruby|php)(?:\.exe)?\s(?:[^|;&]*\s)?(?:-[A-Za-z]*[ep]|--eval|--print)(?:[\s='\"]|$)"),
      "inline interpreter code (-e/--eval/-p) is not allowed for any agent; file changes go through the file tools."),
 ]
 
 GIT_COMMIT = re.compile(SEP + r"git\s+commit", re.I)
 
-SED_I = re.compile(SEP + r"sed\s[^|;&]*-i")
+SED_I = re.compile(SEP + r"(?:\S*[/\\])?sed(?:\.exe)?\s[^|;&]*-i")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
 
 LOCKED = [
@@ -59,8 +59,124 @@ def _first(regex, lines):
     return any(regex.search(l) for l in lines)
 
 
+def _pick_verdict(orig: V.Verdict, lex_verdicts: list[V.Verdict]) -> V.Verdict:
+    """Combine the original-text backstop verdict and dialect-lexed verdicts without
+    ever relaxing a denial from orig. Concrete mandatory protection hits win over a
+    cross-dialect parse-error; parse-error remains non-relaxable in every mode."""
+    for v in lex_verdicts:
+        if v.denied and v.category not in V.RELAXABLE and v.rule != "parse-error":
+            return v
+    for v in lex_verdicts:
+        if v.denied and v.category not in V.RELAXABLE:
+            return v
+    if orig.denied:
+        return orig
+    for v in lex_verdicts:
+        if v.denied:
+            return v
+    return V.allow()
+
+
 def analyze(command: str, ctx) -> V.Verdict:
     """ctx provides: policy, state, check_target(label, raw) -> Verdict|None, resolve(raw)."""
+    if not command.strip():
+        return V.allow()
+    if len(command) > lexer.MAX_INPUT:
+        return V.deny("parse-error", gitnorm.PARSE_MSG, V.EVASION)
+
+    # Backstop: always run original-text checks first (retained for all of 0.2.7).
+    orig = _analyze_single(command, ctx, lexed=False)
+    if orig.denied and orig.category not in V.RELAXABLE:
+        return orig
+
+    dialect = ctx.request.get("dialect") if isinstance(getattr(ctx, "request", None), dict) else None
+    parse_message = gitnorm.PARSE_MSG
+    if "<<" in command and _first(GIT_COMMIT, gitnorm.normalize(command).lines):
+        parse_message += " Use repeated inline -m arguments for commit messages."
+
+    views = lexer.lex_views(command, dialect)
+    by_dialect: dict[str, list[lexer.LexResult]] = {}
+    for lx in views:
+        by_dialect.setdefault(lx.dialect, []).append(lx)
+
+    seen_texts = {command}
+    dialect_verdicts: dict[str, list[V.Verdict]] = {d: [] for d in by_dialect}
+    dialect_amb: dict[str, list[lexer.LexResult]] = {d: [] for d in by_dialect}
+
+    for d, d_views in by_dialect.items():
+        for lx in d_views:
+            if lx.ambiguous:
+                dialect_amb[d].append(lx)
+                continue
+            if lx.executable.strip() and lx.executable not in seen_texts:
+                seen_texts.add(lx.executable)
+                v = _analyze_single(lx.executable, ctx, lexed=True)
+                if v.denied:
+                    dialect_verdicts[d].append(v)
+            for sub in lx.substitutions:
+                if sub.strip() and sub not in seen_texts:
+                    seen_texts.add(sub)
+                    v = _analyze_single(sub, ctx, lexed=True)
+                    if v.denied:
+                        dialect_verdicts[d].append(v)
+
+    suppressed_dialects: set[str] = set()
+    prefix_verdicts: list[V.Verdict] = []
+    if len(by_dialect) == 2:
+        d_names = list(by_dialect)
+        for d_err, d_ok in ((d_names[0], d_names[1]), (d_names[1], d_names[0])):
+            ambs = dialect_amb[d_err]
+            if (
+                ambs
+                and not dialect_verdicts[d_err]
+                and all(lx.syntax_error and lx.error_pos >= 0 for lx in ambs)
+                and not dialect_amb[d_ok]
+                and not dialect_verdicts[d_ok]
+            ):
+                err_pos = min(lx.error_pos for lx in ambs)
+                if d_err == "powershell":
+                    line_start = max(command.rfind("\n", 0, err_pos), command.rfind("\r", 0, err_pos)) + 1
+                else:
+                    line_start = command.rfind("\n", 0, err_pos) + 1
+                prefix = command[:line_start]
+                prefix_ok = True
+                if prefix.strip():
+                    p_orig = _analyze_single(prefix, ctx, lexed=False)
+                    if p_orig.denied:
+                        prefix_verdicts.append(p_orig)
+                        prefix_ok = False
+                    p_views = lexer.lex_views(prefix, d_err)
+                    if any(pv.ambiguous for pv in p_views):
+                        prefix_ok = False
+                    else:
+                        p_seen = {prefix}
+                        for pv in p_views:
+                            if pv.executable.strip() and pv.executable not in p_seen:
+                                p_seen.add(pv.executable)
+                                v = _analyze_single(pv.executable, ctx, lexed=True)
+                                if v.denied:
+                                    prefix_verdicts.append(v)
+                                    prefix_ok = False
+                            for sub in pv.substitutions:
+                                if sub.strip() and sub not in p_seen:
+                                    p_seen.add(sub)
+                                    v = _analyze_single(sub, ctx, lexed=True)
+                                    if v.denied:
+                                        prefix_verdicts.append(v)
+                                        prefix_ok = False
+                if prefix_ok:
+                    suppressed_dialects.add(d_err)
+
+    lex_verdicts: list[V.Verdict] = list(prefix_verdicts)
+    for d in by_dialect:
+        lex_verdicts.extend(dialect_verdicts[d])
+        if dialect_amb[d] and d not in suppressed_dialects:
+            lex_verdicts.append(V.deny("parse-error", parse_message, V.EVASION))
+
+    return _pick_verdict(orig, lex_verdicts)
+
+
+def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
     if not command.strip():
         return V.allow()
     pol = ctx.policy
@@ -95,7 +211,8 @@ def analyze(command: str, ctx) -> V.Verdict:
     if denied:
         return denied
 
-    denied = messages.check(cmd, pol.forbid_attribution, original=command)
+    dialect = ctx.request.get("dialect") if isinstance(getattr(ctx, "request", None), dict) else None
+    denied = messages.check(cmd, pol.forbid_attribution, original=command, dialect=dialect, use_lexer=not lexed)
     if denied:
         return denied
 
@@ -140,7 +257,10 @@ def analyze(command: str, ctx) -> V.Verdict:
             m = take(scratch_only(f"'{a}'", b, "shell-content-write",
                                   f"'{a}' writing to '{{target}}' is not allowed ({{where}}); use the file tools, or write only to /tmp or $null."))
         else:
-            m = take(ctx.check_target(f"'{a}'", b))
+            v = ctx.check_target(f"'{a}'", b)
+            if v is not None and v.rule == "locked-worktree" and re.split(r"[\\/]", a.lower())[-1] in ("chmod", "chmod.exe"):
+                v = V.deny("locked-file-mutation", v.reason, v.category, v.policy, v.paths)
+            m = take(v)
         if m:
             return m
 
@@ -158,8 +278,7 @@ def analyze(command: str, ctx) -> V.Verdict:
         if m:
             return m
 
-    if _first(SED_I, cmd_lines):
-        sed_files = _sed_files(words)
+    for sed_files in _sed_in_place_checks(cmd, cmd_lines, words):
         for f in sed_files:
             m = take(scratch_only("sed -i", f, "sed-in-place", "in-place sed on '{target}' is not allowed; edit the file with the file tools (they are path-checked)."))
             if m:
@@ -199,8 +318,11 @@ def analyze(command: str, ctx) -> V.Verdict:
     return found[0] if found else V.allow()
 
 
-OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@("}
+OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@(", "\n"}
+_SED_END_OPS = {"&&", "||", ";", "|", "&", ")", "\n"}
 REDIR_WORD = re.compile(r"^[0-9*&]?>")
+_SED_SHORT_NO_VAL = frozenset("nErsuzb")
+_SED_SHORT_VAL = frozenset("efl")
 
 
 def _args_after(words: list[str], command: str) -> list[str]:
@@ -223,30 +345,239 @@ def _args_after(words: list[str], command: str) -> list[str]:
     return out
 
 
+def _is_sed_cmd(word: str) -> bool:
+    low = word.lower()
+    if re.split(r"[\\/]", low)[-1] in ("sed", "sed.exe"):
+        return True
+    if "`" in word or "\\" in word:
+        unesc = re.sub(r"[`\\]", "", low)
+        if unesc in ("sed", "sed.exe"):
+            return True
+    return False
+
+
+def _is_sed_long_prefix(opt: str, full: str, min_len: int) -> bool:
+    return len(opt) >= min_len and full.startswith(opt)
+
+
+def _is_op(tok: tuple[str, bool], ops: set[str]) -> bool:
+    return not tok[1] and tok[0] in ops
+
+
+def _sed_invocations(tokens_marked: list[tuple[str, bool]]) -> list[tuple[str, list[str]]]:
+    """Parse every sed invocation in a marked (word, had_quotes) token sequence.
+
+    Returns (status, file_args) tuples where status is 'in_place', 'read_only', or 'unclear'.
+    A quoted token is never an operator. 'read_only' is returned only when the parse
+    reaches a real command end (end of input or _SED_END_OPS) without encountering
+    unquoted substitutions/braces/backticks or a quoted expansion that can produce -i.
+    """
+    out: list[tuple[str, list[str]]] = []
+    i, n = 0, len(tokens_marked)
+    while i < n:
+        if _is_sed_cmd(tokens_marked[i][0]):
+            j = i + 1
+            in_place = False
+            unclear = False
+            script_given = False
+            end_opts = False
+            args: list[str] = []
+            while j < n and not _is_op(tokens_marked[j], OPERATORS):
+                w, quoted = tokens_marked[j]
+                if not quoted and REDIR_WORD.match(w):
+                    if w in (">", ">>", "1>", "2>", "&>", "*>") and j + 1 < n and not _is_op(tokens_marked[j + 1], OPERATORS):
+                        j += 2
+                    else:
+                        j += 1
+                    continue
+                if not quoted and w in ("<", "<<", "<<<", "0<"):
+                    j += 2 if (j + 1 < n and not _is_op(tokens_marked[j + 1], OPERATORS)) else 1
+                    continue
+                if not quoted and w.startswith("<"):
+                    j += 1
+                    continue
+                if not quoted and ("`" in w or w.startswith("\\") or (w.startswith("-") and "\\" in w)):
+                    unclear = True
+                if (
+                    quoted
+                    and not end_opts
+                    and w.startswith(("$", "`"))
+                    and ("$(" in w or "${" in w or "`" in w)
+                    and ("-i" in w or "--i" in w)
+                ):
+                    unclear = True
+                if end_opts or not w.startswith("-") or w == "-":
+                    args.append(w)
+                    j += 1
+                    continue
+                if w == "--":
+                    end_opts = True
+                    j += 1
+                    continue
+                if w.startswith("--"):
+                    opt, eq, _ = w.partition("=")
+                    if _is_sed_long_prefix(opt, "--in-place", 3):
+                        in_place = True
+                    elif _is_sed_long_prefix(opt, "--expression", 3) or _is_sed_long_prefix(opt, "--file", 4):
+                        script_given = True
+                        if not eq and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
+                    elif _is_sed_long_prefix(opt, "--line-length", 3):
+                        if not eq and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
+                    j += 1
+                    continue
+                k = 1
+                while k < len(w):
+                    ch = w[k]
+                    if ch in _SED_SHORT_NO_VAL:
+                        k += 1
+                        continue
+                    if ch in _SED_SHORT_VAL:
+                        if ch in ("e", "f"):
+                            script_given = True
+                        if k + 1 == len(w) and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
+                        break
+                    in_place = True
+                    break
+                j += 1
+            prev_escaped = j < n and j > i + 1 and tokens_marked[j - 1][0].endswith("\\")
+            stopped_at_real_end = (j >= n) or (_is_op(tokens_marked[j], _SED_END_OPS) and not prev_escaped)
+            if in_place:
+                status = "in_place"
+            elif unclear or not stopped_at_real_end:
+                status = "unclear"
+            else:
+                status = "read_only"
+            out.append((status, args if script_given else args[1:]))
+            i = max(j, i + 1)
+            continue
+        i += 1
+    return out
+
+
+def _sed_fallback_files(tokens_marked: list[tuple[str, bool]] | None, full_words: list[str]) -> list[str]:
+    """Conservative target extraction when an unclear or unparseable line triggers SED_I."""
+    if tokens_marked is None:
+        return _sed_files(full_words)
+    out: list[str] = []
+    i, n = 0, len(tokens_marked)
+    while i < n:
+        if _is_sed_cmd(tokens_marked[i][0]):
+            j = i + 1
+            pdepth = 0
+            bdepth = 0
+            while j < n:
+                w, quoted = tokens_marked[j]
+                if not quoted:
+                    if w in ("(", "$(", "@("):
+                        pdepth += 1
+                        j += 1
+                        continue
+                    if w == ")":
+                        if pdepth == 0:
+                            break
+                        pdepth -= 1
+                        j += 1
+                        continue
+                    if w == "{":
+                        bdepth += 1
+                        j += 1
+                        continue
+                    if w == "}":
+                        if bdepth > 0:
+                            bdepth -= 1
+                        j += 1
+                        continue
+                    if pdepth == 0 and w in _SED_END_OPS:
+                        break
+                    if pdepth == 0 and bdepth == 0:
+                        if REDIR_WORD.match(w):
+                            j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+                            continue
+                        if w in ("<", "<<", "<<<", "0<"):
+                            j += 2
+                            continue
+                        if w.startswith("<"):
+                            j += 1
+                            continue
+                if pdepth == 0 and bdepth == 0:
+                    if w in ("-e", "-f", "-l", "--expression", "--file", "--line-length"):
+                        j += 2
+                        continue
+                    if w and not w.startswith(("-", "${", "$(", "`")) and w not in ("/", "$"):
+                        out.append(w)
+                j += 1
+            i = max(j, i + 1)
+            continue
+        i += 1
+    return out
+
+
+def _sed_in_place_checks(cmd: str, cmd_lines: list[str], full_words: list[str]) -> list[list[str]]:
+    """Return the target file list for each in-place sed invocation across cmd_lines.
+
+    H50 can only turn a legacy SED_I deny into an allow when the whole sed invocation
+    was parsed cleanly to a real command end. Unclear invocations (unquoted $(, (, {, },
+    backticks, $'...', etc.) and unparseable lines fall back to SED_I on that line.
+    """
+    hits: list[list[str]] = []
+    per_line = [(ln, None if "$'" in ln else tokens.shell_words(ln, mark_quoted=True)) for ln in cmd_lines]
+    if all(lw is not None for _, lw in per_line):
+        for ln, lw in per_line:
+            line_unclear = False
+            for status, files in _sed_invocations(lw):
+                if status == "in_place":
+                    hits.append(files)
+                elif status == "unclear":
+                    line_unclear = True
+            if line_unclear and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw, full_words))
+        return hits
+
+    # At least one line had $' or could not split on its own (e.g. multi-line quoted script).
+    ml_words = tokens.shell_words(cmd, keep_newlines=True, mark_quoted=True)
+    if ml_words is not None:
+        any_unclear = False
+        for status, files in _sed_invocations(ml_words):
+            if status == "in_place":
+                hits.append(files)
+            elif status == "unclear":
+                any_unclear = True
+        for ln, lw in per_line:
+            if ("$'" in ln or any_unclear) and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw or tokens.shell_words(ln, mark_quoted=True), full_words))
+        return hits
+
+    for ln, lw in per_line:
+        if lw is not None:
+            line_unclear = False
+            for status, files in _sed_invocations(lw):
+                if status == "in_place":
+                    hits.append(files)
+                elif status == "unclear":
+                    line_unclear = True
+            if line_unclear and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw, full_words))
+        elif SED_I.search(ln):
+            hits.append(_sed_fallback_files(None, full_words))
+    return hits
+
+
 def _sed_files(words: list[str]) -> list[str]:
     """The files of every in-place sed: its arguments minus the script."""
+    marked = [(w, False) for w in words]
     out = []
-    i = 0
-    while i < len(words):
-        if re.split(r"[\\/]", words[i].lower())[-1] in ("sed", "sed.exe"):
-            j = i + 1
-            script_given = False
-            args = []
-            while j < len(words) and words[j] not in OPERATORS:
-                w = words[j]
-                if REDIR_WORD.match(w):
-                    j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
-                    continue
-                if w in ("-e", "-f", "--expression", "--file"):
-                    script_given = True
-                    j += 2
-                    continue
-                if w.startswith("--expression=") or w.startswith("--file="):
-                    script_given = True
-                elif not w.startswith("-"):
-                    args.append(w)
-                j += 1
-            out.extend(args if script_given else args[1:])
-            i = j
-        i += 1
+    for _status, files in _sed_invocations(marked):
+        out.extend(files)
     return out

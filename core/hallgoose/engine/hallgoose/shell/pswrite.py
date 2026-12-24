@@ -9,17 +9,29 @@ A DENY is always the last directive.
 
 from __future__ import annotations
 
+import collections
 import os
 import re
 
+from . import gitnorm
+
 WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
             "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
+CONTROL_FLOW = {"if", "then", "else", "elif", "while", "until", "do", "!"}
+_COMPOUND_KW = {"if", "while", "until", "for", "case", "select"}
+_BASH_ARRAY_LHS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=$")
+_CHMOD_MODE = re.compile(
+    r"^(?:0*[0-7]{3,4}|[ugoa]*(?:[-+][rwxXstugo]+|=[rwxXstugo]*)+(?:,[ugoa]*(?:[-+][rwxXstugo]+|=[rwxXstugo]*)+)*)$"
+)
+_CHMOD_DASH_MODE = re.compile(r"^-[rwxXstugo]+$")
+_MAX_STMT_SEQS = 64
+_MAX_STMT_QUEUE = 256
 
 CONTENT_WRITERS = {"set-content", "sc", "add-content", "ac", "clear-content", "clc", "truncate",
                    "out-file", "tee-object", "export-csv", "export-clixml"}
 SCOPE_MUTATORS = {"new-item", "ni", "set-item", "si", "set-itemproperty", "sp",
                   "copy-item", "copy", "cpi", "move-item", "move", "mi",
-                  "remove-item", "del", "ri", "erase", "rd", "rmdir",
+                  "remove-item", "del", "ri", "erase", "rd", "rmdir", "unlink", "shred",
                   "rename-item", "ren", "rni", "touch", "mkdir", "md"}
 PS_ALIAS_MUTATORS = {"cp", "mv", "rm"}
 WEB_FETCHERS = {"invoke-webrequest", "iwr", "invoke-restmethod", "irm",
@@ -39,7 +51,7 @@ LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscri
              "new-scheduledtask", "new-scheduledtaskaction", "new-service",
              "register-objectevent", "register-engineevent", "register-wmievent"}
 INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|pwsh|powershell)(\.exe)?$")
-_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&[0-9]+)?")
+_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&(?:[0-9]+|-))?")
 
 USE_TOOLS = "use the file tools (they are path-checked)"
 
@@ -85,6 +97,10 @@ def tokenize_stmts(s: str):
             i += len(m.group(0))
             continue
         if c == "<":
+            if s[i:i + 2] == "<&":
+                cur.append(("RIN", "<&"))
+                i += 2
+                continue
             j = i
             while j < n and s[j] == "<":
                 j += 1
@@ -93,11 +109,27 @@ def tokenize_stmts(s: str):
             cur.append(("RIN", s[i:j]))
             i = j
             continue
+        if c == "&":
+            if (not cur or cur[-1] == ("OP", "(") or cur[-1][0] == "ASSIGN"
+                    or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
+                cur.append(("WORD", "&"))
+            else:
+                stmts.append(cur)
+                cur = []
+            i += 1
+            continue
+        if (not cur or cur[-1] in (("OP", "("), ("OP", ")")) or cur[-1][0] == "ASSIGN"
+                or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
+            m_ps = gitnorm.PS_ASSIGN_PREFIX.match(s[i:])
+            if m_ps:
+                cur.append(("ASSIGN", m_ps.group(0)))
+                i += len(m_ps.group(0))
+                continue
         start = i
         buf = []
         was_quoted = False
         has_unquoted = False
-        while i < n and not s[i].isspace() and s[i] not in ";|\r\n(){}<>":
+        while i < n and not s[i].isspace() and s[i] not in ";|&\r\n(){}<>":
             if s[i:i + 2] in ("$(", "@("):
                 break
             if s[i] in ("'", '"'):
@@ -144,6 +176,16 @@ def _base(word: str) -> str:
     return re.split(r"[\\/]", word.lower())[-1]
 
 
+def _is_plain_rel_script(raw: str) -> bool:
+    if "/" not in raw and "\\" not in raw:
+        return False
+    if raw.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", raw):
+        return False
+    if "$" in raw or "`" in raw:
+        return False
+    return ".." not in re.split(r"[\\/]", raw)
+
+
 def _expand_paths(plist):
     out = []
     for p in plist:
@@ -172,13 +214,86 @@ def check(cmd: str) -> list[tuple[str, str, str]]:
         return [("DENY", "parse-error", "the command could not be safely parsed (unbalanced quoting); rephrase it plainly.")]
     try:
         for stmt in stmts:
-            _check_stmt(stmt, deny, scope, tmp_only)
+            _check_stmt(stmt, cmd, deny, scope, tmp_only)
     except _Stop:
         pass
     return out
 
 
-def _check_stmt(stmt, deny, scope, tmp_only):
+def _extract_embedded_seqs(raw_seq, limit: int):
+    """Yield up to limit+1 embedded command sequences in O(N) time: subshells/grouped
+    expressions '(...)', Bash case-arm ')' tails, and function-header 'name()' tails."""
+    n = len(raw_seq)
+    # Single O(N) pass to pair every '(' with its matching ')' and locate first unmatched ')'.
+    match_close: dict[int, int] = {}
+    stack: list[int] = []
+    first_unmatched_rparen = -1
+    for idx, tok in enumerate(raw_seq):
+        if tok == ("OP", "("):
+            stack.append(idx)
+        elif tok == ("OP", ")"):
+            if stack:
+                match_close[stack.pop()] = idx
+            elif first_unmatched_rparen == -1:
+                first_unmatched_rparen = idx
+
+    yielded = 0
+
+    def _can_emit():
+        nonlocal yielded
+        yielded += 1
+        return yielded <= limit
+
+    # 1. Subshell / grouped expressions '(...)' (skipping Bash name=( arrays and $obj.Method( calls)
+    for i, tok in enumerate(raw_seq):
+        if tok != ("OP", "("):
+            continue
+        if i > 0 and raw_seq[i - 1][0] == "WORD":
+            prev = raw_seq[i - 1][1]
+            if _BASH_ARRAY_LHS.match(prev):
+                continue
+            if prev.startswith(("$", "[")) and "." in prev and "/" not in prev and "\\" not in prev:
+                continue
+        close = match_close.get(i, n)
+        inner = raw_seq[i + 1:close]
+        if any(k != "OP" for k, _ in inner):
+            yield inner
+            if not _can_emit():
+                return
+
+    # 2. Case-arm tails: `case x in pat) CMD`, `case x in (pat) CMD`, `pat) CMD`, `(pat) CMD`
+    #    and function-header tails: `f() CMD`, `function f() CMD`.
+    if raw_seq[0] == ("WORD", "case"):
+        in_idx = next((idx for idx, t in enumerate(raw_seq) if t == ("WORD", "in")), 0)
+        for idx in range(in_idx + 1, n):
+            if raw_seq[idx] == ("OP", ")"):
+                if idx + 1 < n:
+                    yield raw_seq[idx + 1:]
+                break
+        return
+
+    # Empty function header `name() CMD` or `function name() CMD`
+    fn_off = 1 if (n >= 4 and raw_seq[0] == ("WORD", "function") and raw_seq[1][0] == "WORD") else 0
+    if (fn_off + 3 < n and raw_seq[fn_off][0] == "WORD"
+            and raw_seq[fn_off + 1] == ("OP", "(") and raw_seq[fn_off + 2] == ("OP", ")")):
+        yield raw_seq[fn_off + 3:]
+        if not _can_emit():
+            return
+
+    # Leading `(pat) CMD` case arm (avoiding PowerShell `(expr).Prop` or `(expr) -op`)
+    if raw_seq[0] == ("OP", "("):
+        close = match_close.get(0, -1)
+        if close >= 0 and close + 1 < n and raw_seq[close + 1][0] == "WORD" and not raw_seq[close + 1][1].startswith((".", "-")):
+            yield raw_seq[close + 1:]
+            if not _can_emit():
+                return
+
+    # Unmatched ')' (e.g. `1) CMD` or `a|1) CMD` where `|` split the statement)
+    if first_unmatched_rparen >= 0 and first_unmatched_rparen + 1 < n:
+        yield raw_seq[first_unmatched_rparen + 1:]
+
+
+def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only):
     raw_seq = []
     skip_next = False
     has_rin = any(k == "RIN" for k, _ in stmt)
@@ -190,7 +305,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             skip_next = True
             continue
         if kind == "REDIR":
-            if not re.search(r"&\d+$", val):
+            if not re.search(r"&(?:\d+|-)$", val):
                 skip_next = True
             continue
         raw_seq.append((kind, val))
@@ -220,28 +335,88 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         if re.search(r"\[(?:system\.)?io\.(?:fileinfo|directoryinfo|streamwriter|filestream)\]", val, re.I):
             deny("dotnet-file-mutation", f".NET [IO.FileInfo/DirectoryInfo/StreamWriter/FileStream] mutation is not allowed; {USE_TOOLS}.")
 
-    if raw_seq[0][0] == "WORD" and raw_seq[0][1] in ("&", "."):
-        if len(raw_seq) < 2:
-            return
-        nk, nv = raw_seq[1]
+    queue = collections.deque([raw_seq])
+    seen: set[tuple] = set()
+    while queue:
+        cur = queue.popleft()
+        key = tuple(cur)
+        if key in seen:
+            continue
+        if len(seen) >= _MAX_STMT_SEQS:
+            deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
+        seen.add(key)
+        _check_seq(cur, has_rin, raw_cmd, deny, scope, tmp_only)
+        rem = _MAX_STMT_QUEUE - len(queue)
+        for sub_seq in _extract_embedded_seqs(cur, rem + 1):
+            if not sub_seq:
+                continue
+            if tuple(sub_seq) in seen:
+                continue
+            if len(queue) >= _MAX_STMT_QUEUE:
+                deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
+            queue.append(sub_seq)
+
+
+def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only):
+    # Check `& (...)`, `. (...)`, `& $var`, `. $var` even after leading control-flow prefixes.
+    ri = 0
+    while ri < len(raw_seq):
+        rk, rv = raw_seq[ri]
+        if rk == "OP" and rv in ("(", ")"):
+            ri += 1
+            continue
+        if rk == "ASSIGN":
+            ri += 1
+            continue
+        if rk == "WORD" and rv in CONTROL_FLOW:
+            ri += 1
+            continue
+        if rk == "WORD" and rv == "coproc":
+            ri += 1
+            if ri + 1 < len(raw_seq) and raw_seq[ri + 1][0] == "WORD" and raw_seq[ri + 1][1] in _COMPOUND_KW:
+                ri += 1
+            continue
+        break
+    if ri + 1 < len(raw_seq) and raw_seq[ri][0] == "WORD" and raw_seq[ri][1] in ("&", "."):
+        nk, nv = raw_seq[ri + 1]
         if (nk == "OP" and nv == "(") or (nk == "WORD" and nv.startswith("$")):
-            deny("ps-dynamic-invoke", f"dynamic invocation '{raw_seq[0][1]} {nv}...' is not allowed for any agent; invoke commands by literal name.")
+            deny("ps-dynamic-invoke", f"dynamic invocation '{raw_seq[ri][1]} {nv}...' is not allowed for any agent; invoke commands by literal name.")
 
     cleaned = [(k, v) for (k, v) in raw_seq if k != "OP"]
     if not cleaned:
         return
     idx0 = 0
-    while idx0 < len(cleaned) and cleaned[idx0][0] == "WORD" and cleaned[idx0][1] in ("&", "."):
-        idx0 += 1
-    if idx0 >= len(cleaned):
-        return
+    assigned = False
     while idx0 < len(cleaned):
         hk, hv = cleaned[idx0]
         hb = _base(hv)
+        if hk == "WORD" and hv in ("&", "."):
+            idx0 += 1
+            assigned = False
+            continue
+        if hk == "ASSIGN":
+            idx0 += 1
+            assigned = True
+            continue
+        if hk == "WORD" and hv in CONTROL_FLOW:
+            idx0 += 1
+            continue
+        if hk == "WORD" and hv == "coproc":
+            idx0 += 1
+            if (idx0 + 1 < len(cleaned) and cleaned[idx0 + 1][0] == "WORD"
+                    and cleaned[idx0 + 1][1] in _COMPOUND_KW):
+                idx0 += 1
+            continue
+        if hk == "WORD" and hv == "function":
+            if (idx0 + 2 < len(cleaned) and cleaned[idx0 + 2][0] == "WORD"
+                    and cleaned[idx0 + 2][1] in _COMPOUND_KW):
+                idx0 += 2
+                continue
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
-        if hb in WRAPPERS:
+        hv_unesc = re.sub(r"[`\\]", "", hv).lower() if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
+        if hb in WRAPPERS or (hv_unesc in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc)):
             idx0 += 1
             while idx0 < len(cleaned):
                 wv = cleaned[idx0][1]
@@ -253,15 +428,26 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         break
     if idx0 >= len(cleaned):
         return
+    if assigned and cleaned[idx0][0] == "QWORD":
+        return
 
     head_kind, head_raw = cleaned[idx0]
     if head_kind == "WORD" and len(head_raw) > 1 and head_raw[0] in "&." and head_raw[1] not in "\\/.":
         if head_raw[1] == "$":
             deny("ps-dynamic-invoke", f"dynamic invocation '{head_raw}...' is not allowed for any agent; invoke commands by literal name.")
         head_raw = head_raw[1:]
+    args = cleaned[idx0 + 1:]
+
+    _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only)
+    if head_kind == "WORD" and ("`" in head_raw or "\\" in head_raw):
+        unesc = re.sub(r"[`\\]", "", head_raw)
+        if unesc != head_raw and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", unesc):
+            _check_head(unesc, args, has_rin, raw_cmd, deny, scope, tmp_only)
+
+
+def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
     head = head_raw.lower()
     head_base = _base(head)
-    args = cleaned[idx0 + 1:]
 
     if head_base in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
         deny("nested-shell", "nested powershell/pwsh (any form, including -File) is not allowed for any agent; run commands directly in this shell.")
@@ -279,8 +465,60 @@ def _check_stmt(stmt, deny, scope, tmp_only):
                 deny("inline-interpreter", f"inline python (-c or a script on stdin) is not allowed for any agent; {USE_TOOLS}.")
     if has_rin and INTERPRETERS.match(head_base):
         deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent.")
-    if head == "eval":
+    hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
+    if hb_noexe == "eval":
         deny("eval", "eval evades inspection; not allowed for any agent.")
+    if hb_noexe in ("install", "rsync") and not _is_plain_rel_script(head_raw):
+        deny("file-placement", "install/rsync place files outside the path checks; use the file tools.")
+    if hb_noexe == "dd" and any(a.startswith("of=") for _, a in args):
+        deny("dd-write", "'dd of=' writes files outside the path checks; it is not allowed.")
+    if hb_noexe == "patch" and not _is_plain_rel_script(head_raw):
+        deny("patch-apply", "'git apply' and 'patch' bypass the path-checked file tools; make the edits directly.")
+    if hb_noexe in ("node", "nodejs", "deno", "bun", "ts-node", "perl", "ruby", "php"):
+        q_ep = [m.group(1) for m in re.finditer(r"(?:^|[\s;&|(){}=])(-[A-Za-z]*[ep])['\"]", raw_cmd)]
+        for _, a in args:
+            if (re.match(r"^(?:-[A-Za-z]*[ep](?![A-Za-z])|--eval(?:=|$)|--print(?:=|$))", a)
+                    or (a.startswith("-") and any(a.startswith(p) for p in q_ep))):
+                deny("inline-interpreter", "inline interpreter code (-e/--eval/-p) is not allowed for any agent; file changes go through the file tools.")
+    if hb_noexe == "chmod":
+        rem_args: list[str] = []
+        has_dash_mode = False
+        has_ref = False
+        seen_dd = False
+        ci = 0
+        while ci < len(args):
+            _, tok = args[ci]
+            if not seen_dd:
+                if tok == "--":
+                    seen_dd = True
+                    ci += 1
+                    continue
+                if tok.startswith("--reference="):
+                    has_ref = True
+                    ci += 1
+                    continue
+                if tok == "--reference":
+                    has_ref = True
+                    ci += 2
+                    continue
+                if tok.startswith("-"):
+                    if _CHMOD_DASH_MODE.match(tok):
+                        has_dash_mode = True
+                    ci += 1
+                    continue
+            rem_args.append(tok)
+            ci += 1
+        if not has_dash_mode and not has_ref and len(rem_args) >= 2 and _CHMOD_MODE.match(rem_args[0]):
+            chmod_targets = rem_args[1:]
+        else:
+            chmod_targets = rem_args
+        if not chmod_targets:
+            deny("unresolved-target", f"'{head_raw}' target could not be resolved with confidence; {USE_TOOLS}.")
+        for t in chmod_targets:
+            if is_unresolved(t):
+                deny("unresolved-target", f"'{head_raw}' target '{t}' cannot be resolved with confidence; {USE_TOOLS}.")
+            scope(head_raw, t)
+        return
     if head_base in ("find", "find.exe"):
         for ai, (_, a) in enumerate(args):
             al = a.lower()
@@ -310,7 +548,6 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         deny("launcher", "Invoke-Item/ii opens or runs files with their default program outside inspection; not allowed for any agent.")
     if head == "add-type":
         deny("add-type", "Add-Type compiles and loads code that this guard cannot inspect; not allowed for any agent.")
-    hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
     if (hb_noexe in LAUNCHERS and hb_noexe != "sc") or head_base == "sc.exe":
         deny("launcher", f"'{head_raw}' launches other programs outside this guard's inspection; not allowed for any agent.")
     if head == "start-threadjob":
@@ -327,7 +564,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         deny("background-job", "PowerShell Start-Job/sajb background scriptblock execution is not allowed for any agent.")
     if head in ("start-process", "saps"):
         deny("launcher", "PowerShell Start-Process/saps spawns detached processes that evade inspection; run commands directly.")
-    if head in ("ln", "mklink"):
+    if hb_noexe in ("ln", "mklink"):
         deny("link-create", f"link creation ('{head_raw}') is not allowed for any agent.")
 
     if head in ("expand-archive", "compress-archive"):
@@ -368,7 +605,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             scope(head_raw, d)
         return
 
-    if head in ("tar", "tar.exe"):
+    if head_base in ("tar", "tar.exe"):
         is_extract = False
         dest_dir = None
         ti = 0
@@ -399,7 +636,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             scope("tar -x", target_dir)
         return
 
-    if head in ("unzip", "unzip.exe"):
+    if head_base in ("unzip", "unzip.exe"):
         read_only = False
         dest_dir = None
         ui = 0
@@ -423,10 +660,10 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             scope("unzip", target_dir)
         return
 
-    if head in WEB_FETCHERS:
+    if head_base in WEB_FETCHERS:
         out_targets = []
         wi = 0
-        is_curl = head in ("curl", "curl.exe")
+        is_curl = head_base in ("curl", "curl.exe")
         while wi < len(args):
             _, tok = args[wi]
             tl = tok.lower()
@@ -452,7 +689,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             scope(head_raw, t)
         return
 
-    if head not in CONTENT_WRITERS and head not in SCOPE_MUTATORS and head not in PS_ALIAS_MUTATORS:
+    if hb_noexe not in CONTENT_WRITERS and hb_noexe not in SCOPE_MUTATORS and hb_noexe not in PS_ALIAS_MUTATORS:
         return
 
     named: dict[str, list[str]] = {}
@@ -495,13 +732,13 @@ def _check_stmt(stmt, deny, scope, tmp_only):
         positional.append(tok)
         i += 1
 
-    if head in ("new-item", "ni") and item_type in LINK_TYPES:
+    if hb_noexe in ("new-item", "ni") and item_type in LINK_TYPES:
         deny("link-create", f"link creation ('{head_raw} -ItemType {item_type}') is not allowed for any agent.")
 
     def unresolved(t, what="target"):
         deny("unresolved-target", f"'{head_raw}' {what} '{t}' cannot be resolved with confidence; {USE_TOOLS}.")
 
-    if head in CONTENT_WRITERS:
+    if hb_noexe in CONTENT_WRITERS:
         raw_t = named.get("-path", []) + named.get("-literalpath", []) + named.get("-filepath", [])
         if not raw_t and positional:
             raw_t = [positional[0]]
@@ -512,13 +749,13 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             if is_unresolved(t):
                 unresolved(t)
             tmp_only(head_raw, t)
-    elif head in ("new-item", "ni", "set-item", "si", "set-itemproperty", "sp"):
+    elif hb_noexe in ("new-item", "ni", "set-item", "si", "set-itemproperty", "sp"):
         paths = _expand_paths(named.get("-path", []) + named.get("-literalpath", []))
         names = _expand_paths(named.get("-name", []))
         if not paths and positional:
             paths = _expand_paths([positional[0]])
         targets = []
-        if paths and names and head in ("new-item", "ni"):
+        if paths and names and hb_noexe in ("new-item", "ni"):
             for p in paths:
                 for nm in names:
                     if is_unresolved(p) or is_unresolved(nm):
@@ -532,7 +769,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             if is_unresolved(t):
                 unresolved(t)
             scope(head_raw, t)
-    elif head in ("copy-item", "copy", "cpi", "cp"):
+    elif hb_noexe in ("copy-item", "copy", "cpi", "cp"):
         dests = _expand_paths(named.get("-destination", []))
         if not dests:
             if len(positional) >= 2:
@@ -545,7 +782,7 @@ def _check_stmt(stmt, deny, scope, tmp_only):
             if is_unresolved(t):
                 unresolved(t, "destination")
             scope(head_raw, t)
-    elif head in ("rename-item", "ren", "rni"):
+    elif hb_noexe in ("rename-item", "ren", "rni"):
         srcs = _expand_paths(named.get("-path", []) + named.get("-literalpath", []))
         new_names = _expand_paths(named.get("-newname", []))
         if not srcs and positional:

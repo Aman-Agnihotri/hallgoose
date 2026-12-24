@@ -89,6 +89,21 @@ def decision(h: str, out: dict) -> tuple[str, str]:
 
 # ------------------------------------------------------------------ payload builders
 
+_CLAUDE_PS_PREFIXES = ("h37-ps-", "h42-ps-", "h42-crlf-ps-", "h42-unterminated-ps-")
+_CLAUDE_BASH_PREFIXES = (
+    "h37-heredoc", "h37-b2-", "h37-boundary-heredoc", "h37-boundary-prefix",
+    "h42-bash-", "h42-heredoc-", "h42-unquoted-", "h42-cmdsub-",
+)
+
+
+def _claude_shell_tool(case) -> str:
+    if case.id.startswith(_CLAUDE_PS_PREFIXES):
+        return "PowerShell"
+    if case.id.startswith(_CLAUDE_BASH_PREFIXES):
+        return "Bash"
+    return "PowerShell" if case.line % 2 else "Bash"
+
+
 def payload_for(h: str, case, root: str):
     """The harness's native payload for a shared case, or None when it cannot express it."""
     req = selftest.make_request(case, root)
@@ -102,8 +117,9 @@ def payload_for(h: str, case, root: str):
     if h in ("claude", "codex"):
         base = dict(common_claude, tool_use_id="t1")
         if kind == "shell":
-            # Claude Code's PowerShell tool takes the same input; alternate the two over the cases.
-            tool = "PowerShell" if h == "claude" and case.line % 2 else "Bash"
+            # Claude Code's PowerShell tool takes the same input; dialect-specific cases go to
+            # their matching tool and dialect-neutral cases alternate across both tools.
+            tool = _claude_shell_tool(case) if h == "claude" else "Bash"
             return dict(base, tool_name=tool, tool_input={"command": req["command"]})
         if kind == "mcp":
             return dict(base, tool_name=req["tool"] or "mcp__", tool_input=req.get("arguments") or {}) if req["tool"] else None
