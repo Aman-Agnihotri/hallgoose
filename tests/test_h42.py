@@ -374,7 +374,7 @@ class H42HiddenWrites(unittest.TestCase):
         # Amendment 1: Bash unterminated heredoc is NOT a syntax error -> must stay denied in every dialect
         for cmd, want_rule in (
             ("cat > .env <<EOF\nbody", "secret-file"),
-            ("cat > docs/f2 <<EOF\nbody", "shell-redirect"),
+            ("cat > docs/f2 <<EOF\nbody", "parse-error"),
             ("cat <<EOF\nbody", "parse-error"),
         ):
             for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
@@ -397,7 +397,8 @@ class H42HiddenWrites(unittest.TestCase):
         for cmd in (
             'Write-Output $a.Prop# "x" b# "y"',
             'Write-Output $a[0]# "x" b# "y"',
-            'Write-Output "a"# "x" b# "y"',
+            'Write-Output 1# "x" b# "y"',
+            'Write-Output .5# "x" b# "y"',
             'Write-Output a=# "x" b# "y"',
             'Write-Output 1,# "x" b# "y"',
         ):
@@ -437,7 +438,7 @@ class H42HiddenWrites(unittest.TestCase):
             ('Write-Output "$(Set-Content .env x)" `\n  "b"', "secret-file"),
             ('Write-Output "He said `"$(Set-Content .env x)`""', "secret-file"),
             ('Write-Output C# "$(Set-Content .env x)" F# "y"', "secret-file"),
-            ('git commit -m "docs: say \\"$(rm .env)\\""', "secret-file"),
+            ('git commit -m "docs: say \\"$(rm .env)\\""', "commit-message-source"),
             # Inside H46 control-flow forms (if / for / case)
             ('if true; then rm .env; fi\ngrep "a\\"b" docs/a.md', "secret-file"),
             ('for f in docs/a.md; do rm .env; done\nWrite-Output "a" `\n  "b"', "secret-file"),

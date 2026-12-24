@@ -25,6 +25,7 @@ _PS_WORD_BREAK = frozenset(" \t\r\n;&|(){}")
 _PS_SQUOTE = frozenset("'\u2018\u2019\u201a\u201b")
 _PS_DQUOTE = frozenset('"\u201c\u201d\u201e')
 _PS_DANGEROUS_TAIL = _PS_SQUOTE | _PS_DQUOTE | frozenset("`")
+_PS_BARE_WORD_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9_:/.-]*$")
 _SIMPLE_CAT_HEREDOC = re.compile(
     r"^[ \t]*cat[ \t]+<<(-)?[ \t]*([^\s;&|()<>]+)[ \t]*\r?\n",
 )
@@ -39,6 +40,9 @@ class LexResult:
     reason: str = ""
     midword_count: int = 0
     midword_dangerous: bool = False
+    midword_non_bare: bool = False
+    syntax_error: bool = False
+    error_pos: int = -1
 
 
 def dialects_for(dialect: str | None) -> tuple[str, ...]:
@@ -71,7 +75,10 @@ def lex_views(text: str, dialect: str | None) -> list[LexResult]:
         if d == "powershell" and lx.midword_count >= 1:
             lx2 = lex(text, "powershell", strip_midword_hash=True)
             views.append(lx2)
-            if (lx.midword_count >= 2 and lx.midword_dangerous) or (lx2.midword_count >= 2 and lx2.midword_dangerous):
+            if (
+                (lx.midword_count >= 2 and lx.midword_dangerous and lx.midword_non_bare)
+                or (lx2.midword_count >= 2 and lx2.midword_dangerous and lx2.midword_non_bare)
+            ):
                 views.append(LexResult("powershell", "", (), True, "mixed PowerShell mid-word comment ambiguity"))
     return views
 
@@ -228,17 +235,17 @@ def _consume_bash_heredocs(
     return bodies, i
 
 
-def _append_bash_sub(subs: list[str], inner: str, depth: int) -> bool:
+def _append_bash_sub(subs: list[str], inner: str, depth: int) -> str:
     """Lex a Bash substitution body and append it (and its nested subs) to subs.
-    Returns False if ambiguous or MAX_SUBS is exceeded."""
+    Returns 'ok', 'syntax' (real syntax error inside sub), or 'limit' (bounds/heredoc)."""
     sub_res = _lex_bash(inner, depth)
     if sub_res.ambiguous:
-        return False
+        return "syntax" if sub_res.syntax_error else "limit"
     subs.append(inner)
     if sub_res.executable and sub_res.executable != inner:
         subs.append(sub_res.executable)
     subs.extend(sub_res.substitutions)
-    return len(subs) <= MAX_SUBS
+    return "ok" if len(subs) <= MAX_SUBS else "limit"
 
 
 def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], bool]:
@@ -292,7 +299,7 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
                 if res is None:
                     return [], True
                 inner, i = res
-                if not _append_bash_sub(subs, inner, depth + 1):
+                if _append_bash_sub(subs, inner, depth + 1) != "ok":
                     return [], True
                 continue
         if c == "`":
@@ -300,7 +307,7 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
             if res is None:
                 return [], True
             inner, i = res
-            if not _append_bash_sub(subs, inner, depth + 1):
+            if _append_bash_sub(subs, inner, depth + 1) != "ok":
                 return [], True
             continue
         i += 1
@@ -375,7 +382,7 @@ def _scan_bash_dquote_embedded(s: str, i: int, depth: int, subs: list[str] | Non
                 if res is None:
                     return None
                 inner, j = res
-                if subs is not None and not _append_bash_sub(subs, inner, depth + 1):
+                if subs is not None and _append_bash_sub(subs, inner, depth + 1) != "ok":
                     return None
                 continue
             if k < n and s[k] == "{":
@@ -393,7 +400,7 @@ def _scan_bash_dquote_embedded(s: str, i: int, depth: int, subs: list[str] | Non
             if res is None:
                 return None
             inner, j = res
-            if subs is not None and not _append_bash_sub(subs, inner, depth + 1):
+            if subs is not None and _append_bash_sub(subs, inner, depth + 1) != "ok":
                 return None
             continue
         j += 1
@@ -486,7 +493,7 @@ def _read_bash_param_exp(
                 if res is None:
                     return None
                 inner, i = res
-                if collect and not _append_bash_sub(subs, inner, depth + 1):
+                if collect and _append_bash_sub(subs, inner, depth + 1) != "ok":
                     return None
                 continue
             if k < n and s[k] == "{":
@@ -507,7 +514,7 @@ def _read_bash_param_exp(
             if res is None:
                 return None
             inner, i = res
-            if collect and not _append_bash_sub(subs, inner, depth + 1):
+            if collect and _append_bash_sub(subs, inner, depth + 1) != "ok":
                 return None
             continue
         if c == "}":
@@ -612,7 +619,7 @@ def _read_bash_arith(
                 if res is None:
                     return None
                 inner, i = res
-                if collect and not _append_bash_sub(subs, inner, depth + 1):
+                if collect and _append_bash_sub(subs, inner, depth + 1) != "ok":
                     return None
                 continue
         if c == "`":
@@ -620,7 +627,7 @@ def _read_bash_arith(
             if res is None:
                 return None
             inner, i = res
-            if collect and not _append_bash_sub(subs, inner, depth + 1):
+            if collect and _append_bash_sub(subs, inner, depth + 1) != "ok":
                 return None
             continue
         if bracket:
@@ -1295,7 +1302,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     buf.append(text[j])
                     j += 1
                 if j >= n:
-                    return LexResult("bash", "", (), True, "unterminated ANSI-C quote")
+                    return LexResult("bash", "", (), True, "unterminated ANSI-C quote", syntax_error=True, error_pos=i)
                 buf.append("'")
                 out.append("".join(buf))
                 i = j + 1
@@ -1306,7 +1313,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             if k < n and text[k] == "{":
                 res = _read_bash_param_exp(text, k + 1, depth + 1)
                 if res is None:
-                    return LexResult("bash", "", (), True, "unterminated parameter expansion")
+                    return LexResult("bash", "", (), True, "unterminated parameter expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                 inner, nxt, nested_subs = res
                 subs.extend(nested_subs)
                 if any(ch in inner for ch in ("'", '"', "`", "\n", "\r")) or "$(" in inner:
@@ -1321,7 +1328,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             if k < n and text[k] == "[":
                 res = _read_bash_arith(text, k + 1, depth + 1, bracket=True)
                 if res is None:
-                    return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion")
+                    return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                 _, nxt, arith_subs = res
                 subs.extend(arith_subs)
                 out.append("$((0))")
@@ -1335,7 +1342,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                 if m < n and text[m] == "(":
                     res = _read_bash_arith(text, m + 1, depth + 1)
                     if res is None:
-                        return LexResult("bash", "", (), True, "unterminated arithmetic expansion")
+                        return LexResult("bash", "", (), True, "unterminated arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                     _, nxt, arith_subs = res
                     subs.extend(arith_subs)
                     out.append("$((0))")
@@ -1346,14 +1353,15 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     continue
                 res = _read_bash_cmdsub(text, k + 1, depth + 1)
                 if res is None:
-                    return LexResult("bash", "", (), True, "unterminated command substitution")
+                    return LexResult("bash", "", (), True, "unterminated command substitution", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                 inner, nxt = res
                 lit = _pure_quoted_cat_heredoc(inner)
                 if lit is not None:
                     out.append(_safe_single_literal(lit))
                 else:
-                    if not _append_bash_sub(subs, inner, depth + 1):
-                        return LexResult("bash", "", (), True, "ambiguous command substitution")
+                    sub_status = _append_bash_sub(subs, inner, depth + 1)
+                    if sub_status != "ok":
+                        return LexResult("bash", "", (), True, "ambiguous command substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
                     out.append("$(__HG_SUB__)")
                 i = nxt
                 at_word_start = False
@@ -1365,7 +1373,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
         if c == "'":
             j = text.find("'", i + 1)
             if j == -1:
-                return LexResult("bash", "", (), True, "unterminated single quote")
+                return LexResult("bash", "", (), True, "unterminated single quote", syntax_error=True, error_pos=i)
             out.append(text[i:j + 1])
             i = j + 1
             at_word_start = False
@@ -1392,13 +1400,13 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                         buf.append(text[j + 1])
                         j += 2
                         continue
-                    return LexResult("bash", "", (), True, "unterminated double quote")
+                    return LexResult("bash", "", (), True, "unterminated double quote", syntax_error=True, error_pos=i)
                 if ch == "$":
                     k = _peek_bash_cont(text, j + 1)
                     if k < n and text[k] == "{":
                         res = _read_bash_param_exp(text, k + 1, depth + 1, in_dquote=True)
                         if res is None:
-                            return LexResult("bash", "", (), True, "unterminated parameter expansion")
+                            return LexResult("bash", "", (), True, "unterminated parameter expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                         inner, nxt, nested_subs = res
                         subs.extend(nested_subs)
                         if any(x in inner for x in ("'", '"', "`", "\n", "\r", "\\")) or "$(" in inner:
@@ -1410,7 +1418,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     if k < n and text[k] == "[":
                         res = _read_bash_arith(text, k + 1, depth + 1, in_dquote=True, bracket=True)
                         if res is None:
-                            return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion")
+                            return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                         _, nxt, arith_subs = res
                         subs.extend(arith_subs)
                         buf.append("$((0))")
@@ -1421,7 +1429,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                         if m < n and text[m] == "(":
                             res = _read_bash_arith(text, m + 1, depth + 1, in_dquote=True)
                             if res is None:
-                                return LexResult("bash", "", (), True, "unterminated arithmetic expansion")
+                                return LexResult("bash", "", (), True, "unterminated arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                             _, nxt, arith_subs = res
                             subs.extend(arith_subs)
                             buf.append("$((0))")
@@ -1429,7 +1437,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                             continue
                         res = _read_bash_cmdsub(text, k + 1, depth + 1)
                         if res is None:
-                            return LexResult("bash", "", (), True, "unterminated command substitution")
+                            return LexResult("bash", "", (), True, "unterminated command substitution", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                         inner, nxt = res
                         lit = _pure_quoted_cat_heredoc(inner)
                         if lit is not None:
@@ -1439,25 +1447,27 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                                 break
                             buf.append(lit.replace("\r\n", " ").replace("\n", " ").replace('"', " ").replace("'", " ").replace("\\", " "))
                         else:
-                            if not _append_bash_sub(subs, inner, depth + 1):
-                                return LexResult("bash", "", (), True, "ambiguous command substitution")
+                            sub_status = _append_bash_sub(subs, inner, depth + 1)
+                            if sub_status != "ok":
+                                return LexResult("bash", "", (), True, "ambiguous command substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
                             buf.append("$(__HG_SUB__)")
                         j = nxt
                         continue
                 if ch == "`":
                     res = _read_bash_backtick(text, j + 1, in_dquote=True)
                     if res is None:
-                        return LexResult("bash", "", (), True, "unterminated backtick substitution")
+                        return LexResult("bash", "", (), True, "unterminated backtick substitution", syntax_error=True, error_pos=i)
                     inner, nxt = res
-                    if not _append_bash_sub(subs, inner, depth + 1):
-                        return LexResult("bash", "", (), True, "ambiguous backtick substitution")
+                    sub_status = _append_bash_sub(subs, inner, depth + 1)
+                    if sub_status != "ok":
+                        return LexResult("bash", "", (), True, "ambiguous backtick substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
                     buf.append("`__HG_BT__`")
                     j = nxt
                     continue
                 buf.append(ch)
                 j += 1
             if j >= n:
-                return LexResult("bash", "", (), True, "unterminated double quote")
+                return LexResult("bash", "", (), True, "unterminated double quote", syntax_error=True, error_pos=i)
             if standalone_literal is not None:
                 out.append(standalone_literal)
             else:
@@ -1474,10 +1484,11 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
         if c == "`":
             res = _read_bash_backtick(text, i + 1, in_dquote=False)
             if res is None:
-                return LexResult("bash", "", (), True, "unterminated backtick substitution")
+                return LexResult("bash", "", (), True, "unterminated backtick substitution", syntax_error=True, error_pos=i)
             inner, nxt = res
-            if not _append_bash_sub(subs, inner, depth + 1):
-                return LexResult("bash", "", (), True, "ambiguous backtick substitution")
+            sub_status = _append_bash_sub(subs, inner, depth + 1)
+            if sub_status != "ok":
+                return LexResult("bash", "", (), True, "ambiguous backtick substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
             out.append("`__HG_BT__`")
             i = nxt
             at_word_start = False
@@ -1636,21 +1647,28 @@ def _read_ps_herestring(s: str, i: int) -> tuple[str, str, int] | None:
     return None
 
 
-def _record_ps_midword(s: str, i: int, state: list | None, *, is_block: bool = False) -> None:
+def _record_ps_midword(s: str, i: int, state: list | None, *, is_block: bool = False, hash_pos: int = -1) -> None:
     """Record an unquoted mid-word '#' or '<#' in PowerShell in strictly O(N) total time.
 
-    state is [count, dangerous, last_clean_eol]. Mid-word '<#' always marks dangerous=True
-    because block comments span lines even when the opening line's remainder is empty.
-    Mid-word '#' marks dangerous=True when the remainder of its physical line contains
-    quotes, backtick, or '<#' (the constructs that can alter cross-line lexer state in View 1).
+    state is [count, dangerous, last_clean_eol, has_non_bare]. Mid-word '<#' always marks
+    dangerous=True and has_non_bare=True because block comments span lines. Any mid-word '#'
+    whose word prefix is not a plain bare word (^[A-Za-z][A-Za-z0-9_:/.-]*$) sets
+    has_non_bare=True (per PS 5.1 AST proof showing non-bare shapes can mix modes).
     """
     if state is None:
         return
     state[0] += 1
-    if state[1]:
-        return
     if is_block:
         state[1] = True
+        state[3] = True
+        return
+    if hash_pos >= 0 and not state[3]:
+        k = hash_pos - 1
+        while k >= 0 and s[k] not in _PS_WORD_BREAK:
+            k -= 1
+        if not _PS_BARE_WORD_PREFIX.match(s[k + 1:hash_pos]):
+            state[3] = True
+    if state[1]:
         return
     if i <= state[2]:
         return
@@ -1785,7 +1803,7 @@ def _read_ps_subexpr(
             continue
         if c == "#":
             if not at_word_start:
-                _record_ps_midword(s, i + 1, midword_state)
+                _record_ps_midword(s, i + 1, midword_state, hash_pos=i)
             if at_word_start or strip_midword_hash:
                 while i < n and s[i] not in ("\n", "\r"):
                     i += 1
@@ -1892,19 +1910,21 @@ def _append_ps_sub(
     *,
     strip_midword_hash: bool = False,
     midword_state: list | None = None,
-) -> bool:
+) -> str:
     sub_res = _lex_powershell(inner, depth, strip_midword_hash=strip_midword_hash)
     if midword_state is not None:
         midword_state[0] += sub_res.midword_count
         if sub_res.midword_dangerous:
             midword_state[1] = True
+        if sub_res.midword_non_bare:
+            midword_state[3] = True
     if sub_res.ambiguous:
-        return False
+        return "syntax" if sub_res.syntax_error else "limit"
     subs.append(inner)
     if sub_res.executable and sub_res.executable != inner:
         subs.append(sub_res.executable)
     subs.extend(sub_res.substitutions)
-    return len(subs) <= MAX_SUBS
+    return "ok" if len(subs) <= MAX_SUBS else "limit"
 
 
 def _extract_ps_dquote_subs(
@@ -1936,10 +1956,10 @@ def _extract_ps_dquote_subs(
             if res is None:
                 return [], "", True
             inner, nxt = res
-            if not _append_ps_sub(
+            if _append_ps_sub(
                 subs, inner, depth + 1,
                 strip_midword_hash=strip_midword_hash, midword_state=midword_state,
-            ):
+            ) != "ok":
                 return [], "", True
             safe.append("$(__HG_SUB__)")
             i = nxt
@@ -1963,13 +1983,13 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
 
     out: list[str] = []
     subs: list[str] = []
-    midword_state = [0, False, -1]
+    midword_state = [0, False, -1, False]
     at_word_start = True
     i, n = 0, len(text)
 
     while i < n:
         if len(subs) > MAX_SUBS:
-            return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
+            return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1], midword_state[3])
         c = text[i]
 
         eol = _ps_eol(text, i)
@@ -1999,7 +2019,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
             if at_word_start or strip_midword_hash:
                 end = text.find("#>", i + 2)
                 if end == -1:
-                    return LexResult("powershell", "", (), True, "unterminated PowerShell block comment", midword_state[0], midword_state[1])
+                    return LexResult("powershell", "", (), True, "unterminated PowerShell block comment", midword_state[0], midword_state[1], midword_state[3])
                 out.append("\n" if ("\n" in text[i + 2:end] or "\r" in text[i + 2:end]) else " ")
                 i = end + 2
                 at_word_start = True
@@ -2012,7 +2032,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         # Line comment # ... (at word start, or mid-word when strip_midword_hash=True).
         if c == "#":
             if not at_word_start:
-                _record_ps_midword(text, i + 1, midword_state)
+                _record_ps_midword(text, i + 1, midword_state, hash_pos=i)
             if at_word_start or strip_midword_hash:
                 while i < n and text[i] not in ("\n", "\r"):
                     i += 1
@@ -2026,7 +2046,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         if c == "@" and _ps_herestring_opener(text, i) is not None:
             res = _read_ps_herestring(text, i)
             if res is None:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell here-string", midword_state[0], midword_state[1])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell here-string", midword_state[0], midword_state[1], midword_state[3])
             family, body, nxt = res
             if family == "'":
                 out.append(_safe_single_literal(body))
@@ -2036,7 +2056,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                     strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                 )
                 if amb:
-                    return LexResult("powershell", "", (), True, "ambiguous subexpression in PowerShell here-string", midword_state[0], midword_state[1])
+                    return LexResult("powershell", "", (), True, "ambiguous subexpression in PowerShell here-string", midword_state[0], midword_state[1], midword_state[3])
                 subs.extend(extracted)
                 out.append(rendered)
             i = nxt
@@ -2081,7 +2101,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 buf.append(text[j])
                 j += 1
             if not closed:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell single quote", midword_state[0], midword_state[1])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell single quote", midword_state[0], midword_state[1], midword_state[3], syntax_error=True, error_pos=i)
             buf.append("'")
             out.append("".join(buf))
             i = j
@@ -2096,7 +2116,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
             standalone_literal: str | None = None
             while j < n:
                 if len(subs) > MAX_SUBS:
-                    return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
+                    return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1], midword_state[3])
                 ch = text[j]
                 if ch == "`" and j + 1 < n:
                     if text[j + 1] in _PS_DQUOTE:
@@ -2109,7 +2129,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 if ch == "$" and j + 1 < n and text[j + 1] == "{":
                     res = _read_ps_braced_var(text, j + 2)
                     if res is None:
-                        return LexResult("powershell", "", (), True, "unterminated PowerShell braced variable", midword_state[0], midword_state[1])
+                        return LexResult("powershell", "", (), True, "unterminated PowerShell braced variable", midword_state[0], midword_state[1], midword_state[3], syntax_error=True, error_pos=i)
                     inner, nxt = res
                     buf.append(_ps_braced_var_token(inner))
                     j = nxt
@@ -2120,7 +2140,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                         strip_midword_hash=strip_midword_hash, midword_state=midword_state,
                     )
                     if res is None:
-                        return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1])
+                        return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1], midword_state[3], syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
                     inner, nxt = res
                     lit = _pure_quoted_cat_heredoc(inner)
                     if lit is not None and len(buf) == 1 and nxt < n and text[nxt] in _PS_DQUOTE:
@@ -2128,11 +2148,12 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                         closed = True
                         j = nxt + 1
                         break
-                    if not _append_ps_sub(
+                    sub_status = _append_ps_sub(
                         subs, inner, depth + 1,
                         strip_midword_hash=strip_midword_hash, midword_state=midword_state,
-                    ):
-                        return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1])
+                    )
+                    if sub_status != "ok":
+                        return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1], midword_state[3], syntax_error=(sub_status == "syntax"), error_pos=i)
                     buf.append("$(__HG_SUB__)")
                     j = nxt
                     continue
@@ -2143,7 +2164,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 buf.append(ch)
                 j += 1
             if not closed:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell double quote", midword_state[0], midword_state[1])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell double quote", midword_state[0], midword_state[1], midword_state[3], syntax_error=True, error_pos=i)
             if standalone_literal is not None:
                 out.append(standalone_literal)
             else:
@@ -2158,7 +2179,7 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
         if c == "$" and i + 1 < n and text[i + 1] == "{":
             res = _read_ps_braced_var(text, i + 2)
             if res is None:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell braced variable", midword_state[0], midword_state[1])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell braced variable", midword_state[0], midword_state[1], midword_state[3], syntax_error=True, error_pos=i)
             inner, nxt = res
             out.append(_ps_braced_var_token(inner))
             i = nxt
@@ -2172,25 +2193,39 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
                 strip_midword_hash=strip_midword_hash, midword_state=midword_state,
             )
             if res is None:
-                return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1])
+                return LexResult("powershell", "", (), True, "unterminated PowerShell subexpression", midword_state[0], midword_state[1], midword_state[3], syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
             inner, nxt = res
-            if not _append_ps_sub(
+            sub_status = _append_ps_sub(
                 subs, inner, depth + 1,
                 strip_midword_hash=strip_midword_hash, midword_state=midword_state,
-            ):
-                return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1])
+            )
+            if sub_status != "ok":
+                return LexResult("powershell", "", (), True, "ambiguous PowerShell subexpression", midword_state[0], midword_state[1], midword_state[3], syntax_error=(sub_status == "syntax"), error_pos=i)
             out.append("$(__HG_SUB__)")
             i = nxt
             at_word_start = False
             continue
+
+        # Unquoted backslash(es) immediately before a quote: in PowerShell '\' is a path
+        # separator, never an escape. Rewrite to '/' so path checks resolve identically
+        # without tripping downstream POSIX quote escaping.
+        if c == "\\":
+            k = i
+            while k < n and text[k] == "\\":
+                k += 1
+            if k < n and (text[k] in _PS_DQUOTE or text[k] in _PS_SQUOTE):
+                out.append("/" * (k - i))
+                i = k
+                at_word_start = False
+                continue
 
         out.append(c)
         at_word_start = c in _PS_WORD_BREAK
         i += 1
 
     if len(subs) > MAX_SUBS:
-        return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1])
-    return LexResult("powershell", "".join(out), tuple(subs), False, "", midword_state[0], midword_state[1])
+        return LexResult("powershell", "", (), True, "too many PowerShell subexpressions", midword_state[0], midword_state[1], midword_state[3])
+    return LexResult("powershell", "".join(out), tuple(subs), False, "", midword_state[0], midword_state[1], midword_state[3])
 
 
 def lex(text: str, dialect: str, *, strip_midword_hash: bool = False) -> LexResult:

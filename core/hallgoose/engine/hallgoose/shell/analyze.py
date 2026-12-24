@@ -92,23 +92,84 @@ def analyze(command: str, ctx) -> V.Verdict:
     if "<<" in command and _first(GIT_COMMIT, gitnorm.normalize(command).lines):
         parse_message += " Use repeated inline -m arguments for commit messages."
 
-    lex_verdicts: list[V.Verdict] = []
+    views = lexer.lex_views(command, dialect)
+    by_dialect: dict[str, list[lexer.LexResult]] = {}
+    for lx in views:
+        by_dialect.setdefault(lx.dialect, []).append(lx)
+
     seen_texts = {command}
-    for lx in lexer.lex_views(command, dialect):
-        if lx.ambiguous:
-            lex_verdicts.append(V.deny("parse-error", parse_message, V.EVASION))
-            continue
-        if lx.executable.strip() and lx.executable not in seen_texts:
-            seen_texts.add(lx.executable)
-            v = _analyze_single(lx.executable, ctx, lexed=True)
-            if v.denied:
-                lex_verdicts.append(v)
-        for sub in lx.substitutions:
-            if sub.strip() and sub not in seen_texts:
-                seen_texts.add(sub)
-                v = _analyze_single(sub, ctx, lexed=True)
+    dialect_verdicts: dict[str, list[V.Verdict]] = {d: [] for d in by_dialect}
+    dialect_amb: dict[str, list[lexer.LexResult]] = {d: [] for d in by_dialect}
+
+    for d, d_views in by_dialect.items():
+        for lx in d_views:
+            if lx.ambiguous:
+                dialect_amb[d].append(lx)
+                continue
+            if lx.executable.strip() and lx.executable not in seen_texts:
+                seen_texts.add(lx.executable)
+                v = _analyze_single(lx.executable, ctx, lexed=True)
                 if v.denied:
-                    lex_verdicts.append(v)
+                    dialect_verdicts[d].append(v)
+            for sub in lx.substitutions:
+                if sub.strip() and sub not in seen_texts:
+                    seen_texts.add(sub)
+                    v = _analyze_single(sub, ctx, lexed=True)
+                    if v.denied:
+                        dialect_verdicts[d].append(v)
+
+    suppressed_dialects: set[str] = set()
+    prefix_verdicts: list[V.Verdict] = []
+    if len(by_dialect) == 2:
+        d_names = list(by_dialect)
+        for d_err, d_ok in ((d_names[0], d_names[1]), (d_names[1], d_names[0])):
+            ambs = dialect_amb[d_err]
+            if (
+                ambs
+                and not dialect_verdicts[d_err]
+                and all(lx.syntax_error and lx.error_pos >= 0 for lx in ambs)
+                and not dialect_amb[d_ok]
+                and not dialect_verdicts[d_ok]
+            ):
+                err_pos = min(lx.error_pos for lx in ambs)
+                if d_err == "powershell":
+                    line_start = max(command.rfind("\n", 0, err_pos), command.rfind("\r", 0, err_pos)) + 1
+                else:
+                    line_start = command.rfind("\n", 0, err_pos) + 1
+                prefix = command[:line_start]
+                prefix_ok = True
+                if prefix.strip():
+                    p_orig = _analyze_single(prefix, ctx, lexed=False)
+                    if p_orig.denied:
+                        prefix_verdicts.append(p_orig)
+                        prefix_ok = False
+                    p_views = lexer.lex_views(prefix, d_err)
+                    if any(pv.ambiguous for pv in p_views):
+                        prefix_ok = False
+                    else:
+                        p_seen = {prefix}
+                        for pv in p_views:
+                            if pv.executable.strip() and pv.executable not in p_seen:
+                                p_seen.add(pv.executable)
+                                v = _analyze_single(pv.executable, ctx, lexed=True)
+                                if v.denied:
+                                    prefix_verdicts.append(v)
+                                    prefix_ok = False
+                            for sub in pv.substitutions:
+                                if sub.strip() and sub not in p_seen:
+                                    p_seen.add(sub)
+                                    v = _analyze_single(sub, ctx, lexed=True)
+                                    if v.denied:
+                                        prefix_verdicts.append(v)
+                                        prefix_ok = False
+                if prefix_ok:
+                    suppressed_dialects.add(d_err)
+
+    lex_verdicts: list[V.Verdict] = list(prefix_verdicts)
+    for d in by_dialect:
+        lex_verdicts.extend(dialect_verdicts[d])
+        if dialect_amb[d] and d not in suppressed_dialects:
+            lex_verdicts.append(V.deny("parse-error", parse_message, V.EVASION))
 
     return _pick_verdict(orig, lex_verdicts)
 
