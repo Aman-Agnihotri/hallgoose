@@ -1230,3 +1230,26 @@ h42-ps-partb-ctrl-esc-dquote	standard	docs	shell	Write-Output "He said `"hi`""	a
 h42-partb-ctrl-ps-bare-hash-1	standard	docs	shell	Write-Output C# "x" F# "y"	allow	-
 h42-partb-ctrl-ps-bare-hash-2	standard	docs	shell	Write-Output issue#1 issue#2 "x"	allow	-
 h42-bash-partb-ctrl-gh-pr-heredoc	standard	docs	shell	gh pr create --title "docs: update" --body "$(cat <<'EOF'{LF}line 1{LF}EOF{LF})"	allow	-
+h48-andand-nospace-rm	standard	docs	shell	true&& rm AGENTS.md	deny	guard-file
+h48-andand-tight-rm	standard	docs	shell	npm test&&rm AGENTS.md	deny	guard-file
+h48-andand-quoted-mv	standard	docs	shell	echo "a"&& mv docs/a.md AGENTS.md	deny	guard-file
+h48-andand-ls-cp	standard	docs	shell	ls docs&& cp docs/a.md .env	deny	secret-file
+h48-amp-bg-rm	standard	docs	shell	sleep 5 & rm AGENTS.md	deny	guard-file
+h48-amp-bg-cp	standard	docs	shell	npm start & cp docs/a.md AGENTS.md	deny	guard-file
+h48-amp-if-rm	standard	docs	shell	if true& then rm AGENTS.md; fi	deny	guard-file
+h48-ps7-andand-rm	standard	docs	shell	Get-Date&& Remove-Item AGENTS.md	deny	guard-file
+h42-ps-h48-trail-bs-secret	standard	docs	shell	ls docs\{LF}Remove-Item .env	deny	secret-file
+h42-ps-h48-trail-bs-guard	standard	docs	shell	cd docs\{LF}rm AGENTS.md	deny	guard-file
+h42-bash-h48-trail-dbs-guard	standard	docs	shell	echo a\\{LF}rm AGENTS.md	deny	guard-file
+h48-esc-ps-remove-item	standard	docs	shell	R`emove-Item AGENTS.md	deny	guard-file
+h48-esc-bt-rm	standard	docs	shell	`rm AGENTS.md	deny	guard-file
+h48-esc-bs-rm	standard	docs	shell	r\m AGENTS.md	deny	guard-file
+h48-ctrl-redir-2to1	standard	docs	shell	echo ok 2>&1	allow	-
+h48-ctrl-redir-to2	standard	docs	shell	echo ok >&2	allow	-
+h48-ctrl-redir-amp-tmp	standard	docs	shell	echo ok &>/tmp/out.txt	allow	-
+h48-ctrl-redir-in-fd	standard	docs	shell	cat <&3	allow	-
+h48-ctrl-ps-call-git	standard	docs	shell	& git status	allow	-
+h48-ctrl-ps-assign-call	standard	docs	shell	$x = & git status	allow	-
+h48-ctrl-bg-trailing	standard	docs	shell	npm run dev &	allow	-
+h48-ctrl-commit-amp	standard	docs	shell	git commit -m "a && b & c"	allow	-
+h48-ctrl-curl-amp	standard	docs	shell	curl 'http://x?a=1&b=2'	allow	-
