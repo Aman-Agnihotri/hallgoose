@@ -396,7 +396,7 @@ def _sed_invocations(tokens_marked: list[tuple[str, bool]]) -> list[tuple[str, l
                 if not quoted and w.startswith("<"):
                     j += 1
                     continue
-                if not quoted and "`" in w:
+                if not quoted and ("`" in w or w.startswith("\\") or (w.startswith("-") and "\\" in w)):
                     unclear = True
                 if (
                     quoted
@@ -451,7 +451,8 @@ def _sed_invocations(tokens_marked: list[tuple[str, bool]]) -> list[tuple[str, l
                     in_place = True
                     break
                 j += 1
-            stopped_at_real_end = (j >= n) or _is_op(tokens_marked[j], _SED_END_OPS)
+            prev_escaped = j < n and j > i + 1 and tokens_marked[j - 1][0].endswith("\\")
+            stopped_at_real_end = (j >= n) or (_is_op(tokens_marked[j], _SED_END_OPS) and not prev_escaped)
             if in_place:
                 status = "in_place"
             elif unclear or not stopped_at_real_end:
