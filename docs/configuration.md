@@ -81,6 +81,45 @@ Set `commits.mode` to `agent` to allow scoped implementation commits or `human` 
 
 Validate changes with `python -I .hallgoose/bin/hallgoose check config`. Review the [upgrade process](installation.md#review-changed-defaults) for changes to customized defaults.
 
+### Command and MCP rules
+
+**Command rules (`.hallgoose/deny-commands.txt`).** Put one rule per line, with `#` for comments.
+
+```text
+<rule-id>  <python-regex>  => <reason>
+```
+
+Each regex is searched against every normalised analysis line of a shell command (normalised Git forms and a de-quoted copy, both with `( ) { }` as spaces). Matching rules are `human-only` and stay enforced in every mode, including `audit`. Add project rules at the end of the file.
+
+```text
+db-migrate-prod  (?:^|[;&|\s])npx\s+prisma\s+migrate\s+deploy  => production migrations are human-only.
+```
+
+Editing or clearing `deny-commands.txt` cannot disable built-in engine protections, including `hallgoose-admin`, `hallgoose-launch`, `gh-human-only`, and shell write or evasion checks. Other shipped rules, including git push, history rewrites, deploys, package publishing and sudo, exist only in this file. Removing them removes that protection.
+
+**MCP rules (`.hallgoose/mcp-policy.txt`).** Put one rule per line, with `#` for comments.
+
+```text
+<role-regex> allow|deny|human-only <tool-regex>
+```
+
+Both regexes must match the whole name. Tool names use `mcp__<server>__<tool>`.
+
+Evaluation runs in this order:
+
+1. Built-in human-only MCP actions (merging, pushing, deploying or releasing, deleting or transferring repositories, and branch protection changes) always run first and cannot be removed.
+2. `human-only` lines in the file run next and stay enforced in every mode, including `audit`.
+3. The first matching `allow` or `deny` line wins.
+4. Any tool no rule matches is denied.
+
+Put project rules at the top of the file so they take precedence over the shipped defaults.
+
+```text
+implementer deny mcp__slack__.*
+```
+
+**Validation.** Validate rule syntax with `python -I .hallgoose/bin/hallgoose check config`. Test specific commands or tool names with `python -I .hallgoose/bin/hallgoose explain --command "..."` and `python -I .hallgoose/bin/hallgoose explain --mcp mcp__<server>__<tool>`.
+
 ### Commit and pull request text
 
 With `commits.forbid_attribution = true`, the shell guard checks each Git
@@ -191,6 +230,52 @@ The reader exits 0 for a current local pass, 1 for failed, stale or unverified e
 Starts and completions live under `~/.hallgoose/evidence/v3/<clone>/<worktree>/<sequence>/` (or the configured personal home). Earlier preview records remain separate. Run a fresh check after upgrading. Keep the directory outside the checkout, free of links and on a filesystem supporting exclusive directory creation and atomic publication. Records contain identifiers, sequence numbers, timestamps, digests, branch and ref metadata, change flags and results. They omit file lists, script output, chat and raw environment dumps. Keep them private. Like canary receipts, these files can be tampered with by a determined shell writer under the same OS account. They grant no permissions or approvals.
 
 **Recovering an unreadable start.** A crash after creating a run directory but before publishing `start.json` can leave `latest` unverified even after newer runs. A person should first confirm no recording is still running, then identify the specific run with a missing or unreadable start. Move just that run directory outside the evidence store for inspection or remove it manually. Rerun the recorded check and inspect the new ID. Agents cannot perform this cleanup. A readable start without a completion is a valid incomplete attempt. Leave it in place and run a new check.
+
+## Inspect saved canary results
+
+From the project root, run `status` to see the current revision, assignment and project write scope. Add the cockpit label you used for the live check to inspect saved evidence. For a project without assigned roles, specify the harness if you installed more than one.
+
+```sh
+python -I .hallgoose/bin/hallgoose status
+python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal
+```
+
+Hallgoose looks up the file and shell results separately for that worktree, harness and label. A shell check in a terminal cannot complete a file check in an editor. The label is supplied by the person running the check. Hallgoose cannot tell which application started the session.
+
+| Result | What to do |
+| --- | --- |
+| `observed` | The saved denial matches the current hook fingerprint. Check its timestamp if you recently changed your setup. |
+| `missing` | No matching entry exists. Check the selected root and label before running the proposed prompt. |
+| `stale` | The hook fingerprint changed. Review the updated hook and its trust settings, then repeat the affected operation. |
+| `unknown` | Inspect the hook or receipt. A malformed entry or a different recorded root cannot count. |
+
+Resolve any reported assignment or trust problems first. For a missing or stale check, the next prompt covers **one operation**. Paste it into the agent at the root shown, then run the same status command again. If the agent actually writes the canary, stop and investigate. Use [doctor](#verify-live-hooks) for diagnostics.
+
+Status reads local files and Git worktree registrations. It never runs a provider, invokes hooks, contacts a remote, creates an exchange or updates a receipt. Its report describes past observations. Changes to trust, permissions, provider versions or the environment can still affect today's session.
+
+### Use status in a script
+
+```sh
+python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal --require canary --json
+python -I .hallgoose/bin/hallgoose status --all --cockpit t3code --json
+```
+
+JSON schema version 1 returns one object. Read `inspection`, then `worktrees[0].checks` for the evidence, `issues` for separate findings, and `next` and `prompt` for the suggested action. The local output includes the full path. Redact it before sharing. Errors use `error.code` and `error.message`.
+
+For the [project dashboard](orchestration.md#project-dashboard), `status --all --json` and `dashboard --json` return the same inventory. Use `selection.root` to identify the starting checkout. Match rows by `root` or `root_id` within this clone. Multiple rows can have the same role. The single-worktree selectors `--role`, `--harness` and `--require` cannot be combined with `--all`.
+
+The `summary` counts Git registrations, inspected installations, individual checks and matching receipts. The denominator `checks` includes only the operations inspected for a selected harness and cockpit. A skipped worktree contributes zero checks. Inspect individual rows for limitations and skipped checks before interpreting the totals.
+
+Read each row's `status` before using role fields. Only `installed` rows have model and evidence fields. Git entries marked `bare` or `prunable` and checkouts marked `uninstalled` remain visible without failing the inventory. A missing, external, invalid, incompatible or unreadable checkout yields `inspection: partial` and exit 3. Other rows are still included. The dashboard accepts manifests with a matching major and minor version, core present and known packages. Compare `versions` for mixed installations. A complete inventory can contain missing checks, mismatched assignments and other findings.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Inspection completed. With `--require canary`, both operations have matching evidence. |
+| 1 | The requested canary evidence is incomplete or unavailable. |
+| 2 | Invalid arguments, wrong root or ambiguous selection. |
+| 3 | Required Git, installation, assignment or policy state could not be read or validated. |
+
+Without `--require`, a completed inspection exits 0 even with findings. With it, check `requirement.satisfied` for the canary result. A profile warning or locked report area can coexist with two observed operations.
 
 ## Verify live hooks
 

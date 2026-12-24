@@ -165,8 +165,27 @@ def _from_kit(a, argv: list[str]) -> int:
     return subprocess.run([sys.executable, "-I", str(launcher), *rest]).returncode
 
 
+class _Selector(argparse.Action):
+    """A script must never accidentally replace a pinned worktree or cockpit."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"specify {option_string} only once")
+        setattr(namespace, self.dest, values)
+
+
+class _StatusJsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        from . import status
+        print(json.dumps(status.failure("INVALID_ARGUMENTS", "Check hallgoose status --help.")))
+        self.exit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="hallgoose", description="Keeps coding agents in their lanes.", allow_abbrev=False)
+    args = list(sys.argv[1:] if argv is None else argv)
+    json_status = args and args[0] in ("status", "dashboard", "ui") and "--json" in args
+    parser = _StatusJsonParser if json_status else argparse.ArgumentParser
+    ap = parser(prog="hallgoose", description="Keeps coding agents in their lanes.", allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"hallgoose {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -225,6 +244,24 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--policy-dir", default=str(POLICY_HOME))
     st.add_argument("--quiet", action="store_true")
 
+    s = sub.add_parser("status", help="inspect one worktree or a whole project without running providers",
+                       allow_abbrev=False)
+    s.add_argument("--all", action="store_true", help="show all Git registrations for this clone")
+    s.add_argument("--role", action=_Selector, help="find one assigned role among linked worktrees")
+    s.add_argument("--harness", action=_Selector, help="select an installed harness when no role is assigned")
+    s.add_argument("--require", action=_Selector, metavar="canary", help="exit 1 unless both operations were observed")
+
+    ui = sub.add_parser("dashboard", aliases=["ui"], help="browse worktrees and edit personal role models",
+                        allow_abbrev=False)
+    ui.set_defaults(all=True, role=None, harness=None, require=None)
+    ui.add_argument("--once", action="store_true", help="print one snapshot without prompting")
+    ui.add_argument("--plain", action="store_true", help="use numbered prompts without terminal styling")
+    ui.add_argument("--read-only", action="store_true", help="disable personal settings changes")
+    for view in (s, ui):
+        view.add_argument("--root", action=_Selector, help="inspect from this worktree root")
+        view.add_argument("--cockpit", action=_Selector, metavar="NAME", help="inspect receipts for this label only")
+        view.add_argument("--json", action="store_true", help="emit a versioned status record")
+
     d = sub.add_parser("doctor", help="show which protections are verified on this machine", allow_abbrev=False)
     d.add_argument("--root", help="project root (default: the current directory)")
     d.add_argument("--json", action="store_true", help="the same result as JSON")
@@ -241,7 +278,6 @@ def main(argv: list[str] | None = None) -> int:
     from .install import add_arguments, has_policy_double_dash
     add_arguments(sub, from_kit=False)
 
-    args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "--":
         ap.error("unexpected '--' before subcommand")
     if has_policy_double_dash(args):
@@ -249,6 +285,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) >= 2 and args[0] in ("worktree", "check", "evidence") and args[1] == "--":
         ap.error(f"unexpected '--' before '{args[0]}' action")
     a = ap.parse_args(args)
+    if a.cmd in ("status", "dashboard", "ui"):
+        from . import status
+        return status.run(a)
     if a.cmd in ("orchestration", "exchange", "roles", "set-roles", "worktree", "launch"):
         return orchestration.run(a)
     if a.cmd == "doctor":

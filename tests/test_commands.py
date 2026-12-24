@@ -137,6 +137,14 @@ class BuiltinCommands(unittest.TestCase):
             ("h=hallgoose; $h set-scope tooling", "hallgoose-dynamic-program"),
             ("$'hallgoose' set-scope tooling", "hallgoose-admin"),
             ("alias g=hallgoose; g set-scope tooling", "hallgoose-alias"),
+            ("h=hallgoose; $h ui", "hallgoose-dynamic-program"),
+            ("h=hallgoose; $h dashboard", "hallgoose-dynamic-program"),
+            ("python3 -I .hallgoose/bin/hallgoos? ui", "hallgoose-dynamic-program"),
+            ("python3 -I .hallgoose/bin/hallgoos? dashboard", "hallgoose-dynamic-program"),
+            ("hallgoose <<< x ui", "hallgoose-dashboard"),
+            ("hallgoose <<< x dashboard", "hallgoose-dashboard"),
+            ("hallgoose -- ui", "hallgoose-global-option"),
+            ("hallgoose -- dashboard", "hallgoose-global-option"),
         ]
         for mode in ("standard", "audit"):
             for cmd, want_rule in protected:

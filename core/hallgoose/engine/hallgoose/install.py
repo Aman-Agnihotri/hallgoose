@@ -1564,13 +1564,20 @@ def apply_index(root: Path, step: IndexStep) -> None:
     published = False
     try:
         try:
-            base = f.read_bytes() if f.is_file() else None
+            if f.is_file():
+                base_st = f.stat()
+                base = f.read_bytes()
+            else:
+                base_st = None
+                base = None
             tfd, name = tempfile.mkstemp(dir=f.parent, prefix="hallgoose-index-")
             tmp = Path(name)
             with os.fdopen(tfd, "wb") as fh:
                 fh.write(base or b"")
             if base is None:
                 tmp.unlink()                    # no index yet: git starts a new one
+            else:
+                os.utime(tmp, ns=(base_st.st_atime_ns, base_st.st_mtime_ns))
         except OSError as e:
             raise InstallError(f"cannot copy git's index ({e.strerror or e})") from e
         env = {"GIT_INDEX_FILE": str(tmp)}
@@ -1579,6 +1586,7 @@ def apply_index(root: Path, step: IndexStep) -> None:
             if rc != 0:
                 raise InstallError(f"git refused to update the index ({err or f'exit {rc}'})")
         try:
+            tmp_st = tmp.stat()
             new = tmp.read_bytes()
             now = f.read_bytes() if f.is_file() else None
         except OSError as e:
@@ -1592,6 +1600,7 @@ def apply_index(root: Path, step: IndexStep) -> None:
                 fh.write(new)
                 fh.flush()
                 os.fsync(fh.fileno())
+            os.utime(lock, ns=(tmp_st.st_atime_ns, tmp_st.st_mtime_ns))
             os.replace(lock, f)
             published = True
         except OSError as e:
