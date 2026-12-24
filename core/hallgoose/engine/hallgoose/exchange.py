@@ -34,22 +34,32 @@ def directory(root) -> Path:
     return resolved
 
 
-def assigned(root, state) -> bool:
-    """A packet belongs to exactly one work/<scope> branch in this clone."""
+def packet_status(root, state) -> dict:
+    """Inspect only the assignment header. Never return any packet contents."""
     if not state.packet or not state.scope or not NAME.fullmatch(state.packet):
-        return False
+        return {"status": "unassigned"}
     branch = "work/" + state.scope
     if repo.current_branch(str(root)) != branch:
-        return False
+        return {"status": "wrong_branch"}
     packet = directory(root) / "packets" / (state.packet + ".md")
     try:
-        if packet.resolve() != packet or not packet.is_file():
-            return False
+        if packet.resolve() != packet:
+            return {"status": "linked"}
+        if not packet.is_file():
+            return {"status": "missing"}
+        expected = (f"id: {state.packet}", f"scope: {state.scope}", f"implementer: {branch}")
         with packet.open(encoding="utf-8-sig") as f:
-            header = [f.readline(512).strip() for _ in range(3)]
-        return header == [f"id: {state.packet}", f"scope: {state.scope}", f"implementer: {branch}"]
+            for line, value in enumerate(expected, 1):
+                if f.readline(512).strip() != value:
+                    return {"status": "mismatch", "line": line}
+        return {"status": "assigned"}
     except (OSError, UnicodeError):
-        return False
+        return {"status": "unreadable"}
+
+
+def assigned(root, state) -> bool:
+    """A packet belongs to exactly one work/<scope> branch in this clone."""
+    return packet_status(root, state)["status"] == "assigned"
 
 
 def areas(root, state) -> tuple[str, ...]:
@@ -111,7 +121,21 @@ def binding(root, state) -> str:
     return "\n".join((canonical(str(root)), state.role or "", state.scope or "", state.packet or ""))
 
 
+def registrations(root) -> list[dict[str, str]]:
+    """Keep Git's record boundaries, including prunable and detached flags."""
+    from .gitutil import git
+    raw = git(str(root), "worktree", "list", "--porcelain", "-z")
+    records = []
+    for block in raw.split("\0\0"):
+        record = {}
+        for field in block.split("\0"):
+            key, _, value = field.partition(" ")
+            if key:
+                record[key] = value
+        if "worktree" in record:
+            records.append(record)
+    return records
+
+
 def worktrees(root) -> list[Path]:
-    from .gitutil import git, z_list
-    return [Path(s[9:]).resolve() for s in z_list(git(str(root), "worktree", "list", "--porcelain", "-z"))
-            if s.startswith("worktree ")]
+    return [Path(r["worktree"]).resolve() for r in registrations(root)]

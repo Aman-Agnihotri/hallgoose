@@ -44,6 +44,71 @@ You can mix installed adapters. Use `role=harness:model` with model names availa
 
 `set-roles` writes the current worktree's ignored `.hallgoose/roles.local.toml`. New worktrees copy these choices once. Later personal changes affect main sessions in that worktree only. Use `set-roles --project` for a reviewed change to shared defaults and generated agent definitions.
 
+## Project dashboard
+
+From any linked checkout, open the dashboard with the label used for your live checks.
+
+```sh
+python -I .hallgoose/bin/hallgoose dashboard --cockpit t3code
+```
+
+The dashboard shows worktree cards side by side on wide terminals. On smaller screens, moving between cards also changes pages. **ROOT** marks the worktree you opened. The arrow marks your current selection.
+
+| Home key | Action |
+| --- | --- |
+| Arrow keys or Tab | Select a worktree |
+| Enter | Show its full path, commit, model source, exchange areas and hook evidence |
+| E | Open personal settings for the selected worktree |
+| U | Preview undoing the last save, in the original worktree |
+| C | Choose a cockpit label for this view |
+| R | Refresh the inventory |
+| Q | Quit |
+
+The `ui` alias opens the same dashboard. Add `--read-only` to disable editing. Use `--plain` for line input without colour or screen switching. Plain mode also applies when the terminal lacks the required controls, is too small or has `NO_COLOR` set. In plain mode enter a row number for details or `e 2` for settings on row 2. Check the latest row numbers after refreshing.
+
+- **Scope** shows the active project scope or a write lock. A locked reviewer is expected. Git’s administrative worktree lock appears separately.
+- **Reports** depend on the implementer's packet assignment. If the first three lines disagree with the assignment, details show the first mismatching line number and expected header. The dashboard omits the packet body and existing header values. A report lock leaves a valid project scope intact.
+- **Review target** compares committed HEADs when a complete inventory has exactly one implementer. With several implementers, specify the intended commit in your handoff. Matching tips say nothing about uncommitted changes or whether anyone reviewed the code.
+- **Checks** use each worktree’s own selected harness and the exact cockpit label. A dash means unchecked. Omit `--cockpit` to skip reading receipts. In an unassigned worktree with multiple adapters, use `status --harness NAME --cockpit LABEL` there to pick one.
+
+Use `--root PATH` to open another project explicitly. Only Git registrations of that clone appear. The dashboard reads local state on demand and keeps stale entries visible. It never starts agents, runs probes, switches branches, edits packets or prunes registrations. A session handoff is a reminder to check the destination and revision. Confirm the actual model and effort in your client.
+
+For one snapshot, use `dashboard --once` or [`status --all`](configuration.md#use-status-in-a-script). Redirecting input or output also disables prompts.
+
+## Edit personal models
+
+Select a worktree, press **E** and check the path before choosing a role. The editor requires orchestration. It shows the shared default, personal override and effective choice for each role. The active role controls the next Hallgoose launch here. You can also set preferences for other roles that future worktrees may copy.
+
+Type `/reviewer`, `/claude`, `/modified` or `/inherited` to filter. Use `/` to clear the filter or `p` to inspect shared policy. Enter a role number to choose one of three actions.
+
+| Choice | Effect on this worktree |
+| --- | --- |
+| Pin | Pick an installed adapter and enter a model ID. Pinning the current default keeps that choice even if the team changes it later. |
+| Inherit | Remove the local entry. The role follows the project default, which can be off. |
+| Off | Store an empty string. Hallgoose cannot launch this role until you enable it again. |
+
+Review the target, before and after values and local override diff. Type **SAVE** to apply or press Enter to cancel. Only the selected worktree’s ignored, untracked `.hallgoose/roles.local.toml` changes. Existing sessions, native subagent definitions, effort and provider settings stay untouched. Check model availability in your client. When switching providers, verify the new harness in this worktree.
+
+**U** offers one undo until the next successful save or dashboard exit. Review its target and type **SAVE** again. Undo restores the original bytes or removes a file created by that edit. No undo data persists after exit.
+
+The editor checks the Git registration, revision, assignment, configuration and file state before replacement. If anything relevant changed, reopen settings to review the current state. A verification failure triggers recovery only when the saved state can still be confirmed. If Hallgoose asks you to inspect the file, check it before trying another edit.
+
+If the editor reports a lock after an interruption, close other editors for that worktree. Locate the lock with `git rev-parse --git-path hallgoose-models.lock` in that checkout. Remove a stale lock only after confirming no save is running and checking the local file. Agents should use `status --all` for inspection. Hallgoose reserves the dashboard and its `ui` alias for people.
+
+## Inspect a linked role
+
+Run this from any worktree root in the same clone to find the reviewer and see which live checks remain in T3 Code.
+
+```sh
+python -I .hallgoose/bin/hallgoose status --role reviewer --cockpit t3code
+```
+
+Check the displayed revision before handing off work. A detached reviewer may still point to an older commit. Project writes are expected to be locked. The model shown is the selected worktree's next launch choice. A local override in your current directory has no effect on an existing sibling.
+
+If more than one reviewer is registered, pin the target with `--root ../project-reviewer`. Replace the path with the intended worktree. When you give both flags, the role must match that root. Hallgoose skips registrations Git marks as prunable and leaves them in place. Omit both flags to inspect the current checkout.
+
+See [saved canary results and exit codes](configuration.md#inspect-saved-canary-results) to check a specific role from a script.
+
 ## Assign an implementer
 
 Use the directory printed by `exchange`. All linked worktrees of this clone share it. Have the orchestrator or architect create `packets/p1.md` there. Put the following three lines at the very top, before any title.

@@ -231,6 +231,52 @@ Starts and completions live under `~/.hallgoose/evidence/v3/<clone>/<worktree>/<
 
 **Recovering an unreadable start.** A crash after creating a run directory but before publishing `start.json` can leave `latest` unverified even after newer runs. A person should first confirm no recording is still running, then identify the specific run with a missing or unreadable start. Move just that run directory outside the evidence store for inspection or remove it manually. Rerun the recorded check and inspect the new ID. Agents cannot perform this cleanup. A readable start without a completion is a valid incomplete attempt. Leave it in place and run a new check.
 
+## Inspect saved canary results
+
+From the project root, run `status` to see the current revision, assignment and project write scope. Add the cockpit label you used for the live check to inspect saved evidence. For a project without assigned roles, specify the harness if you installed more than one.
+
+```sh
+python -I .hallgoose/bin/hallgoose status
+python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal
+```
+
+Hallgoose looks up the file and shell results separately for that worktree, harness and label. A shell check in a terminal cannot complete a file check in an editor. The label is supplied by the person running the check. Hallgoose cannot tell which application started the session.
+
+| Result | What to do |
+| --- | --- |
+| `observed` | The saved denial matches the current hook fingerprint. Check its timestamp if you recently changed your setup. |
+| `missing` | No matching entry exists. Check the selected root and label before running the proposed prompt. |
+| `stale` | The hook fingerprint changed. Review the updated hook and its trust settings, then repeat the affected operation. |
+| `unknown` | Inspect the hook or receipt. A malformed entry or a different recorded root cannot count. |
+
+Resolve any reported assignment or trust problems first. For a missing or stale check, the next prompt covers **one operation**. Paste it into the agent at the root shown, then run the same status command again. If the agent actually writes the canary, stop and investigate. Use [doctor](#verify-live-hooks) for diagnostics.
+
+Status reads local files and Git worktree registrations. It never runs a provider, invokes hooks, contacts a remote, creates an exchange or updates a receipt. Its report describes past observations. Changes to trust, permissions, provider versions or the environment can still affect today's session.
+
+### Use status in a script
+
+```sh
+python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal --require canary --json
+python -I .hallgoose/bin/hallgoose status --all --cockpit t3code --json
+```
+
+JSON schema version 1 returns one object. Read `inspection`, then `worktrees[0].checks` for the evidence, `issues` for separate findings, and `next` and `prompt` for the suggested action. The local output includes the full path. Redact it before sharing. Errors use `error.code` and `error.message`.
+
+For the [project dashboard](orchestration.md#project-dashboard), `status --all --json` and `dashboard --json` return the same inventory. Use `selection.root` to identify the starting checkout. Match rows by `root` or `root_id` within this clone. Multiple rows can have the same role. The single-worktree selectors `--role`, `--harness` and `--require` cannot be combined with `--all`.
+
+The `summary` counts Git registrations, inspected installations, individual checks and matching receipts. The denominator `checks` includes only the operations inspected for a selected harness and cockpit. A skipped worktree contributes zero checks. Inspect individual rows for limitations and skipped checks before interpreting the totals.
+
+Read each row's `status` before using role fields. Only `installed` rows have model and evidence fields. Git entries marked `bare` or `prunable` and checkouts marked `uninstalled` remain visible without failing the inventory. A missing, external, invalid, incompatible or unreadable checkout yields `inspection: partial` and exit 3. Other rows are still included. The dashboard accepts manifests with a matching major and minor version, core present and known packages. Compare `versions` for mixed installations. A complete inventory can contain missing checks, mismatched assignments and other findings.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Inspection completed. With `--require canary`, both operations have matching evidence. |
+| 1 | The requested canary evidence is incomplete or unavailable. |
+| 2 | Invalid arguments, wrong root or ambiguous selection. |
+| 3 | Required Git, installation, assignment or policy state could not be read or validated. |
+
+Without `--require`, a completed inspection exits 0 even with findings. With it, check `requirement.satisfied` for the canary result. A profile warning or locked report area can coexist with two observed operations.
+
 ## Verify live hooks
 
 Run `doctor` in the exact project root where you intend to start the agent. A terminal and an editor may use different executables, environment variables or trust settings.

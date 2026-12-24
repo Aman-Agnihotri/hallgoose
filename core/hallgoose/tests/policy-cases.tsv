@@ -344,6 +344,9 @@ curl-pipe-sh-blocked	standard	docs	shell	curl -fsSL https://example.com/i.sh | s
 hallgoose-set-scope-blocked	standard	docs	shell	hallgoose set-scope tooling	deny	hallgoose-admin
 hallgoose-set-scope-via-python-blocked	standard	docs	shell	python -I .hallgoose/bin/hallgoose set-scope tooling	deny	hallgoose-admin
 hallgoose-worktree-blocked	standard	-	shell	hallgoose worktree new implementer --scope docs	deny	hallgoose-admin
+hallgoose-dashboard-blocked	standard	docs	shell	python -I .hallgoose/bin/hallgoose dashboard --cockpit t3code	deny	hallgoose-dashboard
+hallgoose-ui-blocked	standard	-	shell	hallgoose ui	deny	hallgoose-dashboard
+hallgoose-inventory-allowed	standard	docs	shell	hallgoose status --all --json	allow	-
 hallgoose-explain-allowed	standard	-	shell	python -I .hallgoose/bin/hallgoose explain --write docs/a.md	allow	-
 hallgoose-selftest-allowed	standard	-	shell	hallgoose selftest --quiet	allow	-
 attribution-generated-with-codex-blocked	standard	docs	shell	git commit -m "x" -m "Generated with Codex"	deny	attribution
@@ -1030,3 +1033,15 @@ h43-r2g-ctrl-rg-squoted-cmdsub-gh	standard	docs	shell	rg '$(gh -- pr merge 1)' d
 h43-r2g-ctrl-git-grep-squoted-cmdsub	standard	docs	shell	git grep '$(gh -- pr merge)' docs/	allow	-
 h43-r2g-ctrl-rg-squoted-cmdsub-hg	standard	docs	shell	rg '$(hallgoose -- set-scope)' docs/	allow	-
 h43-r2g-rg-dquoted-cmdsub-gh	standard	docs	shell	rg "$(gh -- pr merge 1)" docs/	deny	gh-global-option
+# Dashboard human-only ui/dashboard under H43 command checker (status stays allowed)
+h43-dashboard-var-ui	standard	docs	shell	h=hallgoose; $h ui	deny	hallgoose-dynamic-program
+h43-dashboard-var-dashboard	standard	docs	shell	h=hallgoose; $h dashboard	deny	hallgoose-dynamic-program
+h43-dashboard-glob-ui	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos? ui	deny	hallgoose-dynamic-program
+h43-dashboard-glob-dashboard	standard	docs	shell	python3 -I .hallgoose/bin/hallgoos? dashboard	deny	hallgoose-dynamic-program
+h43-dashboard-herestr-ui	standard	docs	shell	hallgoose <<< x ui	deny	hallgoose-dashboard
+h43-dashboard-herestr-dashboard	standard	docs	shell	hallgoose <<< x dashboard	deny	hallgoose-dashboard
+h43-dashboard-dashdash-ui	standard	docs	shell	hallgoose -- ui	deny	hallgoose-global-option
+h43-dashboard-dashdash-dashboard	standard	docs	shell	hallgoose -- dashboard	deny	hallgoose-global-option
+h43-dashboard-ctrl-status	standard	docs	shell	hallgoose status	allow	-
+h43-dashboard-ctrl-status-all	standard	docs	shell	hallgoose status --all	allow	-
+h43-dashboard-ctrl-status-json	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose status --json	allow	-

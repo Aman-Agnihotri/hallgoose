@@ -72,7 +72,21 @@ Already using Git hooks or agent settings? See [existing installations and upgra
 
 Start with a single checkout. When you want independent planning, implementation and review, [set up a multi-agent workflow](docs/orchestration.md). Each role gets its own Git worktree and shares a directory for plans, reports and reviews. You choose the model for each role and start the sessions yourself.
 
+Open the [project dashboard](docs/orchestration.md#project-dashboard) from any linked worktree. Compare the reviewer’s commit with the implementer’s, find missing hook checks and [edit your model choices](docs/orchestration.md#edit-personal-models) without changing team defaults.
+
+```sh
+python -I .hallgoose/bin/hallgoose dashboard --cockpit terminal
+```
+
+Use the arrow keys to select a worktree, **Enter** for details and **E** for settings. Add `--read-only` to browse without editing or `--plain` for numbered prompts.
+
 ## What to verify
+
+To see which live checks are still missing, [inspect saved canary results](docs/configuration.md#inspect-saved-canary-results) from an installed project. This example checks Claude Code in a terminal without starting an agent.
+
+```sh
+python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal
+```
 
 Hallgoose helps prevent mistakes. It cannot intercept a tool call if the agent never loads its hook. A successful canary verifies the tested tool path in that worktree. Sandbox isolation, network access and remote branch protection need separate checks.
 
