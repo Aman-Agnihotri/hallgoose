@@ -81,6 +81,45 @@ Set `commits.mode` to `agent` to allow scoped implementation commits or `human` 
 
 Validate changes with `python -I .hallgoose/bin/hallgoose check config`. Review the [upgrade process](installation.md#review-changed-defaults) for changes to customized defaults.
 
+### Command and MCP rules
+
+**Command rules (`.hallgoose/deny-commands.txt`).** Put one rule per line, with `#` for comments.
+
+```text
+<rule-id>  <python-regex>  => <reason>
+```
+
+Each regex is searched against every normalised analysis line of a shell command (normalised Git forms and a de-quoted copy, both with `( ) { }` as spaces). Matching rules are `human-only` and stay enforced in every mode, including `audit`. Add project rules at the end of the file.
+
+```text
+db-migrate-prod  (?:^|[;&|\s])npx\s+prisma\s+migrate\s+deploy  => production migrations are human-only.
+```
+
+Editing or clearing `deny-commands.txt` cannot disable built-in engine protections, including `hallgoose-admin`, `hallgoose-launch`, `gh-human-only`, and shell write or evasion checks. Other shipped rules, including git push, history rewrites, deploys, package publishing and sudo, exist only in this file. Removing them removes that protection.
+
+**MCP rules (`.hallgoose/mcp-policy.txt`).** Put one rule per line, with `#` for comments.
+
+```text
+<role-regex> allow|deny|human-only <tool-regex>
+```
+
+Both regexes must match the whole name. Tool names use `mcp__<server>__<tool>`.
+
+Evaluation runs in this order:
+
+1. Built-in human-only MCP actions (merging, pushing, deploying or releasing, deleting or transferring repositories, and branch protection changes) always run first and cannot be removed.
+2. `human-only` lines in the file run next and stay enforced in every mode, including `audit`.
+3. The first matching `allow` or `deny` line wins.
+4. Any tool no rule matches is denied.
+
+Put project rules at the top of the file so they take precedence over the shipped defaults.
+
+```text
+implementer deny mcp__slack__.*
+```
+
+**Validation.** Validate rule syntax with `python -I .hallgoose/bin/hallgoose check config`. Test specific commands or tool names with `python -I .hallgoose/bin/hallgoose explain --command "..."` and `python -I .hallgoose/bin/hallgoose explain --mcp mcp__<server>__<tool>`.
+
 ### Commit and pull request text
 
 With `commits.forbid_attribution = true`, the shell guard checks each Git
