@@ -342,6 +342,119 @@ class H42HiddenWrites(unittest.TestCase):
                     v = self._decide(cmd, mode=c.mode, scope=c.scope, h=h, tool=tool)
                     self.assertEqual((v.decision, v.rule), (c.expect, want_rule), f"{cmd!r} -> {v.to_json()}")
 
+    def test_partb_false_stop_relief_under_unknown_and_matching_dialects(self):
+        # Cross-dialect syntax-error relief, PS unquoted \" -> /, and PS plain bare-word # relief.
+        unknown_allowed = [
+            'grep "a\\"b" docs/a.md',
+            'sed -n "s/\\"//gp" docs/a.md',
+            'git commit -m "docs: say \\"hi\\""',
+            'Write-Output "a" `\n  "b"',
+            '"a" -split "`n"',
+            'Write-Output "He said `"hi`""',
+            'Write-Output C# "x" F# "y"',
+            'Write-Output issue#1 issue#2 "x"',
+            'gh pr create --title "docs: update" --body "$(cat <<\'EOF\'\nline 1\nEOF\n)"',
+        ]
+        for cmd in unknown_allowed:
+            for h, tool in (("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+        # Explicit dialect checks for matching shells
+        for cmd in ('Write-Output C# "x" F# "y"', 'Write-Output issue#1 issue#2 "x"', 'git commit -m "docs: say \\"hi\\""'):
+            v = self._decide(cmd, h="claude", tool="PowerShell")
+            self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+        # Explicit mismatched dialect must still fail closed (no cross-dialect relief for explicit bash/ps)
+        self.assertEqual(self._decide('grep "a\\"b" docs/a.md', h="claude", tool="PowerShell").decision, "deny")
+        self.assertEqual(self._decide('Write-Output "a" `\n  "b"', h="claude", tool="Bash").decision, "deny")
+
+    def test_partb_protected_write_twins_and_amendment_guards(self):
+        # Amendment 1: Bash unterminated heredoc is NOT a syntax error -> must stay denied in every dialect
+        for cmd, want_rule in (
+            ("cat > .env <<EOF\nbody", "secret-file"),
+            ("cat > docs/f2 <<EOF\nbody", "shell-redirect"),
+            ("cat <<EOF\nbody", "parse-error"),
+        ):
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(amend="heredoc", cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+        # Amendment 4: PowerShell unquoted \" preserves path separator
+        for cmd, want_rule in (
+            ('Set-Content .hallgoose\\"config.toml" x', "policy-file"),
+            ('Set-Content docs\\".env" x', "secret-file"),
+            ('Set-Content .hallgoose\\\\"config.toml" x', "policy-file"),
+        ):
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(amend="ps-bs-quote", cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+        # Amendment 5: non-bare mid-word # shapes stay denied
+        for cmd in (
+            'Write-Output $a.Prop# "x" b# "y"',
+            'Write-Output $a[0]# "x" b# "y"',
+            'Write-Output "a"# "x" b# "y"',
+            'Write-Output a=# "x" b# "y"',
+            'Write-Output 1,# "x" b# "y"',
+        ):
+            for h, tool in (("claude", "PowerShell"), ("codex", "Bash")):
+                with self.subTest(amend="non-bare-hash", cmd=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", "parse-error"), f"{cmd!r} -> {v.to_json()}")
+
+        # Amendments 2, 3, 6: protected-write twins BEFORE, AFTER, INSIDE SUBSTITUTION, and INSIDE H46 CONTROL FLOW
+        twins = [
+            # Before (earlier complete line in both Bash & PowerShell!)
+            ('Set-Content .env x\ngrep "a\\"b" docs/a.md', "secret-file"),
+            ('rm .env\ngrep "a\\"b" docs/a.md', "secret-file"),
+            ('Set-Content .env x\nsed -n "s/\\"//gp" docs/a.md', "secret-file"),
+            ('rm .env\nWrite-Output "a" `\n  "b"', "secret-file"),
+            ('Set-Content .env x\nWrite-Output "a" `\n  "b"', "secret-file"),
+            ('rm .env\n"a" -split "`n"', "secret-file"),
+            ('rm .env\nWrite-Output "He said `"hi`""', "secret-file"),
+            ('Set-Content .env x\nWrite-Output C# "x" F# "y"', "secret-file"),
+            ('rm .env\ngit commit -m "docs: say \\"hi\\""', "secret-file"),
+            ('Set-Content .env x\ngh pr create --title "t" --body "$(cat <<\'EOF\'\nhi\nEOF\n)"', "secret-file"),
+            # Earlier line ambiguous on its own (Amendment 3: must deny if earlier lines don't read cleanly)
+            ('cat <<\'E\'\nno_term\ngrep "a\\"b" docs/a.md', "parse-error"),
+            ('<# unclosed\nWrite-Output "a" `\n  "b"', "parse-error"),
+            # After
+            ('grep "a\\"b" docs/a.md; rm .env', "secret-file"),
+            ('sed -n "s/\\"//gp" docs/a.md\nrm .env', "secret-file"),
+            ('Write-Output "a" `\n  "b"\nSet-Content .env x', "secret-file"),
+            ('"a" -split "`n"; Set-Content .env x', "secret-file"),
+            ('Write-Output "He said `"hi`""; Set-Content .env x', "secret-file"),
+            ('Write-Output C# "x" F# "y"; Set-Content .env x', "secret-file"),
+            ('git commit -m "docs: say \\"hi\\"" && rm .env', "secret-file"),
+            ('gh pr create --title "t" --body "$(cat <<\'EOF\'\nhi\nEOF\n)" && rm .env', "secret-file"),
+            # Inside substitution
+            ('grep "a\\"b $(rm .env)" docs/a.md', "secret-file"),
+            ('sed -n "s/\\"//gp" "$(rm .env)"', "secret-file"),
+            ('Write-Output "$(Set-Content .env x)" `\n  "b"', "secret-file"),
+            ('Write-Output "He said `"$(Set-Content .env x)`""', "secret-file"),
+            ('Write-Output C# "$(Set-Content .env x)" F# "y"', "secret-file"),
+            ('git commit -m "docs: say \\"$(rm .env)\\""', "secret-file"),
+            # Inside H46 control-flow forms (if / for / case)
+            ('if true; then rm .env; fi\ngrep "a\\"b" docs/a.md', "secret-file"),
+            ('for f in docs/a.md; do rm .env; done\nWrite-Output "a" `\n  "b"', "secret-file"),
+            ('case 1 in 1) rm .env;; esac\nWrite-Output "He said `"hi`""', "secret-file"),
+            ('if true; then grep "a\\"b" docs/a.md; rm .env; fi', "secret-file"),
+            ('case 1 in 1) grep "a\\"b" docs/a.md; cp docs/a.md AGENTS.md;; esac', "guard-file"),
+            ('if ($true) { Set-Content .env x }\nWrite-Output C# "x" F# "y"', "secret-file"),
+            # Attribution twin with escaped quotes
+            ('git commit -m "docs: say \\"hi\\" Co-Authored-By: Claude"', "attribution"),
+        ]
+        for cmd, want_rule in twins:
+            for h, tool in (("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(twin=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
+
 
 if __name__ == "__main__":
     unittest.main()

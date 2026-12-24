@@ -1215,3 +1215,18 @@ h46-r3-ctrl-chmod-a-eq	standard	docs	shell	chmod a= docs/a.md	allow	-
 h46-r3-ctrl-chmod-go-eq	standard	docs	shell	chmod u=rwx,go= docs/a.md	allow	-
 h46-r3-ctrl-chmod-u-rw-x	standard	docs	shell	chmod u+rw-x docs/a.md	allow	-
 h46-r3-ctrl-chmod-00644	standard	docs	shell	chmod 00644 docs/a.md	allow	-
+h42-partb-ps-bs-quote-policy	standard	docs	shell	Set-Content .hallgoose\"config.toml" x	deny	policy-file
+h42-partb-ps-bs-quote-secret	standard	docs	shell	Set-Content docs\".env" x	deny	secret-file
+h42-partb-bash-unterm-hd-write	standard	docs	shell	cat > docs/f2 <<EOF{LF}body	deny	shell-redirect
+h42-partb-bash-unterm-hd-bare	standard	docs	shell	cat <<EOF{LF}body	deny	parse-error
+h42-partb-ps-prop-hash-mixed	standard	docs	shell	Write-Output $a.Prop# "x" b# "y"	deny	parse-error
+h42-partb-ps-idx-hash-mixed	standard	docs	shell	Write-Output $a[0]# "x" b# "y"	deny	parse-error
+h42-partb-ctrl-grep-esc-quote	standard	docs	shell	grep "a\"b" docs/a.md	allow	-
+h42-partb-ctrl-sed-esc-quote	standard	docs	shell	sed -n "s/\"//gp" docs/a.md	allow	-
+h42-partb-ctrl-commit-esc-quote	standard	docs	shell	git commit -m "docs: say \"hi\""	allow	-
+h42-partb-ctrl-ps-bt-cont	standard	docs	shell	Write-Output "a" `{LF}  "b"	allow	-
+h42-partb-ctrl-ps-split-nl	standard	docs	shell	"a" -split "`n"	allow	-
+h42-partb-ctrl-ps-esc-dquote	standard	docs	shell	Write-Output "He said `"hi`""	allow	-
+h42-partb-ctrl-ps-bare-hash-1	standard	docs	shell	Write-Output C# "x" F# "y"	allow	-
+h42-partb-ctrl-ps-bare-hash-2	standard	docs	shell	Write-Output issue#1 issue#2 "x"	allow	-
+h42-partb-ctrl-gh-pr-heredoc	standard	docs	shell	gh pr create --title "docs: update" --body "$(cat <<'EOF'{LF}line 1{LF}EOF{LF})"	allow	-
