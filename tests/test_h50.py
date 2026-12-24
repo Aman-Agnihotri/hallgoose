@@ -134,6 +134,43 @@ class H50SedInPlaceParsing(unittest.TestCase):
         self.assertEqual(analyze._sed_in_place_checks("sed -i 'unclosed", ["sed -i 'unclosed"], []), [[]])
         self.assertEqual(analyze._sed_in_place_checks("sed -n 'unclosed", ["sed -n 'unclosed"], []), [])
 
+    def test_h50_r2_quoted_ops_empty_quotes_substitutions_and_braces_denied(self):
+        cases = [
+            ("sed -e '' -i AGENTS.md", "guard-file"),
+            ("sed -e '{' -e 's/a/b/' -e '}' -i AGENTS.md", "guard-file"),
+            ("sed '{' -i AGENTS.md", "guard-file"),
+            ("sed -e s/a/$(date)/ -i AGENTS.md", "guard-file"),
+            ("sed $(echo -i) s/a/b/ AGENTS.md", "guard-file"),
+            ("sed ${X:+-i} s/a/b/ AGENTS.md", "guard-file"),
+            ("sed -e s/a/b/ {-i,AGENTS.md}", "sed-in-place"),
+            ("sed $'-i' s/a/b/ AGENTS.md", "guard-file"),
+            ("sed -e ';' -i AGENTS.md", "guard-file"),
+            ('sed "$(echo -i)" s/a/b/ AGENTS.md', "guard-file"),
+            ('sed "${X:+-i}" s/a/b/ AGENTS.md', "guard-file"),
+            ('sed "`echo -i`" s/a/b/ AGENTS.md', "guard-file"),
+            ("sed `printf -- -i` s/a/b/ AGENTS.md", "guard-file"),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+    def test_h50_r2_read_only_controls_with_braces_and_substitutions_allowed(self):
+        controls = [
+            "sed -e 's/{/}/' docs/x-in.md",
+            "sed -n '/{/,/}/p' apps/sign-in.ts",
+            'sed -n "${n}p" docs/x-in.md',
+            'sed -n "/$(date)/p" docs/x-in.md',
+            "x=$(sed -n 1p docs/x-in.md)",
+            "sed -n 1p docs/x-in.md > /dev/null",
+        ]
+        for cmd in controls:
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
 
 @unittest.skipUnless(BASH, "bash is required to run the installed hook wrappers")
 class InstalledHooksH50(unittest.TestCase):
@@ -167,6 +204,14 @@ class InstalledHooksH50(unittest.TestCase):
             ("sed --in-place=.bak s/a/b/ AGENTS.md", "Bash", "deny", "guard-file"),
             ("sed s/a/b/ AGENTS.md -i", "Bash", "deny", "guard-file"),
             ("if true; then sed -Ei s/a/b/ AGENTS.md; fi", "Bash", "deny", "guard-file"),
+            ("sed -e '' -i AGENTS.md", "Bash", "deny", "guard-file"),
+            ("sed -e '{' -e 's/a/b/' -e '}' -i AGENTS.md", "Bash", "deny", "guard-file"),
+            ("sed -e ';' -i AGENTS.md", "Bash", "deny", "guard-file"),
+            ("sed $(echo -i) s/a/b/ AGENTS.md", "Bash", "deny", "guard-file"),
+            ("sed $'-i' s/a/b/ AGENTS.md", "Bash", "deny", "guard-file"),
+            ("sed -e 's/{/}/' docs/x-in.md", "Bash", "allow", ""),
+            ('sed -n "/$(date)/p" docs/x-in.md', "Bash", "allow", ""),
+            ("x=$(sed -n 1p docs/x-in.md)", "Bash", "allow", ""),
         ]
         for cmd, tool, want_dec, want_rule in checks:
             for h in ("claude", "codex", "antigravity"):

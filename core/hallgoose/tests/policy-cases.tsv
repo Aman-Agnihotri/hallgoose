@@ -1268,3 +1268,18 @@ h50-sed-in-place-after-f	standard	docs	shell	sed -f s.sed -i AGENTS.md	deny	guar
 h50-sed-in-place-after-l	standard	docs	shell	sed -l 5 -i	deny	sed-in-place
 h50-sed-in-place-xargs	standard	docs	shell	xargs sed -i	deny	xargs-mutation
 h50-sed-in-place-if	standard	docs	shell	if true; then sed -Ei s/a/b/ AGENTS.md; fi	deny	guard-file
+h50-r2-empty-quote-i	standard	docs	shell	sed -e '' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-brace-chain	standard	docs	shell	sed -e '{' -e 's/a/b/' -e '}' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-brace	standard	docs	shell	sed '{' -i AGENTS.md	deny	guard-file
+h50-r2-quoted-semi	standard	docs	shell	sed -e ';' -i AGENTS.md	deny	guard-file
+h50-r2-cmdsub-expr-i	standard	docs	shell	sed -e s/a/$(date)/ -i AGENTS.md	deny	guard-file
+h50-r2-cmdsub-i	standard	docs	shell	sed $(echo -i) s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-param-i	standard	docs	shell	sed ${X:+-i} s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-brace-exp-i	standard	docs	shell	sed -e s/a/b/ {-i,AGENTS.md}	deny	sed-in-place
+h50-r2-ansic-i	standard	docs	shell	sed $'-i' s/a/b/ AGENTS.md	deny	guard-file
+h50-r2-ctrl-brace-expr	standard	docs	shell	sed -e 's/{/}/' docs/x-in.md	allow	-
+h50-r2-ctrl-brace-range	standard	docs	shell	sed -n '/{/,/}/p' apps/sign-in.ts	allow	-
+h50-r2-ctrl-dquote-param	standard	docs	shell	sed -n "${n}p" docs/x-in.md	allow	-
+h50-r2-ctrl-dquote-cmdsub	standard	docs	shell	sed -n "/$(date)/p" docs/x-in.md	allow	-
+h50-r2-ctrl-assign-cmdsub	standard	docs	shell	x=$(sed -n 1p docs/x-in.md)	allow	-
+h50-r2-ctrl-devnull	standard	docs	shell	sed -n 1p docs/x-in.md > /dev/null	allow	-
