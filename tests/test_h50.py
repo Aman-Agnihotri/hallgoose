@@ -171,6 +171,24 @@ class H50SedInPlaceParsing(unittest.TestCase):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
 
+    def test_h50_r2_backslash_escaped_ops_and_options_denied(self):
+        # Backslash-escaped ')' and backslash-escaped options must fail closed in both dialects;
+        # quoted backslash-pipe read-only sed stays allowed.
+        for cmd in (
+            r"sed s/foo\)/bar/ -i AGENTS.md",
+            r"sed s/a\)/b/ -i.bak AGENTS.md",
+            r"sed \-i s/a/b/ AGENTS.md",
+        ):
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+
+        for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+            with self.subTest(ctrl="quoted-bs-pipe", harness=h, tool=tool):
+                v = self._decide(r"sed -n '\|foo|p' docs/x-in.md", h=h, tool=tool)
+                self.assertEqual(v.decision, "allow", f"{v.to_json()}")
+
 
 @unittest.skipUnless(BASH, "bash is required to run the installed hook wrappers")
 class InstalledHooksH50(unittest.TestCase):
