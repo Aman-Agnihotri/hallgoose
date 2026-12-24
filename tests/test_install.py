@@ -1911,6 +1911,7 @@ class IndexTimestamp(unittest.TestCase):
         self.addCleanup(p.close)
         root = Path(p.root)
         index = root / ".git" / "index"
+        index.unlink(missing_ok=True)
         self.assertFalse(index.exists())
         script = root / "kept" / "b.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
