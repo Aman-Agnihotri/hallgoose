@@ -1226,7 +1226,6 @@ h42-bash-partb-ctrl-sed-esc-quote	standard	docs	shell	sed -n "s/\"//gp" docs/a.m
 h42-partb-ctrl-commit-esc-quote	standard	docs	shell	git commit -m "docs: say \"hi\""	allow	-
 h42-ps-partb-ctrl-bt-cont	standard	docs	shell	Write-Output "a" `{LF}  "b"	allow	-
 h42-ps-partb-ctrl-split-nl	standard	docs	shell	"a" -split "`n"	allow	-
-h42-ps-partb-ctrl-esc-dquote	standard	docs	shell	Write-Output "He said `"hi`""	allow	-
 h42-partb-ctrl-ps-bare-hash-1	standard	docs	shell	Write-Output C# "x" F# "y"	allow	-
 h42-partb-ctrl-ps-bare-hash-2	standard	docs	shell	Write-Output issue#1 issue#2 "x"	allow	-
 h42-bash-partb-ctrl-gh-pr-heredoc	standard	docs	shell	gh pr create --title "docs: update" --body "$(cat <<'EOF'{LF}line 1{LF}EOF{LF})"	allow	-

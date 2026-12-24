@@ -14,6 +14,7 @@ from unittest import mock
 
 from helpers import CORE
 from hallgoose import engine, explain, harness, selftest
+from hallgoose.shell import lexer
 
 CASES = CORE / "hallgoose" / "tests" / "policy-cases.tsv"
 
@@ -350,7 +351,6 @@ class H42HiddenWrites(unittest.TestCase):
             'git commit -m "docs: say \\"hi\\""',
             'Write-Output "a" `\n  "b"',
             '"a" -split "`n"',
-            'Write-Output "He said `"hi`""',
             'Write-Output C# "x" F# "y"',
             'Write-Output issue#1 issue#2 "x"',
             'gh pr create --title "docs: update" --body "$(cat <<\'EOF\'\nline 1\nEOF\n)"',
@@ -361,10 +361,22 @@ class H42HiddenWrites(unittest.TestCase):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
 
-        # Explicit dialect checks for matching shells
-        for cmd in ('Write-Output C# "x" F# "y"', 'Write-Output issue#1 issue#2 "x"', 'git commit -m "docs: say \\"hi\\""'):
+        # Explicit dialect checks for matching shells (including PowerShell backtick-escaped quotes)
+        for cmd in (
+            'Write-Output C# "x" F# "y"',
+            'Write-Output issue#1 issue#2 "x"',
+            'git commit -m "docs: say \\"hi\\""',
+            'Write-Output "He said `"hi`""',
+        ):
             v = self._decide(cmd, h="claude", tool="PowerShell")
             self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+        # Part B R2 Item 5: ambiguous backtick substitution must NOT set syntax_error, so
+        # Write-Output "He said `"hi`"" stays denied under unknown and Bash dialects.
+        for h, tool in (("codex", "Bash"), ("antigravity", "run_command"), ("claude", "Bash")):
+            with self.subTest(item5_denied=h, tool=tool):
+                v = self._decide('Write-Output "He said `"hi`""', h=h, tool=tool)
+                self.assertEqual((v.decision, v.rule), ("deny", "parse-error"), f"{v.to_json()}")
 
         # Explicit mismatched dialect must still fail closed (no cross-dialect relief for explicit bash/ps)
         self.assertEqual(self._decide('grep "a\\"b" docs/a.md', h="claude", tool="PowerShell").decision, "deny")
@@ -455,6 +467,61 @@ class H42HiddenWrites(unittest.TestCase):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
                     self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
+
+    def test_partb_r2_bash_pid_backtick_and_arith_syntax_error(self):
+        # Item 4: $$ is a single literal PID unit in Bash (main loop, double quotes, ${...}, etc.)
+        for cmd in (
+            "echo $${x",
+            'echo "$${x"',
+            "echo ${a:-$${x}",
+            "echo $(echo $${x)",
+        ):
+            with self.subTest(item4_lex=cmd):
+                lx = lexer.lex(cmd, "bash")
+                self.assertFalse(lx.ambiguous, f"{cmd!r} -> {lx}")
+                self.assertFalse(lx.syntax_error, f"{cmd!r} -> {lx}")
+                v = self._decide(cmd, h="claude", tool="Bash")
+                self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+        for cmd in (
+            "echo $${x\nrm .env",
+            'echo "$${x"\nrm .env',
+            "echo $$$(rm .env)",
+            "cat <<EOF\n$${x\n$(rm .env)\nEOF",
+        ):
+            for h, tool in (("claude", "Bash"), ("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(item4_deny=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", "secret-file"), f"{cmd!r} -> {v.to_json()}")
+
+        # Item 5: ambiguous backtick substitution must never set syntax_error=True
+        for cmd in (
+            'Write-Output "He said `"hi`""',
+            'echo `echo "`',
+        ):
+            with self.subTest(item5_lex=cmd):
+                lx = lexer.lex(cmd, "bash")
+                self.assertTrue(lx.ambiguous, f"{cmd!r} -> {lx}")
+                self.assertFalse(lx.syntax_error, f"{cmd!r} -> {lx}")
+
+        # Item 6: unterminated arithmetic / bracket arithmetic must never set syntax_error=True
+        for cmd in (
+            "echo $(( 1 + 2",
+            'echo "$(( 1 + 2"',
+            "echo $[ 1 + 2",
+            'echo "$[ 1 + 2"',
+        ):
+            with self.subTest(item6_lex=cmd):
+                lx = lexer.lex(cmd, "bash")
+                self.assertTrue(lx.ambiguous, f"{cmd!r} -> {lx}")
+                self.assertFalse(lx.syntax_error, f"{cmd!r} -> {lx}")
+
+        # Because $[ is not marked syntax_error=True, unknown dialect must NOT suppress Bash parse-error
+        for cmd in ('echo "$[1+2"', "echo $[1+2"):
+            for h, tool in (("codex", "Bash"), ("antigravity", "run_command")):
+                with self.subTest(item6_deny=cmd, harness=h):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", "parse-error"), f"{cmd!r} -> {v.to_json()}")
 
 
 if __name__ == "__main__":
