@@ -1252,3 +1252,19 @@ h48-ctrl-ps-assign-call	standard	docs	shell	$x = & git status	allow	-
 h48-ctrl-bg-trailing	standard	docs	shell	npm run dev &	allow	-
 h48-ctrl-commit-amp	standard	docs	shell	git commit -m "a && b & c"	allow	-
 h48-ctrl-curl-amp	standard	docs	shell	curl 'http://x?a=1&b=2'	allow	-
+h50-sed-read-signin	standard	docs	shell	sed -n '1,40p' apps/api/src/sign-in.ts	allow	-
+h50-sed-read-init-sql	standard	docs	shell	sed -n 1,5p db/migrations/0001-init.sql	allow	-
+h50-sed-read-script-dashi	standard	docs	shell	sed 's/a-i/b/' docs/a.md	allow	-
+h50-sed-in-place-Ei	standard	docs	shell	sed -Ei s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-ni	standard	docs	shell	sed -ni 1p docs/a.md	deny	sed-in-place
+h50-sed-in-place-zi	standard	docs	shell	sed -zi s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-nEi-bak	standard	docs	shell	sed -nEi.bak p AGENTS.md	deny	guard-file
+h50-sed-in-place-quoted-i	standard	docs	shell	sed -"i" s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-long	standard	docs	shell	sed --in-place s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-long-bak	standard	docs	shell	sed --in-place=.bak s/a/b/ AGENTS.md	deny	guard-file
+h50-sed-in-place-squote-i	standard	docs	shell	sed '-i' s/a/b/ docs/a.md	deny	sed-in-place
+h50-sed-in-place-after-file	standard	docs	shell	sed s/a/b/ docs/a.md -i	deny	sed-in-place
+h50-sed-in-place-after-f	standard	docs	shell	sed -f s.sed -i AGENTS.md	deny	guard-file
+h50-sed-in-place-after-l	standard	docs	shell	sed -l 5 -i	deny	sed-in-place
+h50-sed-in-place-xargs	standard	docs	shell	xargs sed -i	deny	xargs-mutation
+h50-sed-in-place-if	standard	docs	shell	if true; then sed -Ei s/a/b/ AGENTS.md; fi	deny	guard-file
