@@ -1828,5 +1828,98 @@ class PrivateHookRecovery(unittest.TestCase):
         self.assertFalse(record.exists() or saved.exists() or f.exists())
 
 
+class IndexTimestamp(unittest.TestCase):
+    """H49: apply_index preserves index mtime across the temporary copy and index.lock so
+    Git's racy-git check still sees same-size edits made in the same clock tick."""
+
+    FIXED_NS = 1_700_000_000_000_000_000
+
+    def _setup_repo(self):
+        p = InstalledProject(install=False, config=(
+            ("core.trustctime", "false"),
+            ("core.checkStat", "minimal"),
+        ))
+        self.addCleanup(p.close)
+        root = Path(p.root)
+        readme = root / "README.md"
+        readme.write_bytes(b"one\n")
+        os.utime(readme, ns=(self.FIXED_NS, self.FIXED_NS))
+        git(p.root, "add", "README.md")
+        git(p.root, "commit", "-q", "-m", "add README.md")
+        index = root / ".git" / "index"
+        os.utime(index, ns=(self.FIXED_NS, self.FIXED_NS))
+        script = root / "kept" / "b.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(b"#!/bin/sh\n")
+        return p, root, readme, index
+
+    def test_same_size_edit_before_apply_index_is_not_hidden(self):
+        p, root, readme, _index = self._setup_repo()
+        readme.write_bytes(b"two\n")
+        os.utime(readme, ns=(self.FIXED_NS, self.FIXED_NS))
+        I.apply_index(root, I.IndexStep(intents=["kept/b.sh"]))
+        self.assertEqual(git(p.root, "add", "README.md").returncode, 0)
+        staged = git(p.root, "diff", "--cached", "--name-only").stdout.split()
+        self.assertIn("README.md", staged)
+
+    def test_same_size_edit_during_apply_index_is_not_hidden(self):
+        from unittest import mock
+        p, root, readme, _index = self._setup_repo()
+        real_run = I.gitutil.run
+        edited = []
+
+        def wrapped_run(cwd, *args, **kw):
+            res = real_run(cwd, *args, **kw)
+            if args and args[0] == "add" and not edited:
+                edited.append(True)
+                readme.write_bytes(b"two\n")
+                os.utime(readme, ns=(self.FIXED_NS, self.FIXED_NS))
+                tmp_index = Path(kw["env"]["GIT_INDEX_FILE"])
+                os.utime(tmp_index, ns=(self.FIXED_NS, self.FIXED_NS))
+            return res
+
+        with mock.patch.object(I.gitutil, "run", wrapped_run):
+            I.apply_index(root, I.IndexStep(intents=["kept/b.sh"]))
+        self.assertEqual(edited, [True])
+        self.assertEqual(git(p.root, "add", "README.md").returncode, 0)
+        staged = git(p.root, "diff", "--cached", "--name-only").stdout.split()
+        self.assertIn("README.md", staged)
+
+    def test_utime_failure_raises_install_error_and_leaves_index_untouched(self):
+        from unittest import mock
+        for fail_call in (1, 2):
+            with self.subTest(fail_call=fail_call):
+                _p, root, _readme, index = self._setup_repo()
+                before = index.read_bytes()
+                real_utime = os.utime
+                calls = [0]
+
+                def flaky_utime(path, *args, **kw):
+                    calls[0] += 1
+                    if calls[0] == fail_call:
+                        raise OSError("utime denied")
+                    return real_utime(path, *args, **kw)
+
+                with mock.patch.object(I.os, "utime", flaky_utime):
+                    with self.assertRaises(I.InstallError):
+                        I.apply_index(root, I.IndexStep(intents=["kept/b.sh"]))
+                self.assertEqual(index.read_bytes(), before)
+                self.assertEqual([x.name for x in (root / ".git").iterdir() if "index" in x.name], ["index"])
+
+    def test_no_existing_index_keeps_working(self):
+        p = InstalledProject(install=False)
+        self.addCleanup(p.close)
+        root = Path(p.root)
+        index = root / ".git" / "index"
+        index.unlink(missing_ok=True)
+        self.assertFalse(index.exists())
+        script = root / "kept" / "b.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_bytes(b"#!/bin/sh\n")
+        I.apply_index(root, I.IndexStep(intents=["kept/b.sh"]))
+        self.assertTrue(index.is_file())
+        self.assertEqual(git(p.root, "ls-files", "-s", "--", "kept/b.sh").stdout.split()[0], "100755")
+
+
 if __name__ == "__main__":
     unittest.main()
