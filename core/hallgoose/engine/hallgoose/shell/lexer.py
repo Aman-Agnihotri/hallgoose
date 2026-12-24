@@ -266,6 +266,9 @@ def _extract_bash_unquoted_body_subs(body: str, depth: int) -> tuple[list[str], 
             continue
         if c == "$":
             j = _peek_bash_cont(body, i + 1)
+            if j < n and body[j] == "$":
+                i = j + 1
+                continue
             if j < n and body[j] == "{":
                 res = _read_bash_param_exp(body, j + 1, depth + 1, in_heredoc=True)
                 if res is None:
@@ -356,6 +359,9 @@ def _scan_bash_dquote_embedded(s: str, i: int, depth: int, subs: list[str] | Non
             continue
         if s[j] == "$":
             k = _peek_bash_cont(s, j + 1)
+            if k < n and s[k] == "$":
+                j = k + 1
+                continue
             if k < n and s[k] == "[":
                 res = _read_bash_arith(s, k + 1, depth + 1, in_dquote=True, collect=subs is not None, bracket=True)
                 if res is None:
@@ -450,6 +456,9 @@ def _read_bash_param_exp(
             continue
         if c == "$":
             k = _peek_bash_cont(s, i + 1)
+            if k < n and s[k] == "$":
+                i = k + 1
+                continue
             if k < n and s[k] == "'" and not in_dquote and not in_heredoc:
                 j = k + 1
                 while j < n and s[j] != "'":
@@ -563,6 +572,9 @@ def _read_bash_arith(
             continue
         if c == "$":
             k = _peek_bash_cont(s, i + 1)
+            if k < n and s[k] == "$":
+                i = k + 1
+                continue
             if k < n and s[k] == "'" and not in_dquote and not in_heredoc:
                 j = k + 1
                 while j < n and s[j] != "'":
@@ -801,6 +813,13 @@ def _read_bash_cmdsub(s: str, i: int, depth: int) -> tuple[str, int] | None:
             _mark_non_empty()
             _advance_case_token()
             k = _peek_bash_cont(s, i + 1)
+            if k < n and s[k] == "$":
+                i = k + 1
+                at_word_start = False
+                at_cmd_pos = False
+                after_for = False
+                prefix_arg_mode = ""
+                continue
             if k < n and s[k] == "'":
                 j = k + 1
                 while j < n and s[j] != "'":
@@ -1286,9 +1305,16 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             after_for = False
             continue
 
-        # Unquoted $'...', ${...}, $((...)), $(...) (including \<LF> continuations after $)
+        # Unquoted $$, $'...', ${...}, $((...)), $(...) (including \<LF> continuations after $)
         if c == "$":
             k = _peek_bash_cont(text, i + 1)
+            if k < n and text[k] == "$":
+                out.append("$$")
+                i = k + 1
+                at_word_start = False
+                at_cmd_pos = False
+                after_for = False
+                continue
             if k < n and text[k] == "'":
                 j = k + 1
                 buf: list[str] = ["$'"]
@@ -1330,7 +1356,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             if k < n and text[k] == "[":
                 res = _read_bash_arith(text, k + 1, depth + 1, bracket=True)
                 if res is None:
-                    return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
+                    return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", error_pos=i)
                 _, nxt, arith_subs = res
                 subs.extend(arith_subs)
                 out.append("$((0))")
@@ -1344,7 +1370,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                 if m < n and text[m] == "(":
                     res = _read_bash_arith(text, m + 1, depth + 1)
                     if res is None:
-                        return LexResult("bash", "", (), True, "unterminated arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
+                        return LexResult("bash", "", (), True, "unterminated arithmetic expansion", error_pos=i)
                     _, nxt, arith_subs = res
                     subs.extend(arith_subs)
                     out.append("$((0))")
@@ -1405,6 +1431,10 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     return LexResult("bash", "", (), True, "unterminated double quote", syntax_error=True, error_pos=i)
                 if ch == "$":
                     k = _peek_bash_cont(text, j + 1)
+                    if k < n and text[k] == "$":
+                        buf.append("$$")
+                        j = k + 1
+                        continue
                     if k < n and text[k] == "{":
                         res = _read_bash_param_exp(text, k + 1, depth + 1, in_dquote=True)
                         if res is None:
@@ -1420,7 +1450,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     if k < n and text[k] == "[":
                         res = _read_bash_arith(text, k + 1, depth + 1, in_dquote=True, bracket=True)
                         if res is None:
-                            return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
+                            return LexResult("bash", "", (), True, "unterminated bracket arithmetic expansion", error_pos=i)
                         _, nxt, arith_subs = res
                         subs.extend(arith_subs)
                         buf.append("$((0))")
@@ -1431,7 +1461,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                         if m < n and text[m] == "(":
                             res = _read_bash_arith(text, m + 1, depth + 1, in_dquote=True)
                             if res is None:
-                                return LexResult("bash", "", (), True, "unterminated arithmetic expansion", syntax_error=(depth < MAX_DEPTH and len(subs) <= MAX_SUBS), error_pos=i)
+                                return LexResult("bash", "", (), True, "unterminated arithmetic expansion", error_pos=i)
                             _, nxt, arith_subs = res
                             subs.extend(arith_subs)
                             buf.append("$((0))")
@@ -1462,7 +1492,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                     inner, nxt = res
                     sub_status = _append_bash_sub(subs, inner, depth + 1)
                     if sub_status != "ok":
-                        return LexResult("bash", "", (), True, "ambiguous backtick substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
+                        return LexResult("bash", "", (), True, "ambiguous backtick substitution", error_pos=i)
                     buf.append("`__HG_BT__`")
                     j = nxt
                     continue
@@ -1490,7 +1520,7 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
             inner, nxt = res
             sub_status = _append_bash_sub(subs, inner, depth + 1)
             if sub_status != "ok":
-                return LexResult("bash", "", (), True, "ambiguous backtick substitution", syntax_error=(sub_status == "syntax"), error_pos=i)
+                return LexResult("bash", "", (), True, "ambiguous backtick substitution", error_pos=i)
             out.append("`__HG_BT__`")
             i = nxt
             at_word_start = False
