@@ -105,6 +105,10 @@ def shell_words(cmd: str) -> list[str] | None:
             toks.append(cmd[i:i + 2])
             i += 2
             continue
+        if cmd[i] == "&" and not cmd.startswith("&>", i):
+            toks.append("&")
+            i += 1
+            continue
         if cmd[i] in ";|(){}":
             toks.append(cmd[i])
             i += 1
@@ -117,6 +121,16 @@ def shell_words(cmd: str) -> list[str] | None:
                     return None
                 i = j
                 continue
+            if cmd[i] == "&":
+                if not buf and cmd.startswith("&>", i):
+                    buf.append("&>")
+                    i += 2
+                    continue
+                if buf and buf[-1] in "<>":
+                    buf.append("&")
+                    i += 1
+                    continue
+                break
             buf.append(cmd[i])
             i += 1
         if buf:

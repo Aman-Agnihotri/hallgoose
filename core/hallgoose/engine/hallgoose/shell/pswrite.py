@@ -51,7 +51,7 @@ LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscri
              "new-scheduledtask", "new-scheduledtaskaction", "new-service",
              "register-objectevent", "register-engineevent", "register-wmievent"}
 INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|pwsh|powershell)(\.exe)?$")
-_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&[0-9]+)?")
+_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&(?:[0-9]+|-))?")
 
 USE_TOOLS = "use the file tools (they are path-checked)"
 
@@ -97,6 +97,10 @@ def tokenize_stmts(s: str):
             i += len(m.group(0))
             continue
         if c == "<":
+            if s[i:i + 2] == "<&":
+                cur.append(("RIN", "<&"))
+                i += 2
+                continue
             j = i
             while j < n and s[j] == "<":
                 j += 1
@@ -104,6 +108,15 @@ def tokenize_stmts(s: str):
                 j += 1
             cur.append(("RIN", s[i:j]))
             i = j
+            continue
+        if c == "&":
+            if (not cur or cur[-1] == ("OP", "(") or cur[-1][0] == "ASSIGN"
+                    or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
+                cur.append(("WORD", "&"))
+            else:
+                stmts.append(cur)
+                cur = []
+            i += 1
             continue
         if (not cur or cur[-1] in (("OP", "("), ("OP", ")")) or cur[-1][0] == "ASSIGN"
                 or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
@@ -116,7 +129,7 @@ def tokenize_stmts(s: str):
         buf = []
         was_quoted = False
         has_unquoted = False
-        while i < n and not s[i].isspace() and s[i] not in ";|\r\n(){}<>":
+        while i < n and not s[i].isspace() and s[i] not in ";|&\r\n(){}<>":
             if s[i:i + 2] in ("$(", "@("):
                 break
             if s[i] in ("'", '"'):
@@ -292,7 +305,7 @@ def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only):
             skip_next = True
             continue
         if kind == "REDIR":
-            if not re.search(r"&\d+$", val):
+            if not re.search(r"&(?:\d+|-)$", val):
                 skip_next = True
             continue
         raw_seq.append((kind, val))
@@ -402,7 +415,8 @@ def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only):
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
-        if hb in WRAPPERS:
+        hv_unesc = re.sub(r"[`\\]", "", hv).lower() if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
+        if hb in WRAPPERS or (hv_unesc in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc)):
             idx0 += 1
             while idx0 < len(cleaned):
                 wv = cleaned[idx0][1]
@@ -422,9 +436,18 @@ def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only):
         if head_raw[1] == "$":
             deny("ps-dynamic-invoke", f"dynamic invocation '{head_raw}...' is not allowed for any agent; invoke commands by literal name.")
         head_raw = head_raw[1:]
+    args = cleaned[idx0 + 1:]
+
+    _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only)
+    if head_kind == "WORD" and ("`" in head_raw or "\\" in head_raw):
+        unesc = re.sub(r"[`\\]", "", head_raw)
+        if unesc != head_raw and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", unesc):
+            _check_head(unesc, args, has_rin, raw_cmd, deny, scope, tmp_only)
+
+
+def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
     head = head_raw.lower()
     head_base = _base(head)
-    args = cleaned[idx0 + 1:]
 
     if head_base in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
         deny("nested-shell", "nested powershell/pwsh (any form, including -File) is not allowed for any agent; run commands directly in this shell.")

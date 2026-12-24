@@ -248,6 +248,16 @@ def _control_flow_segments(s: str) -> tuple[list[str], bool, list[str], tuple[st
             i += 2
             start = i
             continue
+        if c == "&":
+            prev_ch = s[i - 1] if i > 0 else ""
+            nxt_ch = s[i + 1] if i + 1 < n else ""
+            if prev_ch not in "<>" and nxt_ch != ">":
+                seg = s[start:i].strip()
+                if seg and not seg.endswith(("=", "(")):
+                    raw_segs.append(seg)
+                    i += 1
+                    start = i
+                    continue
         if c == "|":
             seg = s[start:i].strip()
             if seg:

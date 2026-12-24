@@ -1269,6 +1269,8 @@ def _lex_bash(text: str, depth: int = 0) -> LexResult:
                 nxt = text[i + 1]
                 if nxt in ("'", '"'):
                     out.append("x")
+                elif nxt == "\\" and i + 2 < n and text[i + 2] == "\n":
+                    out.append("//")
                 else:
                     out.append("\\")
                     out.append(nxt)
@@ -2206,14 +2208,14 @@ def _lex_powershell(text: str, depth: int = 0, *, strip_midword_hash: bool = Fal
             at_word_start = False
             continue
 
-        # Unquoted backslash(es) immediately before a quote: in PowerShell '\' is a path
-        # separator, never an escape. Rewrite to '/' so path checks resolve identically
-        # without tripping downstream POSIX quote escaping.
+        # Unquoted backslash(es) immediately before a quote or line break: in PowerShell '\'
+        # is a path separator, never an escape or continuation. Rewrite to '/' so path checks
+        # resolve identically without tripping downstream POSIX quote escaping or line joining.
         if c == "\\":
             k = i
             while k < n and text[k] == "\\":
                 k += 1
-            if k < n and (text[k] in _PS_DQUOTE or text[k] in _PS_SQUOTE):
+            if k < n and (text[k] in _PS_DQUOTE or text[k] in _PS_SQUOTE or _ps_eol(text, k) > 0):
                 out.append("/" * (k - i))
                 i = k
                 at_word_start = False
