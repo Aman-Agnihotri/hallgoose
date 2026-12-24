@@ -317,6 +317,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
 
 
 OPERATORS = {"&&", "||", ";", "|", "(", ")", "{", "}", "&", "$(", "@(", "\n"}
+_SED_END_OPS = {"&&", "||", ";", "|", "&", ")", "\n"}
 REDIR_WORD = re.compile(r"^[0-9*&]?>")
 _SED_SHORT_NO_VAL = frozenset("nErsuzb")
 _SED_SHORT_VAL = frozenset("efl")
@@ -357,35 +358,52 @@ def _is_sed_long_prefix(opt: str, full: str, min_len: int) -> bool:
     return len(opt) >= min_len and full.startswith(opt)
 
 
-def _sed_invocations(words: list[str]) -> list[tuple[bool, list[str]]]:
-    """Parse every sed invocation in a tokenized word sequence.
+def _is_op(tok: tuple[str, bool], ops: set[str]) -> bool:
+    return not tok[1] and tok[0] in ops
 
-    Short options: n E r s u z b take no value; e f l take a value from the rest of the
-    word or the next word; i or any other character counts as in-place.
-    Long options: any prefix of --in-place (with or without =value) counts as in-place;
-    --expression, --file and --line-length take a value. Options may follow file names;
-    parsing stops at '--' and at shell operators.
+
+def _sed_invocations(tokens_marked: list[tuple[str, bool]]) -> list[tuple[str, list[str]]]:
+    """Parse every sed invocation in a marked (word, had_quotes) token sequence.
+
+    Returns (status, file_args) tuples where status is 'in_place', 'read_only', or 'unclear'.
+    A quoted token is never an operator. 'read_only' is returned only when the parse
+    reaches a real command end (end of input or _SED_END_OPS) without encountering
+    unquoted substitutions/braces/backticks or a quoted expansion that can produce -i.
     """
-    out: list[tuple[bool, list[str]]] = []
-    i, n = 0, len(words)
+    out: list[tuple[str, list[str]]] = []
+    i, n = 0, len(tokens_marked)
     while i < n:
-        if _is_sed_cmd(words[i]):
+        if _is_sed_cmd(tokens_marked[i][0]):
             j = i + 1
             in_place = False
+            unclear = False
             script_given = False
             end_opts = False
             args: list[str] = []
-            while j < n and words[j] not in OPERATORS:
-                w = words[j]
-                if REDIR_WORD.match(w):
-                    j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+            while j < n and not _is_op(tokens_marked[j], OPERATORS):
+                w, quoted = tokens_marked[j]
+                if not quoted and REDIR_WORD.match(w):
+                    if w in (">", ">>", "1>", "2>", "&>", "*>") and j + 1 < n and not _is_op(tokens_marked[j + 1], OPERATORS):
+                        j += 2
+                    else:
+                        j += 1
                     continue
-                if w in ("<", "<<", "<<<", "0<"):
-                    j += 2
+                if not quoted and w in ("<", "<<", "<<<", "0<"):
+                    j += 2 if (j + 1 < n and not _is_op(tokens_marked[j + 1], OPERATORS)) else 1
                     continue
-                if w.startswith("<"):
+                if not quoted and w.startswith("<"):
                     j += 1
                     continue
+                if not quoted and "`" in w:
+                    unclear = True
+                if (
+                    quoted
+                    and not end_opts
+                    and w.startswith(("$", "`"))
+                    and ("$(" in w or "${" in w or "`" in w)
+                    and ("-i" in w or "--i" in w)
+                ):
+                    unclear = True
                 if end_opts or not w.startswith("-") or w == "-":
                     args.append(w)
                     j += 1
@@ -400,11 +418,17 @@ def _sed_invocations(words: list[str]) -> list[tuple[bool, list[str]]]:
                         in_place = True
                     elif _is_sed_long_prefix(opt, "--expression", 3) or _is_sed_long_prefix(opt, "--file", 4):
                         script_given = True
-                        if not eq and j + 1 < n and words[j + 1] not in OPERATORS:
-                            j += 1
+                        if not eq and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
                     elif _is_sed_long_prefix(opt, "--line-length", 3):
-                        if not eq and j + 1 < n and words[j + 1] not in OPERATORS:
-                            j += 1
+                        if not eq and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
                     j += 1
                     continue
                 k = 1
@@ -416,14 +440,82 @@ def _sed_invocations(words: list[str]) -> list[tuple[bool, list[str]]]:
                     if ch in _SED_SHORT_VAL:
                         if ch in ("e", "f"):
                             script_given = True
-                        if k + 1 == len(w) and j + 1 < n and words[j + 1] not in OPERATORS:
-                            j += 1
+                        if k + 1 == len(w) and j + 1 < n:
+                            if not _is_op(tokens_marked[j + 1], OPERATORS):
+                                j += 1
+                            elif not _is_op(tokens_marked[j + 1], _SED_END_OPS):
+                                unclear = True
                         break
                     in_place = True
                     break
                 j += 1
-            out.append((in_place, args if script_given else args[1:]))
-            i = j
+            stopped_at_real_end = (j >= n) or _is_op(tokens_marked[j], _SED_END_OPS)
+            if in_place:
+                status = "in_place"
+            elif unclear or not stopped_at_real_end:
+                status = "unclear"
+            else:
+                status = "read_only"
+            out.append((status, args if script_given else args[1:]))
+            i = max(j, i + 1)
+            continue
+        i += 1
+    return out
+
+
+def _sed_fallback_files(tokens_marked: list[tuple[str, bool]] | None, full_words: list[str]) -> list[str]:
+    """Conservative target extraction when an unclear or unparseable line triggers SED_I."""
+    if tokens_marked is None:
+        return _sed_files(full_words)
+    out: list[str] = []
+    i, n = 0, len(tokens_marked)
+    while i < n:
+        if _is_sed_cmd(tokens_marked[i][0]):
+            j = i + 1
+            pdepth = 0
+            bdepth = 0
+            while j < n:
+                w, quoted = tokens_marked[j]
+                if not quoted:
+                    if w in ("(", "$(", "@("):
+                        pdepth += 1
+                        j += 1
+                        continue
+                    if w == ")":
+                        if pdepth == 0:
+                            break
+                        pdepth -= 1
+                        j += 1
+                        continue
+                    if w == "{":
+                        bdepth += 1
+                        j += 1
+                        continue
+                    if w == "}":
+                        if bdepth > 0:
+                            bdepth -= 1
+                        j += 1
+                        continue
+                    if pdepth == 0 and w in _SED_END_OPS:
+                        break
+                    if pdepth == 0 and bdepth == 0:
+                        if REDIR_WORD.match(w):
+                            j += 2 if w in (">", ">>", "1>", "2>", "&>", "*>") else 1
+                            continue
+                        if w in ("<", "<<", "<<<", "0<"):
+                            j += 2
+                            continue
+                        if w.startswith("<"):
+                            j += 1
+                            continue
+                if pdepth == 0 and bdepth == 0:
+                    if w in ("-e", "-f", "-l", "--expression", "--file", "--line-length"):
+                        j += 2
+                        continue
+                    if w and not w.startswith(("-", "${", "$(", "`")) and w not in ("/", "$"):
+                        out.append(w)
+                j += 1
+            i = max(j, i + 1)
             continue
         i += 1
     return out
@@ -432,37 +524,57 @@ def _sed_invocations(words: list[str]) -> list[tuple[bool, list[str]]]:
 def _sed_in_place_checks(cmd: str, cmd_lines: list[str], full_words: list[str]) -> list[list[str]]:
     """Return the target file list for each in-place sed invocation across cmd_lines.
 
-    Checks each line via shell_words. When a line cannot be split on its own (for example
-    a multi-line quoted script), splits cmd on unquoted newlines via shell_words(...,
-    keep_newlines=True), and falls back to the legacy SED_I regex for any unparseable line.
+    H50 can only turn a legacy SED_I deny into an allow when the whole sed invocation
+    was parsed cleanly to a real command end. Unclear invocations (unquoted $(, (, {, },
+    backticks, $'...', etc.) and unparseable lines fall back to SED_I on that line.
     """
     hits: list[list[str]] = []
-    per_line = [(ln, tokens.shell_words(ln)) for ln in cmd_lines]
+    per_line = [(ln, None if "$'" in ln else tokens.shell_words(ln, mark_quoted=True)) for ln in cmd_lines]
     if all(lw is not None for _, lw in per_line):
-        for _, lw in per_line:
-            for in_place, files in _sed_invocations(lw):
-                if in_place:
+        for ln, lw in per_line:
+            line_unclear = False
+            for status, files in _sed_invocations(lw):
+                if status == "in_place":
                     hits.append(files)
+                elif status == "unclear":
+                    line_unclear = True
+            if line_unclear and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw, full_words))
         return hits
-    ml_words = tokens.shell_words(cmd, keep_newlines=True)
+
+    # At least one line had $' or could not split on its own (e.g. multi-line quoted script).
+    ml_words = tokens.shell_words(cmd, keep_newlines=True, mark_quoted=True)
     if ml_words is not None:
-        for in_place, files in _sed_invocations(ml_words):
-            if in_place:
+        any_unclear = False
+        for status, files in _sed_invocations(ml_words):
+            if status == "in_place":
                 hits.append(files)
+            elif status == "unclear":
+                any_unclear = True
+        for ln, lw in per_line:
+            if ("$'" in ln or any_unclear) and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw or tokens.shell_words(ln, mark_quoted=True), full_words))
         return hits
+
     for ln, lw in per_line:
         if lw is not None:
-            for in_place, files in _sed_invocations(lw):
-                if in_place:
+            line_unclear = False
+            for status, files in _sed_invocations(lw):
+                if status == "in_place":
                     hits.append(files)
+                elif status == "unclear":
+                    line_unclear = True
+            if line_unclear and SED_I.search(ln):
+                hits.append(_sed_fallback_files(lw, full_words))
         elif SED_I.search(ln):
-            hits.append(_sed_files(full_words))
+            hits.append(_sed_fallback_files(None, full_words))
     return hits
 
 
 def _sed_files(words: list[str]) -> list[str]:
     """The files of every in-place sed: its arguments minus the script."""
+    marked = [(w, False) for w in words]
     out = []
-    for _in_place, files in _sed_invocations(words):
+    for _status, files in _sed_invocations(marked):
         out.extend(files)
     return out
