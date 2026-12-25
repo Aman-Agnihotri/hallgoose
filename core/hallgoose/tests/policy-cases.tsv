@@ -1298,3 +1298,28 @@ h43-dashboard-dashdash-dashboard	standard	docs	shell	hallgoose -- dashboard	deny
 h43-dashboard-ctrl-status	standard	docs	shell	hallgoose status	allow	-
 h43-dashboard-ctrl-status-all	standard	docs	shell	hallgoose status --all	allow	-
 h43-dashboard-ctrl-status-json	standard	docs	shell	python3 -I .hallgoose/bin/hallgoose status --json	allow	-
+# H51: suppress false command-rule hits on literal search patterns (fail closed on pipes/subst/exec opts/writes)
+h51-grep-git-push	standard	docs	shell	grep -n 'git push' docs/configuration.md	allow	-
+h51-rg-vercel-deploy	standard	docs	shell	rg 'vercel deploy' docs	allow	-
+h51-grep-gh-pr-merge	standard	docs	shell	grep -rn 'gh pr merge' docs	allow	-
+h51-grep-gh-pr-merge-head	standard	docs	shell	grep -rn 'gh pr merge' docs | head	allow	-
+h51-grep-devnull-head	standard	docs	shell	grep -rn 'git push' docs 2>/dev/null | head -20	allow	-
+h51-grep-glob-files	standard	docs	shell	grep -n 'git push' docs/*.md	allow	-
+h51-rg-sort-uniq-head	standard	docs	shell	rg -n 'git push' docs | sort -u | uniq -c | head -20	allow	-
+h51-git-grep-push	standard	docs	shell	git grep -n -e 'git push' -- docs/	allow	-
+h51-select-string-push	standard	docs	shell	Select-String -Pattern 'git push' -Path docs/configuration.md	allow	-
+h51-locked-grep-git-commit	standard	-	shell	grep -n 'git commit' docs/a.md	allow	-
+h51-deny-pipe-bash	standard	docs	shell	grep -n 'git push' docs/a.md | bash	deny	git-push
+h51-deny-pipe-head-sh	standard	docs	shell	grep -rn 'git push' docs | head -20 | sh	deny	git-push
+h51-deny-pipe-sort-o	standard	docs	shell	grep -n 'git push' docs/a.md | sort -o /tmp/out	deny	git-push
+h51-deny-pipe-head-file	standard	docs	shell	grep -n 'git push' docs/a.md | head docs/a.md	deny	git-push
+h51-deny-dquote-cmdsub	standard	docs	shell	grep -n "$(git push)" docs/a.md	deny	git-push
+h51-deny-second-cmd	standard	docs	shell	grep -n 'git push' docs/a.md && git push	deny	git-push
+h51-deny-rg-pre	standard	docs	shell	rg --pre sh 'vercel deploy' docs	deny	cli-deploy
+h51-deny-rg-replace-r	standard	docs	shell	rg -r 'vercel deploy' 'foo' docs	deny	cli-deploy
+h51-deny-rg-encoding-e	standard	docs	shell	rg -E 'vercel deploy' 'foo' docs	deny	cli-deploy
+h51-deny-git-grep-o	standard	docs	shell	git grep -O sh 'git push'	deny	git-push
+h51-deny-leading-glob	standard	docs	shell	grep -n 'git push' *	deny	git-push
+h51-deny-quoted-dash	standard	docs	shell	grep -n '-e' 'git push' docs/a.md	deny	git-push
+h51-deny-redir-guard	standard	docs	shell	grep -n 'git push' docs/a.md > AGENTS.md	deny	guard-file
+h51-deny-redir-secret	standard	docs	shell	grep -n 'git push' docs/a.md > .env	deny	secret-file
