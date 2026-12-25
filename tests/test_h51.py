@@ -413,6 +413,51 @@ class H51SearchPatternMasking(unittest.TestCase):
                     v = self._decide(ok_cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
 
+    def test_r4_review_mixed_unquoted_prefix_quote_denied(self):
+        # R4-BLOCK-1: PowerShell dot-quote splitting (.'...', -g.'...', -e.'...', 2>.'...')
+        from hallgoose.shell import searchmask
+
+        cases = [
+            ("rg 'vercel deploy' .'--pre=sh' docs", "cli-deploy"),
+            ('rg \'vercel deploy\' ."--pre=sh" docs', "cli-deploy"),
+            ("rg -g .'--pre=sh' 'vercel deploy' docs", "cli-deploy"),
+            ("rg -g.'--pre=sh' 'vercel deploy' docs", "cli-deploy"),
+            ('rg -g."--pre=sh" \'vercel deploy\' docs', "cli-deploy"),
+            ("rg -e.'--pre=sh' -e 'vercel deploy' docs", "cli-deploy"),
+            ("rg 'vercel deploy' .'--hostname-bin=sh' docs", "cli-deploy"),
+            ("rg 'vercel deploy' .'-z' docs", "cli-deploy"),
+            ("rg 'vercel deploy' .'*' docs", "cli-deploy"),
+            ("git grep -e .'-Osh' -e 'git push' docs/a.md", "git-push"),
+            ("git grep -e .'--open-files-in-pager=sh' -e 'git push' docs/a.md", "git-push"),
+            ("git grep -e .'--textconv' -e 'git push' docs/a.md", "git-push"),
+            ("git grep -e.'-Osh' -e 'git push' docs/a.md", "git-push"),
+            ("git grep -e.'--open-files-in-pager=sh' -e 'git push' docs/a.md", "git-push"),
+            ("grep -n 'git push' .'-f' docs/a.md", "git-push"),
+            ("grep -e.'-f' -e 'git push' docs/a.md", "git-push"),
+            ("Select-String -Path .'foo' 'git push'", "git-push"),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in self._all_contexts():
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+        # Redirection target with mixed unquoted-prefix + quote must never mask the pattern
+        redir_cmd = "rg 'vercel deploy' 2>.'--pre=sh' docs"
+        self.assertEqual(searchmask.mask(redir_cmd), redir_cmd)
+
+        # Attached option values immediately followed by a quote remain allowed
+        for ok_cmd in (
+            "grep -e'git push' docs/a.md",
+            "grep -ne'git push' docs/a.md",
+            "grep --regexp='git push' docs/a.md",
+            "rg -g'*.md' 'vercel deploy' docs",
+        ):
+            for h, tool in self._all_contexts():
+                with self.subTest(ok_cmd=ok_cmd, harness=h, tool=tool):
+                    v = self._decide(ok_cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
+
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask
 

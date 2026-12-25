@@ -1334,3 +1334,6 @@ h51-r3-deny-ps-unicode-dash	standard	docs	shell	Select-String 'git push' –Patt
 h51-r3-deny-val-dash-arg	standard	docs	shell	rg -A --pre=bash 'vercel deploy' docs	deny	cli-deploy
 h51-r4-deny-ps-comma-pre	standard	docs	shell	rg 'vercel deploy' ,--pre=sh docs	deny	cli-deploy
 h51-r4-deny-ps-rbracket-pre	standard	docs	shell	rg 'vercel deploy' ]--pre=sh docs	deny	cli-deploy
+h51-r5-deny-ps-dotquote-pre	standard	docs	shell	rg 'vercel deploy' .'--pre=sh' docs	deny	cli-deploy
+h51-r5-deny-ps-gdotquote-pre	standard	docs	shell	rg -g.'--pre=sh' 'vercel deploy' docs	deny	cli-deploy
+h51-r5-deny-ps-edotquote-gito	standard	docs	shell	git grep -e.'-Osh' -e 'git push' docs/a.md	deny	git-push
