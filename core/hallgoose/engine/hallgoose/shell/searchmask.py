@@ -328,40 +328,35 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
 
 def _is_safe_pipe_filter(words: list[_Word]) -> bool:
     head = _base(words[0]) if words else None
-    if head == "cut":
-        i = 1
-        while i < len(words):
-            w = words[i]
-            if w.had_quote:
-                return False
-            if _CUT_OPT_RANGE.match(w.val) or _CUT_DELIM.match(w.val):
-                i += 1
-            elif w.val in ("-c", "-b", "-f"):
-                if i + 1 >= len(words) or words[i + 1].had_quote or not _CUT_RANGE.match(words[i + 1].val):
-                    return False
-                i += 2
-            elif w.val == "-d":
-                if i + 1 >= len(words) or words[i + 1].had_quote or words[i + 1].val not in _CUT_DELIM_CHAR:
-                    return False
-                i += 2
-            else:
-                return False
-        return True
     num_opts = _PIPE_NUM_OPTS.get(head) if head is not None else None
     if num_opts is None:
         return False
+    num_re = _CUT_RANGE if head == "cut" else _NUMERIC
     i = 1
     while i < len(words):
         w = words[i]
-        if w.had_quote or not _PIPE_SHORT.match(w.val):
+        if w.had_quote:
+            return False
+        if head == "cut":
+            if _CUT_OPT_RANGE.match(w.val) or _CUT_DELIM.match(w.val):
+                i += 1
+                continue
+            if w.val == "-d":
+                if i + 1 >= len(words) or words[i + 1].had_quote or words[i + 1].val not in _CUT_DELIM_CHAR:
+                    return False
+                i += 2
+                continue
+        if not _PIPE_SHORT.match(w.val):
             return False
         flags = w.val[1:]
         if head == "sort" and ("o" in flags or "T" in flags):
             return False
+        if head == "cut" and "d" in flags:
+            return False
         for idx, ch in enumerate(flags):
             if ch in num_opts:
                 if idx + 1 == len(flags):
-                    if i + 1 >= len(words) or words[i + 1].had_quote or not _NUMERIC.match(words[i + 1].val):
+                    if i + 1 >= len(words) or words[i + 1].had_quote or not num_re.match(words[i + 1].val):
                         return False
                     i += 1
                 break
