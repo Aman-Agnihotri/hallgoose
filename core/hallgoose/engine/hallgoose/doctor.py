@@ -490,17 +490,42 @@ def claude_hooks(root: str) -> tuple[str, str, str]:
     state_file = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else _home() / ".claude.json"
     data, err = _json(state_file)
     if not claude_trusted(root, data if isinstance(data, dict) else {}):
-        return GAP, f"this folder is not trusted in {state_file}, so Claude Code ignores the project's hooks", \
+        return GAP, f"this folder is not trusted in {state_file}, so Claude Code may ignore the project's hooks", \
             "start 'claude' in this folder once and accept the trust dialog"
     detail = "folder trusted, and no settings file disables hooks (server-managed settings are not visible here)"
     return UNVERIFIED, detail + (f"; {'; '.join(notes)}" if notes else ""), ""
+
+
+def _linked_worktree_main(root: str) -> str | None:
+    """Main checkout for a linked worktree (skips .git/config, so bare `.git` hubs are out of scope)."""
+    try:
+        root_resolved = Path(root).resolve()
+        dotgit = Path(root) / ".git"
+        if not dotgit.is_file() or dotgit.is_symlink():
+            return None
+        dotgit_resolved = dotgit.resolve()
+        gd, common = repo.git_dir(str(root_resolved)), repo.git_common_dir(str(root_resolved))
+        if not gd or not common or not _same_path(str(dotgit_resolved), str(root_resolved / ".git")):
+            return None
+        gitdir, common_path = Path(gd).resolve(), Path(common).resolve()
+        if (gitdir.parent.name != "worktrees" or not _same_path(str(gitdir.parent.parent), str(common_path))
+                or common_path.name != ".git" or not common_path.is_dir()):
+            return None
+        back = (gitdir / "gitdir").read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
+        back_path = Path(back) if os.path.isabs(back) else (gitdir / back)
+        return str(common_path.parent) if back and _same_path(str(back_path), str(dotgit_resolved)) else None
+    except (OSError, ValueError):
+        return None
 
 
 def claude_trusted(root: str, state: dict) -> bool:
     projects = state.get("projects")
     if not isinstance(projects, dict):
         return False
-    return any(isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True and _within(root, p) for p, v in projects.items())
+    main_root = _linked_worktree_main(root)
+    return any(isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True
+               and (_within(root, p) or (main_root is not None and _within(main_root, p)))
+               for p, v in projects.items())
 
 
 def _codex_home() -> Path:

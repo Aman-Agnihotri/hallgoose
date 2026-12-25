@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,7 @@ class Matrix(DoctorTest):
         claude = self.row(report, "claude", "hooks")
         self.assertEqual((claude["status"], claude["attention"]), (D.GAP, True))
         self.assertIn("not trusted", claude["detail"])
+        self.assertIn("so Claude Code may ignore the project's hooks", claude["detail"])
         codex = self.row(report, "codex", "hooks")
         self.assertEqual((codex["status"], codex["attention"]), (D.GAP, True))
         self.assertIn("not trusted", codex["detail"])
@@ -154,6 +156,106 @@ class ClaudeChecks(DoctorTest):
         (self.homes / "claude" / ".claude.json").write_text(
             json.dumps({"projects": {str(Path(self.p.root).parent): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
         self.assertEqual(self.row(self.doctor("--no-hook-run")[0], "claude", "hooks")["status"], D.UNVERIFIED)
+
+    def test_linked_worktree_inherits_main_checkout_trust(self):
+        self.p.commit_all()
+        wt = os.path.join(self.p.tmp, "linked-wt")
+        git(self.p.root, "worktree", "add", "-q", "-b", "linked-wt", wt)
+        state = {"projects": {self.p.root: {"hasTrustDialogAccepted": True}}}
+        self.assertTrue(D.claude_trusted(wt, state))
+        self.assertFalse(D.claude_trusted(wt, {"projects": {}}))
+        # doctor run inside the linked worktree sees main-checkout trust
+        p = run([sys.executable, "-I", str(Path(wt) / ".hallgoose" / "bin" / "hallgoose"),
+                 "doctor", "--json", "--no-hook-run"],
+                wt, env=dict(self.env, HALLGOOSE_HOME=self.p.home))
+        report = json.loads(p.stdout)
+        row = next(r for r in report["harnesses"]["claude"] if r["id"] == "hooks")
+        self.assertEqual((row["status"], row["attention"]), (D.UNVERIFIED, False), row)
+        # Without main-checkout trust, the linked worktree reports the updated wording
+        (self.homes / "claude" / ".claude.json").write_text(json.dumps({"projects": {}}), encoding="utf-8")
+        p2 = run([sys.executable, "-I", str(Path(wt) / ".hallgoose" / "bin" / "hallgoose"),
+                  "doctor", "--json", "--no-hook-run"],
+                 wt, env=dict(self.env, HALLGOOSE_HOME=self.p.home))
+        report2 = json.loads(p2.stdout)
+        row2 = next(r for r in report2["harnesses"]["claude"] if r["id"] == "hooks")
+        self.assertEqual((row2["status"], row2["attention"]), (D.GAP, True), row2)
+        self.assertIn("so Claude Code may ignore the project's hooks", row2["detail"])
+
+    def test_unrelated_clone_nested_and_forged_repos_do_not_inherit_trust(self):
+        self.p.commit_all()
+        wt = Path(self.p.tmp) / "linked-wt-neg"
+        git(self.p.root, "worktree", "add", "-q", "-b", "linked-wt-neg", str(wt))
+        state = {"projects": {self.p.root: {"hasTrustDialogAccepted": True}}}
+
+        # Unrelated repository
+        unrelated = Path(self.p.tmp) / "unrelated-repo"
+        unrelated.mkdir()
+        git(str(unrelated), "init", "-q")
+        self.assertFalse(D.claude_trusted(str(unrelated), state))
+
+        # Separate clone of the trusted repository (same repo history, own .git directory)
+        clone = Path(self.p.tmp) / "separate-clone"
+        shutil.copytree(self.p.root, clone)
+        self.assertFalse(D.claude_trusted(str(clone), state))
+
+        # Nested git repository inside the linked worktree
+        nested = wt / "nested-repo"
+        nested.mkdir()
+        git(str(nested), "init", "-q")
+        self.assertFalse(D.claude_trusted(str(nested), state))
+
+        # Submodule-style .git file pointing into main/.git/modules/sub (not worktrees/)
+        mod_dir = Path(self.p.root) / ".git" / "modules" / "sub"
+        mod_dir.mkdir(parents=True)
+        sub = Path(self.p.tmp) / "sub-checkout"
+        sub.mkdir()
+        (sub / ".git").write_text(f"gitdir: {mod_dir}\n", encoding="utf-8")
+        self.assertFalse(D.claude_trusted(str(sub), state))
+
+        # Forged .git file pointing at the real linked worktree's gitdir (reverse pointer mismatches)
+        forged = Path(self.p.tmp) / "forged-wt"
+        forged.mkdir()
+        wt_gitdir = Path(self.p.root) / ".git" / "worktrees" / "linked-wt-neg"
+        (forged / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
+        self.assertFalse(D.claude_trusted(str(forged), state))
+
+        # Bare repository: trusting the bare repo's parent dir must not trust a linked worktree
+        bare_parent = Path(self.p.tmp) / "bare-host"
+        bare_parent.mkdir()
+        bare_repo = bare_parent / "origin.git"
+        shutil.copytree(Path(self.p.root) / ".git", bare_repo)
+        git(str(bare_repo), "config", "--bool", "core.bare", "true")
+        bare_wt = Path(self.p.tmp) / "bare-wt"
+        git(str(bare_repo), "worktree", "add", "-q", "--detach", str(bare_wt), "HEAD")
+        bare_state = {"projects": {str(bare_parent): {"hasTrustDialogAccepted": True}}}
+        self.assertFalse(D.claude_trusted(str(bare_wt), bare_state))
+
+    def test_linked_worktree_relative_paths_parent_trust_and_explicit_false(self):
+        self.p.commit_all()
+        # Copy main into a nested parent dir so we can trust that parent while wt lives outside it
+        outer = Path(self.p.tmp) / "trusted-parent"
+        main_dir = outer / "My Repo"
+        shutil.copytree(self.p.root, main_dir)
+        wt = Path(self.p.tmp) / "outside space wt"
+        git(str(main_dir), "worktree", "add", "-q", "--detach", str(wt))
+        # Rewrite forward and reverse pointers as relative paths (portable across Git < 2.48)
+        raw = (wt / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+        wt_gitdir = (wt / raw).resolve()
+        (wt / ".git").unlink()
+        (wt / ".git").write_text(f"gitdir: {os.path.relpath(wt_gitdir, wt)}\n", encoding="utf-8")
+        (wt_gitdir / "gitdir").write_text(f"{os.path.relpath(wt / '.git', wt_gitdir)}\n", encoding="utf-8")
+
+        # 1. Explicit wt=False with main=True (real-world .claude.json shape)
+        main_key = str(main_dir).swapcase() if os.name == "nt" else str(main_dir)
+        state = {"projects": {
+            str(wt): {"hasTrustDialogAccepted": False},
+            main_key: {"hasTrustDialogAccepted": True},
+        }}
+        self.assertTrue(D.claude_trusted(str(wt), state))
+
+        # 2. Main checkout trusted via its parent folder while linked worktree is outside that parent
+        parent_state = {"projects": {str(outer): {"hasTrustDialogAccepted": True}}}
+        self.assertTrue(D.claude_trusted(str(wt), parent_state))
 
     def test_custom_agent_with_a_builtin_name(self):
         agents = Path(self.p.root) / ".claude" / "agents"
@@ -275,6 +377,15 @@ class CodexChecks(DoctorTest):
         cfg.write_text(cfg.read_text(encoding="utf-8") + "enabled = false\n", encoding="utf-8")
         r = self.row(self.doctor("--no-hook-run")[0], "codex", "hooks")
         self.assertIn("disabled in /hooks", r["detail"])
+
+    def test_codex_linked_worktree_does_not_inherit_main_trust(self):
+        self.p.commit_all()
+        wt = Path(self.p.tmp) / "codex-linked-wt"
+        git(self.p.root, "worktree", "add", "-q", "-b", "codex-linked-wt", str(wt))
+        self.trust_codex()
+        user_cfg, _ = D._toml(self.homes / "codex" / "config.toml")
+        self.assertTrue(D.codex_trusted(self.p.root, user_cfg))
+        self.assertFalse(D.codex_trusted(str(wt), user_cfg))
 
     def test_hooks_feature_off(self):
         self.trust_codex(extra="[features]\nhooks = false\n")
