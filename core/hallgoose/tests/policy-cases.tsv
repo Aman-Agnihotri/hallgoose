@@ -1321,5 +1321,5 @@ h51-deny-rg-encoding-e	standard	docs	shell	rg -E 'vercel deploy' 'foo' docs	deny
 h51-deny-git-grep-o	standard	docs	shell	git grep -O sh 'git push'	deny	git-push
 h51-deny-leading-glob	standard	docs	shell	grep -n 'git push' *	deny	git-push
 h51-deny-quoted-dash	standard	docs	shell	grep -n '-e' 'git push' docs/a.md	deny	git-push
-h51-deny-redir-guard	standard	docs	shell	grep -n 'git push' docs/a.md > AGENTS.md	deny	guard-file
-h51-deny-redir-secret	standard	docs	shell	grep -n 'git push' docs/a.md > .env	deny	secret-file
+h51-deny-redir-guard	standard	docs	shell	grep -n 'git push' docs/a.md | head -20 > AGENTS.md	deny	guard-file
+h51-deny-redir-secret	standard	docs	shell	grep -n 'git push' docs/a.md | head -20 > .env	deny	secret-file
