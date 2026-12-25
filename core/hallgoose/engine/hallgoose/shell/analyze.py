@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import commands, gitnorm, lexer, messages, pswrite, tokens
+from . import commands, gitnorm, lexer, messages, pswrite, searchmask, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|(){}\s])"
@@ -190,7 +190,13 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
         if not (r.kind == "repo" and r.rel == "."):
             return V.deny("git-dash-c", f"'git -C {d}' is not allowed for any agent; run git from the repository root (-C may only name the root).", V.EVASION)
     cmd = gn.command
-    lines = gn.lines
+    masked = searchmask.mask(cmd)
+    if masked != cmd:
+        lines = gitnorm.normalize(masked).lines
+        rule_cmd_lines = masked.split("\n")
+    else:
+        lines = gn.lines
+        rule_cmd_lines = cmd.split("\n")
     cmd_lines = cmd.split("\n")
 
     # ---- Layer 1: human-only list (data) ----
@@ -207,7 +213,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
         return V.deny("commit-human-only", "commits are human-only in this project (commits.mode = \"human\").",
                       V.HUMAN_ONLY, policy=".hallgoose/config.toml")
 
-    denied = commands.check(cmd, original=command)
+    denied = commands.check(masked, original=command)
     if denied:
         return denied
 
@@ -293,10 +299,10 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
 
     if ctx.state.locked:
         for rid, rx, msg in LOCKED:
-            if _first(rx, cmd_lines):
+            if _first(rx, rule_cmd_lines):
                 found.append(V.deny(rid, msg + " Stop and hand this step to the implementer.", V.GUARD if ctx.state.role else V.SCOPE,
                                     policy=".hallgoose/scope-active.txt (missing)"))
-    elif _first(GIT_RM_MV, cmd_lines):
+    elif _first(GIT_RM_MV, rule_cmd_lines):
         for w in words:
             if w.startswith("-") or w in ("rm", "mv", "cp", "git", "sudo", "xargs", "find") or w in OPERATORS or REDIR_WORD.match(w):
                 continue
