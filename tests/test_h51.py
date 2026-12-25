@@ -115,6 +115,26 @@ class H51SearchPatternMasking(unittest.TestCase):
             v = self._decide(cmd, scope="-", h="claude", tool="Bash")
             self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
 
+        # commits.mode = "human" in config.toml: search for 'git commit' allowed, real git commit denied.
+        cfg = self.fx.hg / "config.toml"
+        old_cfg = cfg.read_text(encoding="utf-8")
+        cfg.write_text(old_cfg + '\n[commits]\nmode = "human"\n', encoding="utf-8")
+        try:
+            for cmd in (
+                "grep -n 'git commit' docs/a.md",
+                "rg 'git commit' docs",
+                "git grep 'git commit' docs/",
+                "Select-String -Pattern 'git commit' -Path docs/a.md",
+            ):
+                for h, tool in self._all_contexts():
+                    with self.subTest(human_commit_allow=cmd, harness=h, tool=tool):
+                        v = self._decide(cmd, h=h, tool=tool)
+                        self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+            v_real = self._decide("git commit -m 'docs: x'", h="claude", tool="Bash")
+            self.assertEqual((v_real.decision, v_real.rule), ("deny", "commit-human-only"), v_real.to_json())
+        finally:
+            cfg.write_text(old_cfg, encoding="utf-8")
+
     def test_dangerous_pipes_and_pipe_filter_abuse_stay_denied(self):
         cmds = [
             "grep -n 'git push' docs/a.md | bash",
@@ -128,12 +148,19 @@ class H51SearchPatternMasking(unittest.TestCase):
             "grep -n 'git push' docs/a.md | head docs/a.md",
             "grep -n 'git push' docs/a.md | cat docs/a.md",
             "rg 'vercel deploy' docs | bash",
+            ("grep -n 'git push' docs/a.md | xargs echo", "git-push"),
         ]
-        for cmd in cmds:
+        for entry in cmds:
+            if isinstance(entry, tuple):
+                cmd, want_rule = entry
+            else:
+                cmd, want_rule = entry, None
             for h, tool in self._all_contexts():
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_substitutions_escapes_stops_and_real_commands_stay_denied(self):
         cmds = [
@@ -154,12 +181,19 @@ class H51SearchPatternMasking(unittest.TestCase):
             "grep -n 'git push' docs/a.md\ngit push",
             "Select-String -Pattern 'git push' -Path docs/a.md; git push",
             "grep -n 'git push' docs/a.md && echo $(git push)",
+            ("grep -n 'git push' docs/a.md | xargs echo", "git-push"),
         ]
-        for cmd in cmds:
+        for entry in cmds:
+            if isinstance(entry, tuple):
+                cmd, want_rule = entry
+            else:
+                cmd, want_rule = entry, None
             for h, tool in self._all_contexts():
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_program_running_options_per_tool_options_globs_and_dashes_stay_denied(self):
         cmds = [
@@ -193,12 +227,19 @@ class H51SearchPatternMasking(unittest.TestCase):
             "env grep -n 'git push' docs/a.md",
             "grep -n 'git push' $FILE",
             "sls -Pattern 'git push' -Path docs/a.md",
+            ("grep -n 'git push' docs/a.md | xargs echo", "git-push"),
         ]
-        for cmd in cmds:
+        for entry in cmds:
+            if isinstance(entry, tuple):
+                cmd, want_rule = entry
+            else:
+                cmd, want_rule = entry, None
             for h, tool in self._all_contexts():
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_redirections_and_protected_targets_stay_checked_on_unmodified_command(self):
         cases = [
@@ -244,16 +285,92 @@ class H51SearchPatternMasking(unittest.TestCase):
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
                     self.assertIn(v.rule, want_rules, f"{cmd!r} -> {v.to_json()}")
 
+    def test_r1_review_block_and_warn_regressions_denied(self):
+        # BLOCK-1: trailing characters after a closing quote split in PowerShell
+        # BLOCK-2: non-ASCII / control whitespace splits PowerShell tokens
+        # BLOCK-3: empty-quote prefix before leading glob (''*)
+        # BLOCK-4: pipe-filter standalone numeric filenames (uniq 1 2, cat 123, etc.)
+        # BLOCK-5: positional before -e / -f / -Pattern must not mask the positional file
+        # WARN-1: trailing empty quotes on boolean options (-n'', --line-number'')
+        # WARN-2: line continuations joined by gitnorm before searchmask
+        cases = [
+            ("rg 'vercel deploy '--pre=bash docs", "cli-deploy"),
+            ('rg \'vercel deploy \'"--pre=bash" docs', "cli-deploy"),
+            ("rg 'a'--pre=sh -e 'git push' docs", "git-push"),
+            ("rg 'a'--hostname-bin=sh -e 'vercel deploy' docs", "cli-deploy"),
+            ("rg 'vercel deploy '-z docs", "cli-deploy"),
+            ("git grep 'git push'-Osh", "git-push"),
+            ("git grep 'git push'--open-files-in-pager=sh", "git-push"),
+            ("git grep 'git push'--textconv", "git-push"),
+            ("grep -n 'git push'*", "git-push"),
+            ("rg 'vercel deploy'\x0c--pre=bash\x0cdocs", "cli-deploy"),
+            ("rg 'vercel deploy'\u00a0--pre=bash\u00a0docs", "cli-deploy"),
+            ("git grep 'git push'\x0b-Osh", "git-push"),
+            ("grep -n foo\u00a0gh\u00a0pr\u00a0merge", "gh-human-only"),
+            ("grep -n 'git push' ''*", "git-push"),
+            ("rg 'vercel deploy' ''*.md", "cli-deploy"),
+            ('rg \'vercel deploy\' ""?', "cli-deploy"),
+            ("grep -n 'git push' docs/a.md | uniq 1 2", "git-push"),
+            ("grep -n 'git push' docs/a.md | uniq -c 1 2", "git-push"),
+            ("grep -n 'git push' docs/a.md | cat 123", "git-push"),
+            ("grep -n 'git push' docs/a.md | wc 123", "git-push"),
+            ("grep -n 'git push' docs/a.md | sort 123", "git-push"),
+            ("grep -n 'git push' docs/a.md | head -n 5 123", "git-push"),
+            ("grep 'git push' -e 'foo' docs/a.md", "git-push"),
+            ("grep 'git push' -f /dev/null docs/a.md", "git-push"),
+            ("rg 'vercel deploy' -e 'foo' docs", "cli-deploy"),
+            ("rg 'vercel deploy' -f /dev/null docs", "cli-deploy"),
+            ("Select-String 'git push' -Pattern 'foo'", "git-push"),
+            ("git grep 'git push' -e 'foo'", "git-push"),
+            ("git grep 'git push' -f /dev/null", "git-push"),
+            ("grep -n'' 'git push' docs/a.md", "git-push"),
+            ("grep --line-number'' 'git push' docs/a.md", "git-push"),
+            ("grep -n 'git push\\\n' docs/a.md", "git-push"),
+            ("grep -n 'git push`\n' docs/a.md", "git-push"),
+            ("grep -n \\\ngit push", "git-push"),
+            ("grep -n `\ngit push", None),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in self._all_contexts():
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
+
+        # Locked worktree check for pipe-filter numeric output file
+        v_lock = self._decide("grep -n 'git push' docs/a.md | uniq 1 2", scope="-", h="claude", tool="Bash")
+        self.assertEqual((v_lock.decision, v_lock.rule), ("deny", "git-push"), v_lock.to_json())
+
+        # Valid pipe-filter options with numeric arguments stay allowed
+        for ok_pipe in (
+            "grep -n 'git push' docs/a.md | head -20",
+            "grep -n 'git push' docs/a.md | head -n 20",
+            "grep -n 'git push' docs/a.md | tail -n +5",
+            "grep -n 'git push' docs/a.md | uniq -f 1",
+            "grep -n 'git push' docs/a.md | cut -f 1",
+            "grep -n 'git push' docs/a.md | sort -k 1",
+        ):
+            for h, tool in self._all_contexts():
+                with self.subTest(ok_pipe=ok_pipe, harness=h, tool=tool):
+                    v = self._decide(ok_pipe, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{ok_pipe!r} -> {v.to_json()}")
+
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask
 
-        long_pat = "a" * (lexer.MAX_INPUT - 100)
-        cmd = f"grep -n '{long_pat}' docs/a.md"
-        t0 = time.monotonic()
-        masked = searchmask.mask(cmd)
-        elapsed = time.monotonic() - t0
-        self.assertNotEqual(masked, cmd)
-        self.assertLess(elapsed, 1.0, f"searchmask took {elapsed:.3f}s on {len(cmd)} chars")
+        shapes = [
+            f"grep -n '{'a' * (lexer.MAX_INPUT - 100)}' docs/a.md",
+            "grep " + ("-n " * 20_000) + "'git push' docs/a.md",
+            "grep -n 'git push' docs/a.md" + (" | head -20" * 5_000),
+            "grep " + ("-e a " * 10_000) + "docs/a.md",
+        ]
+        for cmd in shapes:
+            t0 = time.monotonic()
+            masked = searchmask.mask(cmd)
+            elapsed = time.monotonic() - t0
+            self.assertNotEqual(masked, cmd)
+            self.assertLess(elapsed, 1.0, f"searchmask took {elapsed:.3f}s on {len(cmd)} chars")
 
 
 @unittest.skipUnless(BASH, "bash is required to run the installed hook wrappers")

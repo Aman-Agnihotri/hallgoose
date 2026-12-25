@@ -1323,3 +1323,9 @@ h51-deny-leading-glob	standard	docs	shell	grep -n 'git push' *	deny	git-push
 h51-deny-quoted-dash	standard	docs	shell	grep -n '-e' 'git push' docs/a.md	deny	git-push
 h51-deny-redir-guard	standard	docs	shell	grep -n 'git push' docs/a.md | head -20 > AGENTS.md	deny	guard-file
 h51-deny-redir-secret	standard	docs	shell	grep -n 'git push' docs/a.md | head -20 > .env	deny	secret-file
+h51-r2-deny-ps-adj-pre	standard	docs	shell	rg 'vercel deploy '--pre=bash docs	deny	cli-deploy
+h51-r2-deny-ps-adj-git-o	standard	docs	shell	git grep 'git push'-Osh	deny	git-push
+h51-r2-deny-emptyquote-glob	standard	docs	shell	grep -n 'git push' ''*	deny	git-push
+h51-r2-deny-pipe-uniq-out	standard	docs	shell	grep -n 'git push' docs/a.md | uniq 1 2	deny	git-push
+h51-r2-deny-pos-before-e	standard	docs	shell	grep 'git push' -e 'foo' docs/a.md	deny	git-push
+h51-r2-deny-bool-emptyquote	standard	docs	shell	grep -n'' 'git push' docs/a.md	deny	git-push
