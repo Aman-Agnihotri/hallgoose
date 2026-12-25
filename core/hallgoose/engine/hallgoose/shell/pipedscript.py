@@ -21,7 +21,7 @@ _FAMILY = (
     (r"php", r"-c|-d", r"-v|--version|-h|--help|-l|-r"),
 )
 _STDIN = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
-_REDIRECT = re.compile(r"(?:\d+|[*&])?(?:>>|>\||>)(?:&(?:\d+|-)|\s*[^\s|;&()]+)")
+_REDIRECT = re.compile(r"(?:\d+|[*&])?(?:>>|>\||>)&?\s*[^\s|;&()]+")
 # A | that is not a pipe: between the names of a case arm, and inside a [[ ]] test.
 _CASE_ARM = re.compile(r"(\bcase\s+\S+\s+in\s+|;;\s*|\n[ \t]*)[^\s()|;&<]+(?:[ \t]*\|[ \t]*[^\s()|;&<]+)+[ \t]*\)")
 _TEST = re.compile(r"(?:^|[;&|({!\n]|\b(?:if|elif|while|until|then|do|else)\b)[ \t]*\[\[\s[^;\n]{0,500}?[\s)]\]\]")
