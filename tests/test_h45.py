@@ -103,6 +103,8 @@ class H45PipedStdinScript(unittest.TestCase):
             ("echo x | cmd.exe", "stdin-script"),
             ("echo x | FOO=1 bash", "stdin-script"),
             ("echo x | timeout 5 bash", "stdin-script"),
+            ("echo x | command bash", "stdin-script"),
+            ("echo x | command -p bash", "stdin-script"),
             ("echo x | busybox sh", "stdin-script"),
             ("cat s.sh | bash > /tmp/out 2>&1", "stdin-script"),
             ("cat s.sh | bash 2>/dev/null", "stdin-script"),
@@ -155,6 +157,9 @@ class H45PipedStdinScript(unittest.TestCase):
     def test_ordinary_commands_and_case_patterns_allowed_all_dialects(self):
         allow_cases = [
             "command -v node",
+            "echo x | command -v node",
+            "echo x | command -V bash",
+            "echo x | command -pv bash",
             "bash scripts/x.sh",
             "bash -eo pipefail scripts/x.sh",
             "cat a | bash scripts/x.sh",
