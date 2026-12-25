@@ -158,6 +158,12 @@ class H45PipedStdinScript(unittest.TestCase):
             ("cmd //k 'echo hi'", "nested-shell"),
             ("busybox rm .env", "secret-file"),
             ("busybox sh -c 'echo hi'", "nested-shell"),
+            ("[[ (a == a)]] && echo hi | bash", "stdin-script"),
+            ("[[ a == a ]]|bash", "stdin-script"),
+            ("[[ a == a ]]|true; echo hi | bash", "stdin-script"),
+            ("echo hi | env -S bash", "stdin-script"),
+            ("echo hi | busybox env -S sh", "stdin-script"),
+            ("echo 'console.log(1)' | deno eval", "stdin-script"),
         ]
         for cmd, want_rule in cases:
             for h, tool in self._all_contexts():
@@ -192,10 +198,14 @@ class H45PipedStdinScript(unittest.TestCase):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
 
-        # PowerShell stop-parsing (--%) and quote/backtick desync must not strip line 2 as a Bash heredoc
+        # PowerShell stop-parsing (--%), quote/backtick desync, and attached <<
+        # (non-token-boundary << is a bare literal in PS) must not strip line 2 as a Bash heredoc
         ps_heredoc_bypasses = [
             ("where.exe --% <<EOF\n'echo KEY=1 > .env' | bash\nEOF", "stdin-script"),
             ("Write-Output \"a`x' \" 'b\"c\"d`y\" <<EOF #'\n'echo KEY=1 > .env' | bash\nEOF", "stdin-script"),
+            ("echo a<<EOF\necho hi | bash\nEOF", "stdin-script"),
+            ("cat<<EOF\necho hi | bash\nEOF", "stdin-script"),
+            ("cat >/tmp/n<<EOF\necho hi | bash\nEOF", "stdin-script"),
         ]
         for cmd, want_rule in ps_heredoc_bypasses:
             for h, tool in (("claude", "PowerShell"), ("codex", "Bash"), ("antigravity", "run_command")):
