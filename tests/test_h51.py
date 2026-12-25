@@ -458,6 +458,44 @@ class H51SearchPatternMasking(unittest.TestCase):
                     v = self._decide(ok_cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
 
+    def test_r5_review_ps_singlequote_commandline_argv_injection_denied(self):
+        # R5-BLOCK-1: PowerShell 5.1 CommandLineToArgvW bug via embedded '"' or trailing '\' inside '...'
+        cases = [
+            ('rg \'vercel deploy" --pre=sh "\' docs', "cli-deploy"),
+            ('rg \'vercel deploy" --pre=sh\' docs', "cli-deploy"),
+            ('rg -e \'vercel deploy" --pre=sh "\' docs', "cli-deploy"),
+            ('rg --regexp=\' vercel deploy" --pre=sh "\' docs', "cli-deploy"),
+            ('rg -g \'a b" --pre=sh "\' \'vercel deploy\' docs', "cli-deploy"),
+            ('rg \'vercel deploy\' \'a b" --pre=sh "\' docs', "cli-deploy"),
+            ('rg \'vercel deploy\' \'a"\' \'b --pre=sh\' docs', "cli-deploy"),
+            ('rg \'vercel deploy" --hostname-bin=sh "\' docs', "cli-deploy"),
+            ('rg \'vercel deploy" -z "\' docs', "cli-deploy"),
+            ('git grep -e \'git push" -Osh\' -e \'MASK\' docs/a.md', "git-push"),
+            ('git grep -e \'git push" --open-files-in-pager=sh\' -e \'MASK\' docs/a.md', "git-push"),
+            ('git grep -e \'a"\' \'b -Osh\' -e \'git push\' docs/a.md', "git-push"),
+            ('grep -n \'git push" -f /etc/passwd "\' docs/a.md', "git-push"),
+            ("rg 'vercel deploy \\' ' --pre=sh ' docs", "cli-deploy"),
+            ("rg -g 'a \\' ' --pre=sh ' -e 'vercel deploy' docs", "cli-deploy"),
+            ("rg 'vercel deploy' 'a \\' ' --pre=sh ' docs", "cli-deploy"),
+            ("git grep -e 'git push \\' ' -Osh -e MASK docs/a.md'", "git-push"),
+            ("grep -n 'git push \\' ' -f /etc/passwd ' docs/a.md", "git-push"),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in self._all_contexts():
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+        # Mid-string regex backslashes inside single quotes remain allowed
+        for ok_cmd in (
+            r"rg 'git push\b' docs",
+            r"grep -E 'git\s+push' docs/a.md",
+        ):
+            for h, tool in self._all_contexts():
+                with self.subTest(ok_cmd=ok_cmd, harness=h, tool=tool):
+                    v = self._decide(ok_cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
+
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask
 

@@ -1337,3 +1337,5 @@ h51-r4-deny-ps-rbracket-pre	standard	docs	shell	rg 'vercel deploy' ]--pre=sh doc
 h51-r5-deny-ps-dotquote-pre	standard	docs	shell	rg 'vercel deploy' .'--pre=sh' docs	deny	cli-deploy
 h51-r5-deny-ps-gdotquote-pre	standard	docs	shell	rg -g.'--pre=sh' 'vercel deploy' docs	deny	cli-deploy
 h51-r5-deny-ps-edotquote-gito	standard	docs	shell	git grep -e.'-Osh' -e 'git push' docs/a.md	deny	git-push
+h51-r6-deny-ps-squote-embed-dq	standard	docs	shell	rg 'vercel deploy" --pre=sh "' docs	deny	cli-deploy
+h51-r6-deny-ps-squote-trail-bs	standard	docs	shell	rg 'vercel deploy \' ' --pre=sh ' docs	deny	cli-deploy
