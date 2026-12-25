@@ -118,7 +118,7 @@ class H51SearchPatternMasking(unittest.TestCase):
         # commits.mode = "human" in config.toml: search for 'git commit' allowed, real git commit denied.
         cfg = self.fx.hg / "config.toml"
         old_cfg = cfg.read_text(encoding="utf-8")
-        cfg.write_text(old_cfg + '\n[commits]\nmode = "human"\n', encoding="utf-8")
+        cfg.write_text(old_cfg.replace('mode = "agent"', 'mode = "human"', 1), encoding="utf-8")
         try:
             for cmd in (
                 "grep -n 'git commit' docs/a.md",
