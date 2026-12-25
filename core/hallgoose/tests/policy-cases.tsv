@@ -1339,3 +1339,16 @@ h51-r5-deny-ps-gdotquote-pre	standard	docs	shell	rg -g.'--pre=sh' 'vercel deploy
 h51-r5-deny-ps-edotquote-gito	standard	docs	shell	git grep -e.'-Osh' -e 'git push' docs/a.md	deny	git-push
 h51-r6-deny-ps-squote-embed-dq	standard	docs	shell	rg 'vercel deploy" --pre=sh "' docs	deny	cli-deploy
 h51-r6-deny-ps-squote-trail-bs	standard	docs	shell	rg 'vercel deploy \' ' --pre=sh ' docs	deny	cli-deploy
+h51-r7-cat-pipe-grep	standard	docs	shell	cat docs/a.md | grep -n 'git push'	allow	-
+h51-r7-git-log-pipe-grep-head	standard	docs	shell	git log --oneline -50 | grep 'git push' | head	allow	-
+h51-r7-ls-pipe-grep	standard	docs	shell	ls docs | grep 'git push'	allow	-
+h51-r7-ps-getcontent-sls	standard	docs	shell	Get-Content docs/a.md | Select-String 'git push'	allow	-
+h51-r7-pnpm-pipe-grep	standard	docs	shell	pnpm test 2>&1 | grep -E 'git push|x'	allow	-
+h51-r7-grep-cut-range	standard	docs	shell	grep -rn 'git push' docs | cut -c1-200	allow	-
+h51-r7-grep-cut-delim-sort	standard	docs	shell	grep -rn 'git push' docs | cut -d: -f1 | sort -u	allow	-
+h51-r7-git-grep-rn	standard	docs	shell	git grep -rn 'git push'	allow	-
+h51-r7-deny-cat-grep-sh	standard	docs	shell	cat a.md | grep 'git push' | sh	deny	git-push
+h51-r7-deny-grep-cut-sh	standard	docs	shell	grep 'git push' a.md | cut -c1-9 | sh	deny	git-push
+h51-r7-deny-vercel-pipe-grep	standard	docs	shell	vercel deploy | grep x	deny	cli-deploy
+h51-r7-deny-ps-gc-sls-iex	standard	docs	shell	Get-Content a.md | Select-String 'git push' | iex	deny	ps-invoke-expression
+h51-r7-deny-cut-comma-list	standard	docs	shell	grep -rn 'git push' docs | cut -f1,2	deny	git-push

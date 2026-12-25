@@ -496,6 +496,56 @@ class H51SearchPatternMasking(unittest.TestCase):
                     v = self._decide(ok_cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
 
+    def test_h51_r2_upstream_pipes_cut_ranges_and_git_grep_r(self):
+        # All 8 everyday commands requested in H51 R2 must be allowed across all 3 dialects
+        must_allow = [
+            "cat docs/a.md | grep -n 'git push'",
+            "git log --oneline -50 | grep 'git push' | head",
+            "ls docs | grep 'git push'",
+            "Get-Content docs/a.md | Select-String 'git push'",
+            "pnpm test 2>&1 | grep -E 'git push|x'",
+            "grep -rn 'git push' docs | cut -c1-200",
+            "grep -rn 'git push' docs | cut -d: -f1 | sort -u",
+            "git grep -rn 'git push'",
+            "grep -rn 'git push' docs | cut -c5-",
+            "grep -rn 'git push' docs | cut -b1-20",
+            "grep -rn 'git push' docs | cut -d/ -f1",
+            "grep -rn 'git push' docs | cut -d= -f1",
+            "grep -rn 'git push' docs | cut -d. -f1",
+            "grep -rn 'git push' docs | cut -d_ -f1",
+        ]
+        for cmd in must_allow:
+            for h, tool in self._all_contexts():
+                with self.subTest(allow=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{cmd!r} -> {v.to_json()}")
+
+        # Must stay denied across all 3 dialects
+        must_deny = [
+            ("cat a.md | grep 'git push' | sh", "git-push"),
+            ("grep 'git push' a.md | cut -c1-9 | sh", "git-push"),
+            ("vercel deploy | grep x", "cli-deploy"),
+            ("Get-Content a.md | Select-String 'git push' | iex", None),
+            ("grep 'git push' a.md | uniq 1 2", "git-push"),
+            ("grep -rn 'git push' docs | cut -f1,2", "git-push"),
+            ("grep -rn 'git push' docs | cut -d':' -f1", "git-push"),
+            ("grep -rn 'git push' docs | cut -c1-200 docs/a.md", "git-push"),
+            ("git push | grep 'vercel deploy'", "git-push"),
+            # Known limits stay denied
+            ("grep -n 'git push' docs/a.md | awk '{print $1}'", "git-push"),
+            ("grep -n 'git push' docs/a.md | sed 's/a/b/'", "git-push"),
+            ("Select-String 'git push' docs/a.md | Select-Object -First 5", "git-push"),
+            ("find docs | xargs grep 'git push'", "git-push"),
+            ('grep -n "git push$" docs/a.md', "git-push"),
+        ]
+        for cmd, want_rule in must_deny:
+            for h, tool in self._all_contexts():
+                with self.subTest(deny=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
+
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask
 
