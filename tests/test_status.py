@@ -188,6 +188,16 @@ class Status(unittest.TestCase):
         manifest.write_text(json.dumps(data))
         self.assertEqual(self.command(*args)["worktrees"][0]["next"], "review_install")
 
+    def test_linked_worktree_inherits_main_checkout_claude_trust(self):
+        self.enable()
+        target = self.root.parent / "impl-linked"
+        git(self.root, "worktree", "add", "-q", "--detach", str(target))
+        (target / ".hallgoose/role-active.txt").write_text("implementer\n")
+        row = self.command("--root", str(target), "--cockpit", "t3code")["worktrees"][0]
+        self.assertEqual(row["model"]["harness"], "claude")
+        self.assertNotIn("CLAUDE_HOOKS", [i["code"] for i in row["issues"]], row)
+        self.assertNotEqual(row["next"], "review_trust")
+
     def test_ambiguous_and_prunable(self):
         self.enable()
         target = self.linked("review-1")
