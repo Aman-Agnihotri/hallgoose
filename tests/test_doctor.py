@@ -319,12 +319,13 @@ class ClaudeChecks(DoctorTest):
                 cfg.write_text(text, encoding="utf-8")
                 self.assertFalse(D.claude_trusted(str(wt), hub_state))
 
-        # 2. --separate-git-dir (core.worktree): trusting the .git holder dir must NOT trust wt
+        # 2. core.worktree (--separate-git-dir with core.worktree set): trusting the .git holder dir must NOT trust wt
         holder = Path(self.p.tmp) / "sep-holder"
         holder.mkdir()
         sep_main = Path(self.p.tmp) / "sep-main"
         sep_main.mkdir()
         git(str(sep_main), "init", "-q", "--separate-git-dir", str(holder / ".git"))
+        git(str(sep_main), "config", "core.worktree", str(sep_main))
         git(str(sep_main), "config", "user.email", "t@example.com")
         git(str(sep_main), "config", "user.name", "Test")
         (sep_main / "f.txt").write_text("hi\n", encoding="utf-8")
