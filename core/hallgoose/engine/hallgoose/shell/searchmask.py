@@ -108,6 +108,8 @@ def _read_word(cmd: str, i: int) -> tuple[_Word, int] | None:
                 c = cmd[i]
                 if c in "\n\r":
                     return None
+                if ch == "'" and (c == '"' or (c == "\\" and i + 1 < n and cmd[i + 1] == "'")):
+                    return None
                 if ch == '"' and (c in "$`" or (c == "\\" and (i + 1 >= n or cmd[i + 1] in _DQ_BAD_NEXT))):
                     return None
                 buf.append(c)
