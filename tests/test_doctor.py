@@ -239,7 +239,8 @@ class ClaudeChecks(DoctorTest):
         wt = Path(self.p.tmp) / "outside space wt"
         git(str(main_dir), "worktree", "add", "-q", "--detach", str(wt))
         # Rewrite forward and reverse pointers as relative paths (portable across Git < 2.48)
-        wt_gitdir = Path((wt / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
+        raw = (wt / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+        wt_gitdir = (wt / raw).resolve()
         (wt / ".git").unlink()
         (wt / ".git").write_text(f"gitdir: {os.path.relpath(wt_gitdir, wt)}\n", encoding="utf-8")
         (wt_gitdir / "gitdir").write_text(f"{os.path.relpath(wt / '.git', wt_gitdir)}\n", encoding="utf-8")
