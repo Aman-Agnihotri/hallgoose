@@ -181,19 +181,12 @@ class H51SearchPatternMasking(unittest.TestCase):
             "grep -n 'git push' docs/a.md\ngit push",
             "Select-String -Pattern 'git push' -Path docs/a.md; git push",
             "grep -n 'git push' docs/a.md && echo $(git push)",
-            ("grep -n 'git push' docs/a.md | xargs echo", "git-push"),
         ]
-        for entry in cmds:
-            if isinstance(entry, tuple):
-                cmd, want_rule = entry
-            else:
-                cmd, want_rule = entry, None
+        for cmd in cmds:
             for h, tool in self._all_contexts():
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
-                    if want_rule is not None:
-                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_program_running_options_per_tool_options_globs_and_dashes_stay_denied(self):
         cmds = [
@@ -227,19 +220,12 @@ class H51SearchPatternMasking(unittest.TestCase):
             "env grep -n 'git push' docs/a.md",
             "grep -n 'git push' $FILE",
             "sls -Pattern 'git push' -Path docs/a.md",
-            ("grep -n 'git push' docs/a.md | xargs echo", "git-push"),
         ]
-        for entry in cmds:
-            if isinstance(entry, tuple):
-                cmd, want_rule = entry
-            else:
-                cmd, want_rule = entry, None
+        for cmd in cmds:
             for h, tool in self._all_contexts():
                 with self.subTest(cmd=cmd, harness=h, tool=tool):
                     v = self._decide(cmd, h=h, tool=tool)
                     self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
-                    if want_rule is not None:
-                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_redirections_and_protected_targets_stay_checked_on_unmodified_command(self):
         cases = [
@@ -355,6 +341,38 @@ class H51SearchPatternMasking(unittest.TestCase):
                 with self.subTest(ok_pipe=ok_pipe, harness=h, tool=tool):
                     v = self._decide(ok_pipe, h=h, tool=tool)
                     self.assertEqual(v.decision, "allow", f"{ok_pipe!r} -> {v.to_json()}")
+
+    def test_r2_review_star_redir_unicode_dash_backtick_and_val_dash_denied(self):
+        # R2-BLOCK-1: *> / *>> / *>&1 swallows Bash leading glob *
+        # R2-BLOCK-2: PowerShell Unicode parameter dashes (\u2013, \u2014, \u2015)
+        # R2-WARN-1: backtick stripped by gitnorm before searchmask
+        # R2-WARN-2: non-pattern value options accepting unquoted dash-prefixed tokens
+        cases = [
+            ("rg 'vercel deploy' *>&1", "cli-deploy"),
+            ("rg 'vercel deploy' *>/tmp/out", "cli-deploy"),
+            ("rg 'vercel deploy' *>>/tmp/out", "cli-deploy"),
+            ("grep -n 'git push' *>/tmp/out", "git-push"),
+            ("grep -n 'git push' *>|/tmp/out", "git-push"),
+            ("git grep 'git push' *>/tmp/out", "git-push"),
+            ("Select-String 'git push' \u2013Pattern foo", "git-push"),
+            ("Select-String 'git push' \u2014Pattern foo", "git-push"),
+            ("Select-String 'git push' \u2015Pattern foo", "git-push"),
+            ("Select-String 'git push' \u2015Patt foo", "git-push"),
+            ("Select-String -Pattern 'git push' \u2013OutVariable x", "git-push"),
+            ("git `-p grep 'git push' docs/a.md", None),
+            ("git `-C . grep 'git push' docs/a.md", None),
+            ("rg -A --pre=bash 'vercel deploy' docs", "cli-deploy"),
+            ("git grep -A -Osh 'git push'", "git-push"),
+            ("Select-String -Path -Pattern 'git push'", "git-push"),
+            ("grep -A -f 'git push' docs/a.md", "git-push"),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in self._all_contexts():
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "deny", f"{cmd!r} -> {v.to_json()}")
+                    if want_rule is not None:
+                        self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask

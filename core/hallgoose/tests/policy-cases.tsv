@@ -1329,3 +1329,6 @@ h51-r2-deny-emptyquote-glob	standard	docs	shell	grep -n 'git push' ''*	deny	git-
 h51-r2-deny-pipe-uniq-out	standard	docs	shell	grep -n 'git push' docs/a.md | uniq 1 2	deny	git-push
 h51-r2-deny-pos-before-e	standard	docs	shell	grep 'git push' -e 'foo' docs/a.md	deny	git-push
 h51-r2-deny-bool-emptyquote	standard	docs	shell	grep -n'' 'git push' docs/a.md	deny	git-push
+h51-r3-deny-star-redir-glob	standard	docs	shell	rg 'vercel deploy' *>&1	deny	cli-deploy
+h51-r3-deny-ps-unicode-dash	standard	docs	shell	Select-String 'git push' –Pattern foo	deny	git-push
+h51-r3-deny-val-dash-arg	standard	docs	shell	rg -A --pre=bash 'vercel deploy' docs	deny	cli-deploy
