@@ -12,8 +12,8 @@ from typing import NamedTuple
 
 MASK = "__HG_PATTERN__"
 _BAD_UNICODE = frozenset("\u2013\u2014\u2015\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
-_STOP_CHARS = frozenset("$`\\(){}#@<\r")
-_GLOB_START = frozenset("*?[")
+_STOP_CHARS = frozenset("$`\\(){}#@<\r,")
+_GLOB_START = frozenset("*?[]")
 _DQ_BAD_NEXT = frozenset('"$`\\')
 _WORD_DELIM = frozenset(" \t\n\r;&|>")
 _REDIR_END = frozenset(" \t\n\r;&|")
