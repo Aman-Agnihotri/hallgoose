@@ -100,8 +100,19 @@ def analyze(command: str, ctx) -> V.Verdict:
         by_dialect.setdefault(lx.dialect, []).append(lx)
 
     seen_texts = {command}
+    seen_piped: set[str] = set()
     dialect_verdicts: dict[str, list[V.Verdict]] = {d: [] for d in by_dialect}
     dialect_amb: dict[str, list[lexer.LexResult]] = {d: [] for d in by_dialect}
+
+    def _check_piped_text(text: str, out: list[V.Verdict]) -> None:
+        if not text.strip() or text in seen_piped:
+            return
+        seen_piped.add(text)
+        t_norm = gitnorm.normalize(text).command
+        for kind, rule, msg in pswrite.check(t_norm, check_piped=True):
+            if kind == "DENY" and rule == "stdin-script":
+                out.append(V.deny(rule, msg, V.EVASION))
+                return
 
     for d, d_views in by_dialect.items():
         for lx in d_views:
@@ -119,6 +130,14 @@ def analyze(command: str, ctx) -> V.Verdict:
                     v = _analyze_single(sub, ctx, lexed=True)
                     if v.denied:
                         dialect_verdicts[d].append(v)
+            for t in (lx.executable, *lx.substitutions):
+                if d == "powershell" and "<<" in t:
+                    bx = lexer.lex(t, "bash")
+                    if not bx.ambiguous and "__HG_HD__" in bx.executable:
+                        for bt in (bx.executable, *bx.substitutions):
+                            _check_piped_text(bt, dialect_verdicts[d])
+                        continue
+                _check_piped_text(t, dialect_verdicts[d])
 
     suppressed_dialects: set[str] = set()
     prefix_verdicts: list[V.Verdict] = []
