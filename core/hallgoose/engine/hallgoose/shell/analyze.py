@@ -80,7 +80,7 @@ def _has_unquoted_ps_heredoc(s: str) -> bool:
             continue
         elif c in _PS_SQ or c in _PS_DQ:
             q = _PS_SQ if c in _PS_SQ else _PS_DQ
-        elif s[i:i + 2] == "<<":
+        elif s[i:i + 2] == "<<" and (i == 0 or s[i - 1] in " \t\r\n;|&({"):
             return True
         i += 1
     return False

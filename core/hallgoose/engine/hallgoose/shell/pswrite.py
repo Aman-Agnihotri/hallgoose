@@ -53,7 +53,7 @@ LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscri
              "register-objectevent", "register-engineevent", "register-wmievent"}
 INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|fish|ash|cmd|pwsh|powershell)(\.exe)?$")
 _WRAPPER_VAL_OPTS = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "exec": frozenset({"-a"}), "stdbuf": frozenset({"-i", "-o", "-e"}),
     "nice": frozenset({"-n", "--adjustment"}), "ionice": frozenset({"-c", "-n", "-p", "-P", "-u"}),
@@ -118,6 +118,11 @@ def _tokenize_stmts(s: str):
                 pipe_chain_start = len(stmts)
         cur.append(tok)
 
+    def _is_dbracket_end(pos: int) -> bool:
+        return in_dbracket and s[pos:pos + 2] == "]]" and (
+            pos + 2 == n or s[pos + 2].isspace() or s[pos + 2] in ";|&\r\n(){}<>"
+        )
+
     i, n = 0, len(s)
     while i < n:
         c = s[i]
@@ -127,6 +132,8 @@ def _tokenize_stmts(s: str):
                     cur = []
                 i += 1
                 continue
+            if c == ";":
+                in_dbracket = False
             emit(True)
             i += 1
             continue
@@ -148,6 +155,10 @@ def _tokenize_stmts(s: str):
             continue
         if c.isspace():
             i += 1
+            continue
+        if _is_dbracket_end(i):
+            add(("WORD", "]]"))
+            i += 2
             continue
         if not in_dbracket and c == "(":
             paren_depth += 1
@@ -205,7 +216,7 @@ def _tokenize_stmts(s: str):
         has_unquoted = False
         stops = ";&\r\n{}<>" if in_dbracket else ";|&\r\n(){}<>"
         while i < n and not s[i].isspace() and s[i] not in stops:
-            if s[i:i + 2] == "$(" or (not in_dbracket and s[i:i + 2] == "@("):
+            if s[i:i + 2] == "$(" or (not in_dbracket and s[i:i + 2] == "@(") or _is_dbracket_end(i):
                 break
             if s[i] in ("\\", "`") and i + 1 < n and s[i + 1] in (s[i], "|"):
                 has_unquoted = True
@@ -534,7 +545,7 @@ def _needs_stdin_script(head_base: str, args) -> bool:
         i, sub = _first_pos(vals, _DENO_ENV, _DENO_INFO)
         if sub is None:
             return False
-        if sub == "repl" or _is_stdin_target(sub):
+        if sub in ("repl", "eval") or _is_stdin_target(sub):
             return True
         return sub == "run" and _is_stdin_target(_first_pos(vals[i + 1:], _DENO_ENV, frozenset())[1])
     kind = ("shell" if hb in _STDIN_SHELLS else "python" if _STDIN_PYTHON.match(hb)
