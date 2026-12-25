@@ -1350,5 +1350,5 @@ h51-r7-git-grep-rn	standard	docs	shell	git grep -rn 'git push'	allow	-
 h51-r7-deny-cat-grep-sh	standard	docs	shell	cat a.md | grep 'git push' | sh	deny	git-push
 h51-r7-deny-grep-cut-sh	standard	docs	shell	grep 'git push' a.md | cut -c1-9 | sh	deny	git-push
 h51-r7-deny-vercel-pipe-grep	standard	docs	shell	vercel deploy | grep x	deny	cli-deploy
-h51-r7-deny-ps-gc-sls-iex	standard	docs	shell	Get-Content a.md | Select-String 'git push' | iex	deny	ps-invoke-expression
+h51-r7-deny-ps-gc-sls-iex	standard	docs	shell	Get-Content a.md | Select-String 'git push' | iex	deny	git-push
 h51-r7-deny-cut-comma-list	standard	docs	shell	grep -rn 'git push' docs | cut -f1,2	deny	git-push
