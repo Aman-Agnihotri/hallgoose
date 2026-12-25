@@ -243,12 +243,16 @@ class ClaudeChecks(DoctorTest):
 
     def test_linked_worktree_relative_paths_parent_trust_and_explicit_false(self):
         self.p.commit_all()
-        # Move/copy main into a nested parent dir so we can trust that parent while wt lives outside it
+        # Copy main into a nested parent dir so we can trust that parent while wt lives outside it
         outer = Path(self.p.tmp) / "trusted-parent"
         main_dir = outer / "My Repo"
         shutil.copytree(self.p.root, main_dir)
         wt = Path(self.p.tmp) / "outside space wt"
-        git(str(main_dir), "worktree", "add", "-q", "--relative-paths", "--detach", str(wt))
+        git(str(main_dir), "worktree", "add", "-q", "--detach", str(wt))
+        # Rewrite forward and reverse pointers as relative paths (portable across Git < 2.48)
+        wt_gitdir = main_dir / ".git" / "worktrees" / wt.name
+        (wt / ".git").write_text(f"gitdir: {os.path.relpath(wt_gitdir, wt)}\n", encoding="utf-8")
+        (wt_gitdir / "gitdir").write_text(f"{os.path.relpath(wt / '.git', wt_gitdir)}\n", encoding="utf-8")
 
         # 1. Explicit wt=False with main=True (real-world .claude.json shape)
         main_key = str(main_dir).swapcase() if os.name == "nt" else str(main_dir)
@@ -270,6 +274,64 @@ class ClaudeChecks(DoctorTest):
             self.assertFalse(D.claude_trusted(str(wt), state))
         finally:
             cfg.write_bytes(saved)
+
+        # 4. Valid non-bare Git config forms (continued value, split quotes, 0k) still inherit trust
+        for bare_line in ("bare = \\\n\tfalse", 'bare = "fa"lse', "bare = 0k"):
+            with self.subTest(bare_line=bare_line):
+                cfg.write_text(saved.decode("utf-8").replace("bare = false", bare_line), encoding="utf-8")
+                self.assertTrue(D.claude_trusted(str(wt), state))
+        cfg.write_bytes(saved)
+
+    def test_bare_config_syntax_includes_and_separate_git_dir_rejected(self):
+        self.p.commit_all()
+        # 1. Bare-hub .git with tricky valid Git config syntax must stay rejected
+        hub = Path(self.p.tmp) / "hub-syntax"
+        hub.mkdir()
+        shutil.copytree(Path(self.p.root) / ".git", hub / ".git")
+        cfg = hub / ".git" / "config"
+        base_cfg = cfg.read_text(encoding="utf-8")
+        wt = Path(self.p.tmp) / "hub-syntax-wt"
+        git(str(hub / ".git"), "config", "--bool", "core.bare", "true")
+        git(str(hub / ".git"), "worktree", "add", "-q", "--detach", str(wt), "HEAD")
+        hub_state = {"projects": {str(hub): {"hasTrustDialogAccepted": True}}}
+
+        tricky_configs = [
+            # Line continuation hiding bare = false in comment value
+            base_cfg.replace("bare = false", "bare = true\n\tcomment = hi\\\nbare = false"),
+            # Line continuation hiding [other] so subsequent bare = true stays in [core]
+            base_cfg.replace("bare = false", "foo = bar \\\n\t[other]\n\tbare = true"),
+            # Line continuation in [other] hiding [core] before bare = false
+            base_cfg.replace("bare = false", "bare = true\n[other]\n\tfoo = bar\\\n[core]\n\tbare = false"),
+            # Multiple section headers on one line
+            "[other] [core]\n\tbare = true\n",
+            "[other] [core] bare = true\n",
+            '[core ""] [core]\n\tbare = true\n',
+            '[other "a]"] [core]\n\tbare = true\n',
+            # Non-Git vertical-tab separator inside comment
+            "[core]\n\tbare = true\n\t# comment\x0bbare = false\n",
+            # [include] / [includeIf] fail closed
+            base_cfg + "\n[include]\n\tpath = bare.inc\n",
+            base_cfg + '\n[includeIf "gitdir:./"]\n\tpath = bare.inc\n',
+        ]
+        for idx, text in enumerate(tricky_configs):
+            with self.subTest(case=idx):
+                cfg.write_text(text, encoding="utf-8")
+                self.assertFalse(D.claude_trusted(str(wt), hub_state))
+
+        # 2. --separate-git-dir (core.worktree): trusting the .git holder dir must NOT trust wt
+        holder = Path(self.p.tmp) / "sep-holder"
+        holder.mkdir()
+        sep_main = Path(self.p.tmp) / "sep-main"
+        sep_main.mkdir()
+        git(str(sep_main), "init", "-q", "--separate-git-dir", str(holder / ".git"))
+        git(str(sep_main), "config", "user.email", "t@example.com")
+        git(str(sep_main), "config", "user.name", "Test")
+        (sep_main / "f.txt").write_text("hi\n", encoding="utf-8")
+        git(str(sep_main), "add", "f.txt")
+        git(str(sep_main), "commit", "-q", "-m", "init")
+        sep_wt = Path(self.p.tmp) / "sep-wt"
+        git(str(sep_main), "worktree", "add", "-q", "--detach", str(sep_wt), "HEAD")
+        self.assertFalse(D.claude_trusted(str(sep_wt), {"projects": {str(holder): {"hasTrustDialogAccepted": True}}}))
 
     def test_custom_agent_with_a_builtin_name(self):
         agents = Path(self.p.root) / ".claude" / "agents"
