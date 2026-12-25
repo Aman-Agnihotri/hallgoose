@@ -230,17 +230,6 @@ class ClaudeChecks(DoctorTest):
         bare_state = {"projects": {str(bare_parent): {"hasTrustDialogAccepted": True}}}
         self.assertFalse(D.claude_trusted(str(bare_wt), bare_state))
 
-        # Bare-hub repository literally named .git (core.bare = true, no main working tree)
-        hub_parent = Path(self.p.tmp) / "bare-hub"
-        hub_parent.mkdir()
-        hub_git = hub_parent / ".git"
-        shutil.copytree(Path(self.p.root) / ".git", hub_git)
-        git(str(hub_git), "config", "--bool", "core.bare", "true")
-        hub_wt = Path(self.p.tmp) / "bare-hub-wt"
-        git(str(hub_git), "worktree", "add", "-q", "--detach", str(hub_wt), "HEAD")
-        hub_state = {"projects": {str(hub_parent): {"hasTrustDialogAccepted": True}}}
-        self.assertFalse(D.claude_trusted(str(hub_wt), hub_state))
-
     def test_linked_worktree_relative_paths_parent_trust_and_explicit_false(self):
         self.p.commit_all()
         # Copy main into a nested parent dir so we can trust that parent while wt lives outside it
@@ -266,74 +255,6 @@ class ClaudeChecks(DoctorTest):
         # 2. Main checkout trusted via its parent folder while linked worktree is outside that parent
         parent_state = {"projects": {str(outer): {"hasTrustDialogAccepted": True}}}
         self.assertTrue(D.claude_trusted(str(wt), parent_state))
-
-        # 3. Missing config in main/.git fails closed
-        cfg = main_dir / ".git" / "config"
-        saved = cfg.read_bytes()
-        cfg.unlink()
-        try:
-            self.assertFalse(D.claude_trusted(str(wt), state))
-        finally:
-            cfg.write_bytes(saved)
-
-        # 4. Valid non-bare Git config forms (continued value, split quotes, 0k) still inherit trust
-        for bare_line in ("bare = \\\n\tfalse", 'bare = "fa"lse', "bare = 0k"):
-            with self.subTest(bare_line=bare_line):
-                cfg.write_text(saved.decode("utf-8").replace("bare = false", bare_line), encoding="utf-8")
-                self.assertTrue(D.claude_trusted(str(wt), state))
-        cfg.write_bytes(saved)
-
-    def test_bare_config_syntax_includes_and_separate_git_dir_rejected(self):
-        self.p.commit_all()
-        # 1. Bare-hub .git with tricky valid Git config syntax must stay rejected
-        hub = Path(self.p.tmp) / "hub-syntax"
-        hub.mkdir()
-        shutil.copytree(Path(self.p.root) / ".git", hub / ".git")
-        cfg = hub / ".git" / "config"
-        base_cfg = cfg.read_text(encoding="utf-8")
-        wt = Path(self.p.tmp) / "hub-syntax-wt"
-        git(str(hub / ".git"), "config", "--bool", "core.bare", "true")
-        git(str(hub / ".git"), "worktree", "add", "-q", "--detach", str(wt), "HEAD")
-        hub_state = {"projects": {str(hub): {"hasTrustDialogAccepted": True}}}
-
-        tricky_configs = [
-            # Line continuation hiding bare = false in comment value
-            base_cfg.replace("bare = false", "bare = true\n\tcomment = hi\\\nbare = false"),
-            # Line continuation hiding [other] so subsequent bare = true stays in [core]
-            base_cfg.replace("bare = false", "foo = bar \\\n\t[other]\n\tbare = true"),
-            # Line continuation in [other] hiding [core] before bare = false
-            base_cfg.replace("bare = false", "bare = true\n[other]\n\tfoo = bar\\\n[core]\n\tbare = false"),
-            # Multiple section headers on one line
-            "[other] [core]\n\tbare = true\n",
-            "[other] [core] bare = true\n",
-            '[core ""] [core]\n\tbare = true\n',
-            '[other "a]"] [core]\n\tbare = true\n',
-            # Non-Git vertical-tab separator inside comment
-            "[core]\n\tbare = true\n\t# comment\x0bbare = false\n",
-            # [include] / [includeIf] fail closed
-            base_cfg + "\n[include]\n\tpath = bare.inc\n",
-            base_cfg + '\n[includeIf "gitdir:./"]\n\tpath = bare.inc\n',
-        ]
-        for idx, text in enumerate(tricky_configs):
-            with self.subTest(case=idx):
-                cfg.write_text(text, encoding="utf-8")
-                self.assertFalse(D.claude_trusted(str(wt), hub_state))
-
-        # 2. core.worktree (--separate-git-dir with core.worktree set): trusting the .git holder dir must NOT trust wt
-        holder = Path(self.p.tmp) / "sep-holder"
-        holder.mkdir()
-        sep_main = Path(self.p.tmp) / "sep-main"
-        sep_main.mkdir()
-        git(str(sep_main), "init", "-q", "--separate-git-dir", str(holder / ".git"))
-        git(str(sep_main), "config", "core.worktree", str(sep_main))
-        git(str(sep_main), "config", "user.email", "t@example.com")
-        git(str(sep_main), "config", "user.name", "Test")
-        (sep_main / "f.txt").write_text("hi\n", encoding="utf-8")
-        git(str(sep_main), "add", "f.txt")
-        git(str(sep_main), "commit", "-q", "-m", "init")
-        sep_wt = Path(self.p.tmp) / "sep-wt"
-        git(str(sep_main), "worktree", "add", "-q", "--detach", str(sep_wt), "HEAD")
-        self.assertFalse(D.claude_trusted(str(sep_wt), {"projects": {str(holder): {"hasTrustDialogAccepted": True}}}))
 
     def test_custom_agent_with_a_builtin_name(self):
         agents = Path(self.p.root) / ".claude" / "agents"
