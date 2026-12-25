@@ -513,6 +513,10 @@ class H51SearchPatternMasking(unittest.TestCase):
             "grep -rn 'git push' docs | cut -d= -f1",
             "grep -rn 'git push' docs | cut -d. -f1",
             "grep -rn 'git push' docs | cut -d_ -f1",
+            "grep -rn 'git push' docs | cut -s -f 1",
+            "grep -rn 'git push' docs | cut -s -d: -f1",
+            "grep -rn 'git push' docs | cut -c 1-200",
+            "grep -rn 'git push' docs | cut -d : -f 1",
         ]
         for cmd in must_allow:
             for h, tool in self._all_contexts():
@@ -529,6 +533,8 @@ class H51SearchPatternMasking(unittest.TestCase):
             ("grep 'git push' a.md | uniq 1 2", "git-push"),
             ("grep -rn 'git push' docs | cut -f1,2", "git-push"),
             ("grep -rn 'git push' docs | cut -d':' -f1", "git-push"),
+            ("grep -rn 'git push' docs | cut -d", "git-push"),
+            ("grep -rn 'git push' docs | cut -sd: -f1", "git-push"),
             ("grep -rn 'git push' docs | cut -c1-200 docs/a.md", "git-push"),
             ("git push | grep 'vercel deploy'", "git-push"),
             # Known limits stay denied
