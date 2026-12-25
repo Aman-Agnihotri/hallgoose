@@ -19,6 +19,10 @@ _WORD_DELIM = frozenset(" \t\n\r;&|>")
 _REDIR_END = frozenset(" \t\n\r;&|")
 _PIPE_SHORT = re.compile(r"^-[A-Za-z0-9]+$")
 _NUMERIC = re.compile(r"^[+]?[0-9]+$")
+_CUT_RANGE = re.compile(r"^[0-9]+(?:-[0-9]*)?$")
+_CUT_OPT_RANGE = re.compile(r"^-[cbf][0-9]+(?:-[0-9]*)?$")
+_CUT_DELIM = re.compile(r"^-d[:.=/_]$")
+_CUT_DELIM_CHAR = frozenset(":.=/_")
 _PIPE_NUM_OPTS = {
     "head": frozenset("nc"),
     "tail": frozenset("nc"),
@@ -72,7 +76,7 @@ _RG = _ToolSpec(
 _GIT_GREP = _ToolSpec(
     frozenset("e"), frozenset(), frozenset("f"), frozenset(), frozenset("ABCm"),
     _fs("--after-context --before-context --context --max-count --max-depth --threads --parent-basename"),
-    frozenset(), frozenset("nivwclLoqhHIaEGFPpWz"),
+    frozenset(), frozenset("rnivwclLoqhHIaEGFPpWz"),
     _fs("--line-number --ignore-case --invert-match --word-regexp --count --files-with-matches --files-without-match --only-matching --quiet --no-index --untracked --cached --recurse-submodules --extended-regexp --basic-regexp --fixed-strings --perl-regexp --show-function --function-context --heading --break --column --color --no-color --full-name --null --all-match --and --or --not --text --exclude-standard"),
     dd_requires_pat=True,
 )
@@ -324,6 +328,25 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
 
 def _is_safe_pipe_filter(words: list[_Word]) -> bool:
     head = _base(words[0]) if words else None
+    if head == "cut":
+        i = 1
+        while i < len(words):
+            w = words[i]
+            if w.had_quote:
+                return False
+            if _CUT_OPT_RANGE.match(w.val) or _CUT_DELIM.match(w.val):
+                i += 1
+            elif w.val in ("-c", "-b", "-f"):
+                if i + 1 >= len(words) or words[i + 1].had_quote or not _CUT_RANGE.match(words[i + 1].val):
+                    return False
+                i += 2
+            elif w.val == "-d":
+                if i + 1 >= len(words) or words[i + 1].had_quote or words[i + 1].val not in _CUT_DELIM_CHAR:
+                    return False
+                i += 2
+            else:
+                return False
+        return True
     num_opts = _PIPE_NUM_OPTS.get(head) if head is not None else None
     if num_opts is None:
         return False
@@ -350,30 +373,25 @@ def mask(cmd: str) -> str:
     """Return cmd with proven-literal search patterns replaced by MASK."""
     if not cmd or "--%" in cmd or any(ch in _BAD_UNICODE or (ch.isspace() and ch not in " \t\n\r") for ch in cmd):
         return cmd
-    n, i, all_edits = len(cmd), 0, []
+    n, i, all_edits, pending = len(cmd), 0, [], []
     while i < n:
         words, term, i = _lex_stage(cmd, i)
         if not words:
+            pending.clear()
             if term in ("STOP", "EOF"):
                 break
             continue
-        pipe_edits = _parse_search(words)
-        ok = pipe_edits is not None
-        while term == "PIPE":
-            words, term, i = _lex_stage(cmd, i)
-            if not words:
-                ok = False
-                break
-            if ok:
-                sub = _parse_search(words)
-                if sub is not None:
-                    pipe_edits.extend(sub)
-                elif not _is_safe_pipe_filter(words):
-                    ok = False
+        sub = _parse_search(words)
+        if sub is not None:
+            pending.extend(sub)
+        elif not _is_safe_pipe_filter(words):
+            pending.clear()
         if term == "STOP":
             break
-        if ok and pipe_edits:
-            all_edits.extend(pipe_edits)
+        if term != "PIPE":
+            if pending:
+                all_edits.extend(pending)
+                pending.clear()
     if not all_edits:
         return cmd
     parts, pos = [], 0
