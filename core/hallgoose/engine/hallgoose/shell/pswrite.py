@@ -54,22 +54,18 @@ INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|ph
 _STDIN_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
 _STDIN_NODE = frozenset({"node", "nodejs", "tsx", "ts-node"})
 _STDIN_PYTHON = re.compile(r"^(python[0-9.]*|py)$")
-_STDIN_TARGETS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+_STDIN_TARGETS = frozenset({"", "-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 _STDIN_OPT_VALS = {
-    "shell": frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
-    "python": frozenset({"-W", "-X"}),
-    "node": frozenset({"-r", "--require", "--import", "--loader", "--env-file",
-                       "--input-type", "-C", "--conditions", "--tsconfig", "-P", "--project"}),
+    "shell": frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}), "python": frozenset({"-W", "-X"}),
+    "node": frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--input-type", "-C", "--conditions", "--tsconfig", "-P", "--project"}),
     "perl": frozenset({"-I"}), "ruby": frozenset({"-I", "-r"}), "php": frozenset({"-c", "-d"}),
 }
 _STDIN_INFO_FLAGS = {
-    "shell": frozenset({"--version", "--help"}),
-    "python": frozenset({"-V", "--version", "-h", "--help"}),
-    "node": frozenset({"-v", "--version", "-h", "--help", "--test"}),
-    "perl": frozenset({"-v", "-V", "--version", "-h", "--help", "-c"}),
-    "ruby": frozenset({"--version", "-h", "--help"}),
-    "php": frozenset({"-v", "--version", "-h", "--help", "-l"}),
+    "shell": frozenset({"--version", "--help"}), "python": frozenset({"-V", "--version", "-h", "--help"}),
+    "node": frozenset({"-v", "--version", "-h", "--help", "--test"}), "perl": frozenset({"-v", "-V", "--version", "-h", "--help", "-c"}),
+    "ruby": frozenset({"--version", "-h", "--help"}), "php": frozenset({"-v", "--version", "-h", "--help", "-l"}),
 }
+_DENO_ENV, _DENO_INFO = frozenset({"--env-file"}), frozenset({"-v", "-V", "--version", "-h", "--help"})
 _REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&(?:[0-9]+|-))?")
 
 USE_TOOLS = "use the file tools (they are path-checked)"
@@ -453,6 +449,16 @@ def _parse_head(raw_seq):
             continue
         hv_unesc = re.sub(r"[`\\]", "", hv).lower() if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
         if hb in WRAPPERS or (hv_unesc in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc)):
+            if hb == "command" or hv_unesc == "command":
+                is_lookup = False
+                for _, wv in cleaned[idx0 + 1:]:
+                    if wv == "--" or not wv.startswith("-"):
+                        break
+                    if re.match(r"^-[A-Za-z]*[vV][A-Za-z]*$", wv):
+                        is_lookup = True
+                        break
+                if is_lookup:
+                    break
             idx0 += 1
             while idx0 < len(cleaned):
                 wv = cleaned[idx0][1]
@@ -467,81 +473,40 @@ def _parse_head(raw_seq):
     return cleaned[idx0][0], cleaned[idx0][1], cleaned[idx0 + 1:]
 
 
-def _needs_stdin_script(head_base: str, args) -> bool:
-    hb = head_base[:-4] if head_base.endswith(".exe") else head_base
-    vals = [a for _, a in args]
-    if hb == "cmd":
-        return vals != ["/?"]
-    if hb in ("deno", "bun"):
-        i, sub = 0, None
-        while i < len(vals):
-            a = vals[i]
-            if a in ("-v", "-V", "--version", "-h", "--help"):
-                return False
-            if a == "--env-file":
-                i += 2
-                continue
-            if a.startswith("-"):
-                i += 1
-                continue
-            sub = a
-            i += 1
-            break
-        if sub is None:
-            return True
-        if sub != "run":
-            return False
-        while i < len(vals):
-            a = vals[i]
-            if a == "--":
-                i += 1
-                break
-            if a == "--env-file":
-                i += 2
-                continue
-            if a.startswith("-"):
-                i += 1
-                continue
-            return a in _STDIN_TARGETS
-        return i >= len(vals) or vals[i] in _STDIN_TARGETS
-    if hb in _STDIN_SHELLS:
-        kind = "shell"
-    elif _STDIN_PYTHON.match(hb):
-        kind = "python"
-    elif hb in _STDIN_NODE:
-        kind = "node"
-    elif hb in ("perl", "ruby", "php"):
-        kind = hb
-    else:
-        return False
-    if kind == "shell" and vals == ["-n"]:
-        return False
-    opt_vals, info, i = _STDIN_OPT_VALS[kind], _STDIN_INFO_FLAGS[kind], 0
+def _first_pos(vals: list[str], opt_vals: frozenset[str], info: frozenset[str], kind: str = "") -> tuple[int, str | None]:
+    i = 0
     while i < len(vals):
         a = vals[i]
         if a == "--":
-            i += 1
-            break
+            return i + 1, vals[i + 1] if i + 1 < len(vals) else ""
         if a in info or (kind == "python" and a == "-m"):
-            return False
-        if kind == "shell":
-            if re.match(r"^-[A-Za-z]*s[A-Za-z]*$", a):
-                return True
-            if a in opt_vals or re.match(r"^-[A-Za-z]+[oO]$", a):
-                i += 2
-                continue
-            if a.startswith(("+", "-")) and a != "-":
-                i += 1
-                continue
-            break
-        if a in opt_vals:
+            return i, None
+        if kind == "shell" and re.match(r"^-[A-Za-z]*s[A-Za-z]*$", a):
+            return i, ""
+        if a in opt_vals or (kind == "shell" and re.match(r"^-[A-Za-z]+[oO]$", a)):
             i += 2
-            continue
-        if a.startswith("-") and a != "-":
+        elif (a.startswith("-") or (kind == "shell" and a.startswith("+"))) and a != "-":
             i += 1
-            continue
-        break
-    return i >= len(vals) or vals[i] in _STDIN_TARGETS
+        else:
+            return i, a
+    return i, ""
+
+
+def _needs_stdin_script(head_base: str, args) -> bool:
+    hb, vals = (head_base[:-4] if head_base.endswith(".exe") else head_base), [a for _, a in args]
+    if hb == "cmd":
+        return vals != ["/?"]
+    if hb in ("deno", "bun"):
+        i, sub = _first_pos(vals, _DENO_ENV, _DENO_INFO)
+        if sub is None or sub not in ("", "run"):
+            return False
+        return sub == "" or _first_pos(vals[i + 1:], _DENO_ENV, frozenset())[1] in _STDIN_TARGETS
+    kind = ("shell" if hb in _STDIN_SHELLS else "python" if _STDIN_PYTHON.match(hb)
+            else "node" if hb in _STDIN_NODE else hb if hb in ("perl", "ruby", "php") else "")
+    if not kind or (kind == "shell" and vals == ["-n"]):
+        return False
+    _, pos = _first_pos(vals, _STDIN_OPT_VALS[kind], _STDIN_INFO_FLAGS[kind], kind)
+    return pos is not None and pos in _STDIN_TARGETS
 
 
 def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only, *, piped=False, check_piped=False):
