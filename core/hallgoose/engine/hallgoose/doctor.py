@@ -496,185 +496,24 @@ def claude_hooks(root: str) -> tuple[str, str, str]:
     return UNVERIFIED, detail + (f"; {'; '.join(notes)}" if notes else ""), ""
 
 
-_GIT_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "t": "\t", "b": "\b"}
-
-
-def _is_standard_non_bare_git_dir(common_path: Path) -> bool:
-    """True only when common_path's config describes a standard non-bare repo (fails closed)."""
-    cfg = common_path / "config"
-    if not cfg.is_file():
-        return False
-    try:
-        text = cfg.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
-    except OSError:
-        return False
-    n = len(text)
-    i = 0
-    in_core = False
-    bare = False
-    while i < n:
-        ch = text[i]
-        if ch in " \t\r\n":
-            i += 1
-            continue
-        if ch in "#;":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "[":
-            i += 1
-            start = i
-            in_quote = False
-            escaped = False
-            end = -1
-            while i < n:
-                hc = text[i]
-                if hc == "\n":
-                    return False
-                if escaped:
-                    escaped = False
-                elif in_quote:
-                    if hc == "\\":
-                        escaped = True
-                    elif hc == '"':
-                        in_quote = False
-                else:
-                    if hc == '"':
-                        in_quote = True
-                    elif hc == "]":
-                        end = i
-                        break
-                i += 1
-            if end == -1 or in_quote:
-                return False
-            hdr = text[start:end].strip()
-            m = re.match(r'^([^\s"]+)(.*)$', hdr, re.S)
-            if not m:
-                return False
-            sec_name = m.group(1).lower()
-            has_sub = bool(m.group(2).strip())
-            if sec_name.split(".", 1)[0] in ("include", "includeif"):
-                return False
-            in_core = sec_name == "core" and not has_sub
-            i = end + 1
-            continue
-
-        kstart = i
-        while i < n and text[i] not in "=\n#;":
-            i += 1
-        key = text[kstart:i].strip().lower()
-        if not key:
-            return False
-        has_eq = i < n and text[i] == "="
-        value = ""
-        if has_eq:
-            i += 1
-            buf: list[str] = []
-            seen_non_ws = False
-            last_content = 0
-            in_quote = False
-            while i < n:
-                vc = text[i]
-                if vc == "\\":
-                    if i + 1 >= n:
-                        return False
-                    nxt = text[i + 1]
-                    if nxt == "\n":
-                        i += 2
-                        continue
-                    rep = _GIT_ESCAPES.get(nxt)
-                    if rep is None:
-                        return False
-                    seen_non_ws = True
-                    buf.append(rep)
-                    if in_quote or rep not in (" ", "\t"):
-                        last_content = len(buf)
-                    i += 2
-                    continue
-                if vc == '"':
-                    in_quote = not in_quote
-                    i += 1
-                    continue
-                if not in_quote and vc in "#;":
-                    while i < n and text[i] != "\n":
-                        i += 1
-                    break
-                if vc == "\n":
-                    if in_quote:
-                        return False
-                    i += 1
-                    break
-                if not in_quote and not seen_non_ws and vc in (" ", "\t"):
-                    i += 1
-                    continue
-                seen_non_ws = True
-                buf.append(vc)
-                if in_quote or vc not in (" ", "\t"):
-                    last_content = len(buf)
-                i += 1
-            if in_quote:
-                return False
-            value = "".join(buf[:last_content])
-        elif i < n and text[i] == "\n":
-            i += 1
-
-        if in_core:
-            if key == "worktree":
-                return False
-            if key == "bare":
-                if not has_eq:
-                    bare = True
-                else:
-                    val_low = value.lower()
-                    if val_low in ("", "false", "no", "off", "0"):
-                        bare = False
-                    elif val_low in ("true", "yes", "on", "1"):
-                        bare = True
-                    else:
-                        num_part = val_low[:-1] if val_low[-1] in ("k", "m", "g") else val_low
-                        if not num_part or "_" in num_part:
-                            return False
-                        try:
-                            bare = int(num_part, 0) != 0
-                        except ValueError:
-                            return False
-    return not bare
-
-
 def _linked_worktree_main(root: str) -> str | None:
-    """Main checkout path when root is a registered linked worktree of a non-bare repo."""
+    """Main checkout for a linked worktree (skips .git/config, so bare `.git` hubs are out of scope)."""
     try:
         root_resolved = Path(root).resolve()
         dotgit = Path(root) / ".git"
         if not dotgit.is_file() or dotgit.is_symlink():
             return None
         dotgit_resolved = dotgit.resolve()
-        if not _same_path(str(dotgit_resolved), str(root_resolved / ".git")):
+        gd, common = repo.git_dir(str(root_resolved)), repo.git_common_dir(str(root_resolved))
+        if not gd or not common or not _same_path(str(dotgit_resolved), str(root_resolved / ".git")):
             return None
-        gd = repo.git_dir(str(root_resolved))
-        common = repo.git_common_dir(str(root_resolved))
-        if not gd or not common:
+        gitdir, common_path = Path(gd).resolve(), Path(common).resolve()
+        if (gitdir.parent.name != "worktrees" or not _same_path(str(gitdir.parent.parent), str(common_path))
+                or common_path.name != ".git" or not common_path.is_dir()):
             return None
-        gitdir = Path(gd).resolve()
-        common_path = Path(common).resolve()
-        if (gitdir == common_path or gitdir.parent.name != "worktrees"
-                or not _same_path(str(gitdir.parent.parent), str(common_path))
-                or not (gitdir / "commondir").is_file()):
-            return None
-        back_file = gitdir / "gitdir"
-        if not back_file.is_file():
-            return None
-        back = back_file.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
-        if not back:
-            return None
+        back = (gitdir / "gitdir").read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
         back_path = Path(back) if os.path.isabs(back) else (gitdir / back)
-        if not _same_path(str(back_path), str(dotgit_resolved)):
-            return None
-        if common_path.name != ".git" or not common_path.is_dir():
-            return None
-        if not _is_standard_non_bare_git_dir(common_path):
-            return None
-        return str(common_path.parent)
+        return str(common_path.parent) if back and _same_path(str(back_path), str(dotgit_resolved)) else None
     except (OSError, ValueError):
         return None
 
