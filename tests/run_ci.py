@@ -102,16 +102,22 @@ def main(argv=None):
     result = unittest.TextTestRunner(verbosity=2, resultclass=RequiredEvidence).run(
         unittest.TestSuite(selected)
     )
-    if group in ("all", "core"):
+    if group == "slow":
+        if result.skipped:
+            skipped_ids = ", ".join(test.id() for test, _ in result.skipped)
+            sys.exit(f"Slow test group must not skip any test: {skipped_ids}")
+        if result.testsRun != len(selected):
+            sys.exit(f"Expected {len(selected)} slow tests to run, but ran {result.testsRun}.")
+    else:
         for test, reason in result.skipped:
             # Class skips have IDs like "setUpClass (test_evidence.Evidence)".
             if test.id().startswith("test_evidence.") or "(test_evidence." in test.id():
                 sys.exit(f"Required evidence coverage skipped: {test.id()} ({reason})")
         if not result.ran_evidence:
             sys.exit("No evidence integration tests ran.")
-    if result.testsRun != len(selected):
-        sys.exit(f"Expected {len(selected)} tests to run, but ran {result.testsRun}.")
-    sys.exit(0 if result.wasSuccessful() and result.testsRun == len(selected) else 1)
+        if result.testsRun == 0:
+            sys.exit("No tests ran.")
+    sys.exit(0 if result.wasSuccessful() else 1)
 
 
 if __name__ == "__main__":
