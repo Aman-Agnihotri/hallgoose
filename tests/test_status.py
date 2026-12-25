@@ -197,6 +197,10 @@ class Status(unittest.TestCase):
         self.assertEqual(row["model"]["harness"], "claude")
         self.assertNotIn("CLAUDE_HOOKS", [i["code"] for i in row["issues"]], row)
         self.assertNotEqual(row["next"], "review_trust")
+        # Also verified via project-wide status --all (used by dashboard)
+        project = self.command("--all", "--cockpit", "t3code")
+        linked_row = next(r for r in project["worktrees"] if r["root"] == str(target))
+        self.assertNotIn("CLAUDE_HOOKS", [i["code"] for i in linked_row["issues"]], linked_row)
 
     def test_ambiguous_and_prunable(self):
         self.enable()

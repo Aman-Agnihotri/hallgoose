@@ -230,6 +230,47 @@ class ClaudeChecks(DoctorTest):
         bare_state = {"projects": {str(bare_parent): {"hasTrustDialogAccepted": True}}}
         self.assertFalse(D.claude_trusted(str(bare_wt), bare_state))
 
+        # Bare-hub repository literally named .git (core.bare = true, no main working tree)
+        hub_parent = Path(self.p.tmp) / "bare-hub"
+        hub_parent.mkdir()
+        hub_git = hub_parent / ".git"
+        shutil.copytree(Path(self.p.root) / ".git", hub_git)
+        git(str(hub_git), "config", "--bool", "core.bare", "true")
+        hub_wt = Path(self.p.tmp) / "bare-hub-wt"
+        git(str(hub_git), "worktree", "add", "-q", "--detach", str(hub_wt), "HEAD")
+        hub_state = {"projects": {str(hub_parent): {"hasTrustDialogAccepted": True}}}
+        self.assertFalse(D.claude_trusted(str(hub_wt), hub_state))
+
+    def test_linked_worktree_relative_paths_parent_trust_and_explicit_false(self):
+        self.p.commit_all()
+        # Move/copy main into a nested parent dir so we can trust that parent while wt lives outside it
+        outer = Path(self.p.tmp) / "trusted-parent"
+        main_dir = outer / "My Repo"
+        shutil.copytree(self.p.root, main_dir)
+        wt = Path(self.p.tmp) / "outside space wt"
+        git(str(main_dir), "worktree", "add", "-q", "--relative-paths", "--detach", str(wt))
+
+        # 1. Explicit wt=False with main=True (real-world .claude.json shape)
+        main_key = str(main_dir).swapcase() if os.name == "nt" else str(main_dir)
+        state = {"projects": {
+            str(wt): {"hasTrustDialogAccepted": False},
+            main_key: {"hasTrustDialogAccepted": True},
+        }}
+        self.assertTrue(D.claude_trusted(str(wt), state))
+
+        # 2. Main checkout trusted via its parent folder while linked worktree is outside that parent
+        parent_state = {"projects": {str(outer): {"hasTrustDialogAccepted": True}}}
+        self.assertTrue(D.claude_trusted(str(wt), parent_state))
+
+        # 3. Missing config in main/.git fails closed
+        cfg = main_dir / ".git" / "config"
+        saved = cfg.read_bytes()
+        cfg.unlink()
+        try:
+            self.assertFalse(D.claude_trusted(str(wt), state))
+        finally:
+            cfg.write_bytes(saved)
+
     def test_custom_agent_with_a_builtin_name(self):
         agents = Path(self.p.root) / ".claude" / "agents"
         agents.mkdir()
