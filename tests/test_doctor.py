@@ -251,6 +251,7 @@ class ClaudeChecks(DoctorTest):
         git(str(main_dir), "worktree", "add", "-q", "--detach", str(wt))
         # Rewrite forward and reverse pointers as relative paths (portable across Git < 2.48)
         wt_gitdir = main_dir / ".git" / "worktrees" / wt.name
+        (wt / ".git").unlink()
         (wt / ".git").write_text(f"gitdir: {os.path.relpath(wt_gitdir, wt)}\n", encoding="utf-8")
         (wt_gitdir / "gitdir").write_text(f"{os.path.relpath(wt / '.git', wt_gitdir)}\n", encoding="utf-8")
 
