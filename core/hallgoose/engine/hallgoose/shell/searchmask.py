@@ -90,7 +90,7 @@ def _base(w: _Word) -> str | None:
 
 
 def _bad_word(w: _Word) -> bool:
-    return (not w.started_quoted and w.val[:1] in _GLOB_START) or (w.had_quote and w.val.startswith("-"))
+    return (not w.started_quoted and w.val[:1] in _GLOB_START) or (w.had_quote and (w.val.startswith("-") or not w.started_quoted))
 
 
 def _read_word(cmd: str, i: int) -> tuple[_Word, int] | None:
@@ -149,7 +149,9 @@ def _read_redir(cmd: str, i: int) -> int | None:
     while i < n and cmd[i] in " \t":
         i += 1
     res = _read_word(cmd, i)
-    return res[1] if res is not None else None
+    if res is None or (res[0].had_quote and not res[0].started_quoted):
+        return None
+    return res[1]
 
 
 def _lex_stage(cmd: str, i: int) -> tuple[list[_Word], str, int]:
@@ -242,7 +244,7 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
         if not w.started_quoted and w.val[:1] in _GLOB_START:
             return None
         if end_opts or not w.val.startswith("-") or w.val == "-":
-            if (w.had_quote and w.val.startswith("-")) or (end_opts and w.val.startswith("-")):
+            if (w.had_quote and (w.val.startswith("-") or not w.started_quoted)) or (end_opts and w.val.startswith("-")):
                 return None
             if first_pos is None:
                 first_pos = (w.start, w.end)
@@ -264,6 +266,8 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
                 return None
             if is_val:
                 if eq:
+                    if w.had_quote and w.first_quote != w.start + len(opt) + 1:
+                        return None
                     if (w.first_quote < w.end or not is_pat) and val.startswith("-"):
                         return None
                     if is_pat:
@@ -294,6 +298,8 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
             if is_pat or ch in spec.patfile_short:
                 explicit_pat = True
             if k + 1 < len(w.val) or w.first_quote < w.end:
+                if w.had_quote and w.first_quote != w.start + k + 1:
+                    return None
                 if (w.first_quote < w.end or not is_pat) and w.val[k + 1:].startswith("-"):
                     return None
                 if is_pat:
