@@ -191,6 +191,15 @@ class H45PipedStdinScript(unittest.TestCase):
             ("(cat</tmp/s.sh|bash)", "stdin-script"),
             ("(cat</tmp/s.js|node)", "stdin-script"),
             ("(cat|bash)", "stdin-script"),
+            # Final review B1: Bash >& combined redirects
+            ("echo 'echo KEY=1 > .env' | bash >&/dev/null", "stdin-script"),
+            ("echo 'echo KEY=1 > .env' | bash >&/tmp/out", "stdin-script"),
+            ("echo 'echo KEY=1 > .env' | bash >& /dev/null", "stdin-script"),
+            ("echo 'echo KEY=1 > .env' | >&/dev/null bash", "stdin-script"),
+            ("cat s.sh | sh >&/dev/null", "stdin-script"),
+            ("echo 'print(1)' | python3 >&/dev/null", "stdin-script"),
+            ("cat s.js | node >&/dev/null", "stdin-script"),
+            ("echo x | bash >& 2", "stdin-script"),
         ]
         for cmd, want_rule in cases:
             for h, tool in self._all_contexts():
@@ -279,6 +288,7 @@ class H45PipedStdinScript(unittest.TestCase):
             "bash scripts/x.sh",
             "bash -eo pipefail scripts/x.sh",
             "cat a | bash scripts/x.sh",
+            "cat a | bash scripts/x.sh >&/dev/null",
             "git show HEAD:scripts/h.sh | bash -n",
             "node --test",
             "node -v",
@@ -294,6 +304,7 @@ class H45PipedStdinScript(unittest.TestCase):
             "cat a.json | python3 -m json.tool",
             "cat a.json | python3 -mjson.tool",
             "cat a.json | node s.js",
+            "cat a | node s.js >&/dev/null",
             "cat a.json | node --env-file .env s.js",
             "cat a.json | node $(git rev-parse --show-toplevel)/scripts/parse.js",
             "(cat a.json | node s.js)",
