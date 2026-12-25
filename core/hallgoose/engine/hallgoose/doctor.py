@@ -496,17 +496,87 @@ def claude_hooks(root: str) -> tuple[str, str, str]:
     return UNVERIFIED, detail + (f"; {'; '.join(notes)}" if notes else ""), ""
 
 
+def _strip_ini_comment(text: str) -> str:
+    """Strip inline # or ; comments outside double quotes."""
+    in_quote = False
+    escaped = False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+        elif ch == '"':
+            in_quote = not in_quote
+        elif not in_quote and ch in "#;":
+            return text[:i]
+    return text
+
+
+def _is_bare_git_dir(common_path: Path) -> bool:
+    """True when common_path's config sets [core] bare (fails closed if missing/unreadable)."""
+    cfg = common_path / "config"
+    if not cfg.is_file():
+        return True
+    try:
+        text = cfg.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return True
+    in_core = False
+    bare = False
+    for raw in text.splitlines():
+        line = raw.lstrip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            end = line.find("]")
+            if end == -1:
+                in_core = False
+                continue
+            in_core = line[1:end].strip().lower() == "core"
+            line = line[end + 1:].lstrip()
+            if not line or line[0] in "#;":
+                continue
+        if not in_core:
+            continue
+        cleaned = _strip_ini_comment(line).strip()
+        if not cleaned:
+            continue
+        if "=" not in cleaned:
+            if cleaned.lower() == "bare":
+                bare = True
+            continue
+        left, right = cleaned.split("=", 1)
+        if left.strip().lower() != "bare":
+            continue
+        val = right.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+        val = val.lower()
+        if val in ("true", "yes", "on", "1"):
+            bare = True
+        elif val in ("false", "no", "off", "0", ""):
+            bare = False
+        else:
+            try:
+                bare = int(val, 0) != 0
+            except ValueError:
+                bare = True
+    return bare
+
+
 def _linked_worktree_main(root: str) -> str | None:
     """Main checkout path when root is a registered linked worktree of a non-bare repo."""
     try:
+        root_resolved = Path(root).resolve()
         dotgit = Path(root) / ".git"
         if not dotgit.is_file() or dotgit.is_symlink():
             return None
         dotgit_resolved = dotgit.resolve()
-        if not _same_path(str(dotgit_resolved), str(Path(root).resolve() / ".git")):
+        if not _same_path(str(dotgit_resolved), str(root_resolved / ".git")):
             return None
-        gd = repo.git_dir(root)
-        common = repo.git_common_dir(root)
+        gd = repo.git_dir(str(root_resolved))
+        common = repo.git_common_dir(str(root_resolved))
         if not gd or not common:
             return None
         gitdir = Path(gd).resolve()
@@ -526,10 +596,9 @@ def _linked_worktree_main(root: str) -> str | None:
             return None
         if common_path.name != ".git" or not common_path.is_dir():
             return None
-        main_root = common_path.parent
-        if not (main_root / ".git").is_dir() or not _same_path(str(main_root / ".git"), str(common_path)):
+        if _is_bare_git_dir(common_path):
             return None
-        return str(main_root)
+        return str(common_path.parent)
     except (OSError, ValueError):
         return None
 
