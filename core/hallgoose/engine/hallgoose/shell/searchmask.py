@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 MASK = "__HG_PATTERN__"
-_SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
+_BAD_UNICODE = frozenset("\u2013\u2014\u2015\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 _STOP_CHARS = frozenset("$`\\(){}#@<\r")
 _GLOB_START = frozenset("*?[")
 _DQ_BAD_NEXT = frozenset('"$`\\')
@@ -129,7 +129,7 @@ def _read_word(cmd: str, i: int) -> tuple[_Word, int] | None:
 
 def _read_redir(cmd: str, i: int) -> int | None:
     n = len(cmd)
-    if cmd[i] in "0123456789*&" and i + 1 < n and cmd[i + 1] == ">":
+    if cmd[i] in "0123456789&" and i + 1 < n and cmd[i + 1] == ">":
         i += 1
     op_len = 2 if i + 1 < n and cmd[i + 1] in (">", "|") else 1
     i += op_len
@@ -175,7 +175,7 @@ def _lex_stage(cmd: str, i: int) -> tuple[list[_Word], str, int]:
             return words, "SEP", i + 1
         elif ch in _STOP_CHARS:
             return words, "STOP", i
-        elif ch == ">" or (ch in "0123456789*&" and i + 1 < n and cmd[i + 1] == ">"):
+        elif ch == ">" or (ch in "0123456789&" and i + 1 < n and cmd[i + 1] == ">"):
             end = _read_redir(cmd, i)
             if end is None:
                 return words, "STOP", i
@@ -205,7 +205,7 @@ def _parse_ps_search(words: list[_Word]) -> list[tuple[int, int]] | None:
             if low in _PS_BOOL:
                 i += 1
             elif low == _PS_PAT or low in _PS_VAL:
-                if i + 1 >= len(words) or _bad_word(words[i + 1]):
+                if i + 1 >= len(words) or _bad_word(words[i + 1]) or (low != _PS_PAT and words[i + 1].val.startswith("-")):
                     return None
                 if low == _PS_PAT:
                     edits.append((words[i + 1].start, words[i + 1].end))
@@ -264,11 +264,11 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
                 return None
             if is_val:
                 if eq:
-                    if w.first_quote < w.end and val.startswith("-"):
+                    if (w.first_quote < w.end or not is_pat) and val.startswith("-"):
                         return None
                     if is_pat:
                         edits.append((w.start + len(opt) + 1, w.end))
-                elif i + 1 < len(words) and not _bad_word(words[i + 1]):
+                elif i + 1 < len(words) and not _bad_word(words[i + 1]) and (is_pat or not words[i + 1].val.startswith("-")):
                     if is_pat:
                         edits.append((words[i + 1].start, words[i + 1].end))
                     i += 1
@@ -294,11 +294,11 @@ def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
             if is_pat or ch in spec.patfile_short:
                 explicit_pat = True
             if k + 1 < len(w.val) or w.first_quote < w.end:
-                if w.first_quote < w.end and w.val[k + 1:].startswith("-"):
+                if (w.first_quote < w.end or not is_pat) and w.val[k + 1:].startswith("-"):
                     return None
                 if is_pat:
                     edits.append((w.start + k + 1, w.end))
-            elif i + 1 < len(words) and not _bad_word(words[i + 1]):
+            elif i + 1 < len(words) and not _bad_word(words[i + 1]) and (is_pat or not words[i + 1].val.startswith("-")):
                 if is_pat:
                     edits.append((words[i + 1].start, words[i + 1].end))
                 i += 1
@@ -340,7 +340,7 @@ def _is_safe_pipe_filter(words: list[_Word]) -> bool:
 
 def mask(cmd: str) -> str:
     """Return cmd with proven-literal search patterns replaced by MASK."""
-    if not cmd or "--%" in cmd or any(ch in _SMART_QUOTES or (ch.isspace() and ch not in " \t\n\r") for ch in cmd):
+    if not cmd or "--%" in cmd or any(ch in _BAD_UNICODE or (ch.isspace() and ch not in " \t\n\r") for ch in cmd):
         return cmd
     n, i, all_edits = len(cmd), 0, []
     while i < n:
