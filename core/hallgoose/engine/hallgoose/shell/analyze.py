@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import commands, gitnorm, lexer, messages, pswrite, searchmask, tokens
+from . import commands, gitnorm, lexer, messages, pipedscript, pswrite, searchmask, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|(){}\s])"
@@ -57,33 +57,6 @@ LOCKED = [
 
 def _first(regex, lines):
     return any(regex.search(l) for l in lines)
-
-
-_PS_SQ = frozenset("'\u2018\u2019\u201a\u201b")
-_PS_DQ = frozenset('"\u201c\u201d\u201e')
-
-
-def _has_unquoted_ps_heredoc(s: str) -> bool:
-    if "--%" in s or "<<" not in s:
-        return False
-    i, n, q = 0, len(s), None
-    while i < n:
-        c = s[i]
-        if q is not None:
-            if (q is _PS_DQ and c == "`") or (c in q and i + 1 < n and s[i + 1] in q):
-                i += 2
-                continue
-            if c in q:
-                q = None
-        elif c == "`":
-            i += 2
-            continue
-        elif c in _PS_SQ or c in _PS_DQ:
-            q = _PS_SQ if c in _PS_SQ else _PS_DQ
-        elif s[i:i + 2] == "<<" and (i == 0 or s[i - 1] in " \t\r\n;|&({"):
-            return True
-        i += 1
-    return False
 
 
 def _pick_verdict(orig: V.Verdict, lex_verdicts: list[V.Verdict]) -> V.Verdict:
@@ -127,19 +100,8 @@ def analyze(command: str, ctx) -> V.Verdict:
         by_dialect.setdefault(lx.dialect, []).append(lx)
 
     seen_texts = {command}
-    seen_piped: set[str] = set()
     dialect_verdicts: dict[str, list[V.Verdict]] = {d: [] for d in by_dialect}
     dialect_amb: dict[str, list[lexer.LexResult]] = {d: [] for d in by_dialect}
-
-    def _check_piped_text(text: str, out: list[V.Verdict]) -> None:
-        if not text.strip() or text in seen_piped:
-            return
-        seen_piped.add(text)
-        t_norm = gitnorm.normalize(text).command
-        for kind, rule, msg in pswrite.check(t_norm, check_piped=True):
-            if kind == "DENY" and rule == "stdin-script":
-                out.append(V.deny(rule, msg, V.EVASION))
-                return
 
     for d, d_views in by_dialect.items():
         for lx in d_views:
@@ -157,14 +119,16 @@ def analyze(command: str, ctx) -> V.Verdict:
                     v = _analyze_single(sub, ctx, lexed=True)
                     if v.denied:
                         dialect_verdicts[d].append(v)
-            for t in (lx.executable, *lx.substitutions):
-                if d == "powershell" and _has_unquoted_ps_heredoc(t):
-                    bx = lexer.lex(t, "bash")
-                    if not bx.ambiguous and "__HG_HD__" in bx.executable:
-                        for bt in (bx.executable, *bx.substitutions):
-                            _check_piped_text(bt, dialect_verdicts[d])
-                        continue
-                _check_piped_text(t, dialect_verdicts[d])
+
+    # Only the bash view removes heredoc bodies, so when there is one, read its text as every dialect.
+    heredoc = [lx for lx in views if lx.dialect == "bash" and not lx.ambiguous and "__HG_HD__" in lx.executable]
+    for lx in heredoc or views:
+        for text in () if lx.ambiguous else (lx.executable, *lx.substitutions):
+            for d in by_dialect if heredoc else (lx.dialect,):
+                name = pipedscript.find(text, d)
+                if name:
+                    dialect_verdicts[d].append(V.deny("stdin-script", f"piping a script into '{name}' evades inspection; "
+                                                      "run the command directly instead.", V.EVASION))
 
     suppressed_dialects: set[str] = set()
     prefix_verdicts: list[V.Verdict] = []

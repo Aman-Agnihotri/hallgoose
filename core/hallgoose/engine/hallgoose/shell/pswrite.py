@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import collections
 import os
-import posixpath
 import re
 
 from . import gitnorm
@@ -51,33 +50,8 @@ LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscri
              "invoke-cimmethod", "invoke-wmimethod", "register-scheduledtask",
              "new-scheduledtask", "new-scheduledtaskaction", "new-service",
              "register-objectevent", "register-engineevent", "register-wmievent"}
-INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|fish|ash|cmd|pwsh|powershell)(\.exe)?$")
-_WRAPPER_VAL_OPTS = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
-    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "exec": frozenset({"-a"}), "stdbuf": frozenset({"-i", "-o", "-e"}),
-    "nice": frozenset({"-n", "--adjustment"}), "ionice": frozenset({"-c", "-n", "-p", "-P", "-u"}),
-}
-_STDIN_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
-_STDIN_NODE = frozenset({"node", "nodejs", "tsx", "ts-node"})
-_STDIN_PYTHON = re.compile(r"^(python[0-9.]*|py)$")
-_STDIN_TARGETS = frozenset({"", "-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
-_STDIN_OPT_VALS = {
-    "shell": frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}), "python": frozenset({"-W", "-X"}),
-    "node": frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--input-type", "-C", "--conditions", "--tsconfig", "-P", "--project"}),
-    "perl": frozenset({"-I"}), "ruby": frozenset({"-I", "-r"}), "php": frozenset({"-c", "-d"}),
-}
-_STDIN_BUNDLE_VAL = {
-    "shell": re.compile(r"^[+-][A-Za-z]+[oO]$"), "python": re.compile(r"^-[A-Za-z]+[WX]$"),
-    "perl": re.compile(r"^-[A-Za-z]+I$"), "ruby": re.compile(r"^-[A-Za-z]+[Ir]$"), "php": re.compile(r"^-[A-Za-z]+[cd]$"),
-}
-_STDIN_INFO_FLAGS = {
-    "shell": frozenset({"--version", "--help"}), "python": frozenset({"-V", "--version", "-h", "--help"}),
-    "node": frozenset({"-v", "--version", "-h", "--help", "--test"}), "perl": frozenset({"-v", "-V", "--version", "-h", "--help"}),
-    "ruby": frozenset({"--version", "-h", "--help"}), "php": frozenset({"-v", "--version", "-h", "--help", "-l"}),
-}
-_DENO_ENV, _DENO_INFO = frozenset({"--env-file"}), frozenset({"-v", "-V", "--version", "-h", "--help"})
-_REDIR = re.compile(r"^((?:[0-9]+|[*&])?(?:>>|>\||>))(&(?:[0-9]+|-))?")
+INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|pwsh|powershell)(\.exe)?$")
+_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&(?:[0-9]+|-))?")
 
 USE_TOOLS = "use the file tools (they are path-checked)"
 
@@ -87,104 +61,44 @@ class _Stop(Exception):
 
 
 def tokenize_stmts(s: str):
-    res = _tokenize_stmts(s)
-    return None if res is None else [st for st, _ in res]
-
-
-def _tokenize_stmts(s: str):
-    stmts, cur = [], []
-    paren_depth, after_pipe, cur_piped, pipe_chain_start = 0, False, False, 0
-    seen_case, in_dbracket = False, False
-
-    def emit(reset_pipe: bool):
-        nonlocal cur, after_pipe, cur_piped, pipe_chain_start
-        if cur:
-            stmts.append([cur, cur_piped])
-            cur = []
-        if reset_pipe:
-            after_pipe, pipe_chain_start = False, len(stmts)
-
-    def add(tok):
-        nonlocal cur_piped, pipe_chain_start, seen_case, in_dbracket
-        if tok == ("WORD", "case"):
-            seen_case = True
-        elif tok == ("WORD", "[[") and (not cur or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
-            in_dbracket = True
-        elif tok == ("WORD", "]]"):
-            in_dbracket = False
-        if not cur:
-            cur_piped = after_pipe
-            if not after_pipe:
-                pipe_chain_start = len(stmts)
-        cur.append(tok)
-
-    def _is_dbracket_end(pos: int) -> bool:
-        return in_dbracket and s[pos:pos + 2] == "]]" and (
-            pos + 2 == n or s[pos + 2].isspace() or s[pos + 2] in ";|&\r\n(){}<>"
-        )
-
+    stmts = []
+    cur = []
     i, n = 0, len(s)
     while i < n:
         c = s[i]
         if c in "\r\n;{}":
-            if after_pipe and ((c in "\r\n" and not cur) or (c == "{" and all(k == "WORD" and v in ("!", "time") for k, v in cur))):
-                if c == "{":
-                    cur = []
-                i += 1
-                continue
-            if c == ";":
-                in_dbracket = False
-            emit(True)
+            if cur:
+                stmts.append(cur)
+                cur = []
             i += 1
             continue
-        if not in_dbracket and s[i:i + 2] == "|&":
-            emit(False)
-            after_pipe = True
+        if s[i:i + 2] in ("&&", "||", "$(", "@("):
+            if cur:
+                stmts.append(cur)
+                cur = []
             i += 2
             continue
-        if s[i:i + 2] in ("&&", "||", "$(") or (not in_dbracket and s[i:i + 2] == "@("):
-            if s[i:i + 2] in ("$(", "@("):
-                paren_depth += 1
-            emit(True)
-            i += 2
-            continue
-        if not in_dbracket and c == "|":
-            emit(False)
-            after_pipe = True
+        if c == "|":
+            if cur:
+                stmts.append(cur)
+                cur = []
             i += 1
             continue
         if c.isspace():
             i += 1
             continue
-        if _is_dbracket_end(i):
-            add(("WORD", "]]"))
-            i += 2
-            continue
-        if not in_dbracket and c == "(":
-            paren_depth += 1
-            add(("OP", c))
-            i += 1
-            continue
-        if not in_dbracket and c == ")":
-            if paren_depth > 0:
-                paren_depth -= 1
-            elif seen_case:
-                cur_piped = False
-                if ("WORD", "case") not in cur:
-                    c_idx = next((k for k in range(len(stmts) - 1, pipe_chain_start - 1, -1) if ("WORD", "case") in stmts[k][0]), pipe_chain_start)
-                    for k in range(c_idx, len(stmts)):
-                        stmts[k][1] = False
-            add(("OP", c))
+        if c in ("(", ")"):
+            cur.append(("OP", c))
             i += 1
             continue
         m = _REDIR.match(s[i:])
         if m:
-            add(("REDIR", m.group(0)))
+            cur.append(("REDIR", m.group(0)))
             i += len(m.group(0))
             continue
         if c == "<":
             if s[i:i + 2] == "<&":
-                add(("RIN", "<&"))
+                cur.append(("RIN", "<&"))
                 i += 2
                 continue
             j = i
@@ -192,37 +106,32 @@ def _tokenize_stmts(s: str):
                 j += 1
             if j < n and s[j] == "-":
                 j += 1
-            add(("RIN", s[i:j]))
+            cur.append(("RIN", s[i:j]))
             i = j
             continue
         if c == "&":
             if (not cur or cur[-1] == ("OP", "(") or cur[-1][0] == "ASSIGN"
                     or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
-                add(("WORD", "&"))
+                cur.append(("WORD", "&"))
             else:
-                emit(True)
+                stmts.append(cur)
+                cur = []
             i += 1
             continue
         if (not cur or cur[-1] in (("OP", "("), ("OP", ")")) or cur[-1][0] == "ASSIGN"
                 or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
             m_ps = gitnorm.PS_ASSIGN_PREFIX.match(s[i:])
             if m_ps:
-                add(("ASSIGN", m_ps.group(0)))
+                cur.append(("ASSIGN", m_ps.group(0)))
                 i += len(m_ps.group(0))
                 continue
         start = i
         buf = []
         was_quoted = False
         has_unquoted = False
-        stops = ";&\r\n{}<>" if in_dbracket else ";|&\r\n(){}<>"
-        while i < n and not s[i].isspace() and s[i] not in stops:
-            if s[i:i + 2] == "$(" or (not in_dbracket and s[i:i + 2] == "@(") or _is_dbracket_end(i):
+        while i < n and not s[i].isspace() and s[i] not in ";|&\r\n(){}<>":
+            if s[i:i + 2] in ("$(", "@("):
                 break
-            if s[i] in ("\\", "`") and i + 1 < n and s[i + 1] in (s[i], "|"):
-                has_unquoted = True
-                buf.append(s[i:i + 2])
-                i += 2
-                continue
             if s[i] in ("'", '"'):
                 was_quoted = True
                 q = s[i]
@@ -245,11 +154,12 @@ def _tokenize_stmts(s: str):
             buf.append(s[i])
             i += 1
         if buf or was_quoted:
-            add(("QWORD" if (was_quoted and not has_unquoted) else "WORD", "".join(buf)))
+            cur.append(("QWORD" if (was_quoted and not has_unquoted) else "WORD", "".join(buf)))
         elif i == start:
-            add(("WORD", s[i]))
+            cur.append(("WORD", s[i]))
             i += 1
-    emit(False)
+    if cur:
+        stmts.append(cur)
     return stmts
 
 
@@ -286,7 +196,7 @@ def _expand_paths(plist):
     return out
 
 
-def check(cmd: str, *, check_piped: bool = False) -> list[tuple[str, str, str]]:
+def check(cmd: str) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
 
     def deny(rule, msg):
@@ -299,12 +209,12 @@ def check(cmd: str, *, check_piped: bool = False) -> list[tuple[str, str, str]]:
     def tmp_only(label, target):
         out.append(("CHECK_TMP", label, target))
 
-    stmts = _tokenize_stmts(cmd)
+    stmts = tokenize_stmts(cmd)
     if stmts is None:
         return [("DENY", "parse-error", "the command could not be safely parsed (unbalanced quoting); rephrase it plainly.")]
     try:
-        for stmt, piped in stmts:
-            _check_stmt(stmt, cmd, deny, scope, tmp_only, piped=piped, check_piped=check_piped)
+        for stmt in stmts:
+            _check_stmt(stmt, cmd, deny, scope, tmp_only)
     except _Stop:
         pass
     return out
@@ -383,7 +293,7 @@ def _extract_embedded_seqs(raw_seq, limit: int):
         yield raw_seq[first_unmatched_rparen + 1:]
 
 
-def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only, *, piped=False, check_piped=False):
+def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only):
     raw_seq = []
     skip_next = False
     has_rin = any(k == "RIN" for k, _ in stmt)
@@ -425,32 +335,56 @@ def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only, *, piped=False, check_pipe
         if re.search(r"\[(?:system\.)?io\.(?:fileinfo|directoryinfo|streamwriter|filestream)\]", val, re.I):
             deny("dotnet-file-mutation", f".NET [IO.FileInfo/DirectoryInfo/StreamWriter/FileStream] mutation is not allowed; {USE_TOOLS}.")
 
-    queue = collections.deque([(raw_seq, piped)])
+    queue = collections.deque([raw_seq])
     seen: set[tuple] = set()
     while queue:
-        cur, cur_piped = queue.popleft()
-        key = (tuple(cur), cur_piped)
+        cur = queue.popleft()
+        key = tuple(cur)
         if key in seen:
             continue
         if len(seen) >= _MAX_STMT_SEQS:
             deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
         seen.add(key)
-        _check_seq(cur, has_rin, raw_cmd, deny, scope, tmp_only, piped=cur_piped, check_piped=check_piped)
+        _check_seq(cur, has_rin, raw_cmd, deny, scope, tmp_only)
         rem = _MAX_STMT_QUEUE - len(queue)
         for sub_seq in _extract_embedded_seqs(cur, rem + 1):
             if not sub_seq:
                 continue
-            if (tuple(sub_seq), False) in seen:
+            if tuple(sub_seq) in seen:
                 continue
             if len(queue) >= _MAX_STMT_QUEUE:
                 deny("command-complexity", "command has too many nested or grouped sub-expressions to inspect safely; split it into separate commands.")
-            queue.append((sub_seq, False))
+            queue.append(sub_seq)
 
 
-def _parse_head(raw_seq, *, skip_cmd_lookup: bool = False):
+def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only):
+    # Check `& (...)`, `. (...)`, `& $var`, `. $var` even after leading control-flow prefixes.
+    ri = 0
+    while ri < len(raw_seq):
+        rk, rv = raw_seq[ri]
+        if rk == "OP" and rv in ("(", ")"):
+            ri += 1
+            continue
+        if rk == "ASSIGN":
+            ri += 1
+            continue
+        if rk == "WORD" and rv in CONTROL_FLOW:
+            ri += 1
+            continue
+        if rk == "WORD" and rv == "coproc":
+            ri += 1
+            if ri + 1 < len(raw_seq) and raw_seq[ri + 1][0] == "WORD" and raw_seq[ri + 1][1] in _COMPOUND_KW:
+                ri += 1
+            continue
+        break
+    if ri + 1 < len(raw_seq) and raw_seq[ri][0] == "WORD" and raw_seq[ri][1] in ("&", "."):
+        nk, nv = raw_seq[ri + 1]
+        if (nk == "OP" and nv == "(") or (nk == "WORD" and nv.startswith("$")):
+            deny("ps-dynamic-invoke", f"dynamic invocation '{raw_seq[ri][1]} {nv}...' is not allowed for any agent; invoke commands by literal name.")
+
     cleaned = [(k, v) for (k, v) in raw_seq if k != "OP"]
     if not cleaned:
-        return None, None, []
+        return
     idx0 = 0
     assigned = False
     while idx0 < len(cleaned):
@@ -481,127 +415,34 @@ def _parse_head(raw_seq, *, skip_cmd_lookup: bool = False):
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
-        hb_noexe = hb[:-4] if hb.endswith(".exe") else hb
-        hv_unesc = _base(re.sub(r"[`\\]", "", hv).lower()) if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
-        hv_unesc_noexe = hv_unesc[:-4] if hv_unesc.endswith(".exe") else hv_unesc
-        wname = hb_noexe if hb_noexe in WRAPPERS else (hv_unesc_noexe if hv_unesc_noexe in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc_noexe) else "")
-        if wname:
-            if skip_cmd_lookup and wname == "command":
-                is_lookup = False
-                for _, wv in cleaned[idx0 + 1:]:
-                    if wv == "--" or not wv.startswith("-"):
-                        break
-                    if re.match(r"^-[A-Za-z]*[vV][A-Za-z]*$", wv):
-                        is_lookup = True
-                        break
-                if is_lookup:
-                    break
-            val_opts = _WRAPPER_VAL_OPTS.get(wname, ())
+        hv_unesc = re.sub(r"[`\\]", "", hv).lower() if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
+        if hb in WRAPPERS or (hv_unesc in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc)):
             idx0 += 1
             while idx0 < len(cleaned):
                 wv = cleaned[idx0][1]
-                if wv in val_opts:
-                    idx0 += 2
-                    continue
                 if wv.startswith("-") or "=" in wv or re.match(r"^[0-9]+(\.[0-9]+)?[smhd]?$", wv):
                     idx0 += 1
                     continue
                 break
             continue
         break
-    if idx0 >= len(cleaned) or (assigned and cleaned[idx0][0] == "QWORD"):
-        return None, None, []
-    return cleaned[idx0][0], cleaned[idx0][1], cleaned[idx0 + 1:]
-
-
-def _is_stdin_target(p: str | None) -> bool:
-    return p is not None and (posixpath.normpath(p) if p.startswith("/") else p) in _STDIN_TARGETS
-
-
-def _first_pos(vals: list[str], opt_vals: frozenset[str], info: frozenset[str], kind: str = "") -> tuple[int, str | None]:
-    i, bval = 0, _STDIN_BUNDLE_VAL.get(kind)
-    while i < len(vals):
-        a = vals[i]
-        if a == "--":
-            return i + 1, vals[i + 1] if i + 1 < len(vals) else ""
-        if a in info or (kind == "python" and a.startswith("-m")):
-            return i, None
-        if kind == "shell" and re.match(r"^-[A-Za-z]*s[A-Za-z]*$", a):
-            return i, ""
-        if a in opt_vals or (bval and bval.match(a)):
-            i += 2
-        elif (a.startswith("-") or (kind == "shell" and a.startswith("+"))) and a != "-":
-            i += 1
-        else:
-            return i, a
-    return i, ""
-
-
-def _needs_stdin_script(head_base: str, args) -> bool:
-    hb, vals = re.sub(r"\.(?:exe|cmd|bat)$", "", head_base), [a for _, a in args]
-    if hb == "cmd":
-        return vals != ["/?"]
-    if hb in ("deno", "bun"):
-        i, sub = _first_pos(vals, _DENO_ENV, _DENO_INFO)
-        if sub is None:
-            return False
-        if sub in ("repl", "eval") or _is_stdin_target(sub):
-            return True
-        return sub == "run" and _is_stdin_target(_first_pos(vals[i + 1:], _DENO_ENV, frozenset())[1])
-    kind = ("shell" if hb in _STDIN_SHELLS else "python" if _STDIN_PYTHON.match(hb)
-            else "node" if hb in _STDIN_NODE else hb if hb in ("perl", "ruby", "php") else "")
-    if not kind or (kind == "shell" and vals == ["-n"]):
-        return False
-    return _is_stdin_target(_first_pos(vals, _STDIN_OPT_VALS[kind], _STDIN_INFO_FLAGS[kind], kind)[1])
-
-
-def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only, *, piped=False, check_piped=False):
-    # Check `& (...)`, `. (...)`, `& $var`, `. $var` even after leading control-flow prefixes.
-    ri = 0
-    while ri < len(raw_seq):
-        rk, rv = raw_seq[ri]
-        if rk == "OP" and rv in ("(", ")"):
-            ri += 1
-            continue
-        if rk == "ASSIGN":
-            ri += 1
-            continue
-        if rk == "WORD" and rv in CONTROL_FLOW:
-            ri += 1
-            continue
-        if rk == "WORD" and rv == "coproc":
-            ri += 1
-            if ri + 1 < len(raw_seq) and raw_seq[ri + 1][0] == "WORD" and raw_seq[ri + 1][1] in _COMPOUND_KW:
-                ri += 1
-            continue
-        break
-    if ri + 1 < len(raw_seq) and raw_seq[ri][0] == "WORD" and raw_seq[ri][1] in ("&", "."):
-        nk, nv = raw_seq[ri + 1]
-        if (nk == "OP" and nv == "(") or (nk == "WORD" and nv.startswith("$")):
-            deny("ps-dynamic-invoke", f"dynamic invocation '{raw_seq[ri][1]} {nv}...' is not allowed for any agent; invoke commands by literal name.")
-
-    head_kind, head_raw, args = _parse_head(raw_seq)
-    if head_kind is None:
+    if idx0 >= len(cleaned):
         return
+    if assigned and cleaned[idx0][0] == "QWORD":
+        return
+
+    head_kind, head_raw = cleaned[idx0]
     if head_kind == "WORD" and len(head_raw) > 1 and head_raw[0] in "&." and head_raw[1] not in "\\/.":
         if head_raw[1] == "$":
             deny("ps-dynamic-invoke", f"dynamic invocation '{head_raw}...' is not allowed for any agent; invoke commands by literal name.")
         head_raw = head_raw[1:]
+    args = cleaned[idx0 + 1:]
 
     _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only)
     if head_kind == "WORD" and ("`" in head_raw or "\\" in head_raw):
         unesc = re.sub(r"[`\\]", "", head_raw)
         if unesc != head_raw and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", unesc):
             _check_head(unesc, args, has_rin, raw_cmd, deny, scope, tmp_only)
-    if check_piped and piped:
-        p_seq = raw_seq[:raw_seq.index(("OP", ")"))] if ("OP", ")") in raw_seq else raw_seq
-        pk, ph, pa = _parse_head(p_seq, skip_cmd_lookup=True)
-        if pk is None:
-            return
-        p_head = ph[1:] if (pk == "WORD" and len(ph) > 1 and ph[0] in "&." and ph[1] not in "\\/.") else ph
-        for cand in (p_head, re.sub(r"[`\\]", "", p_head) if ("`" in p_head or "\\" in p_head) else p_head):
-            if _needs_stdin_script(_base(cand.lower()), pa):
-                deny("stdin-script", f"piping a script into '{cand}' evades inspection; run the command directly instead.")
 
 
 def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
@@ -623,7 +464,7 @@ def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
             if a in ("-c", "-"):
                 deny("inline-interpreter", f"inline python (-c or a script on stdin) is not allowed for any agent; {USE_TOOLS}.")
     if has_rin and INTERPRETERS.match(head_base):
-        deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent. Run the command directly instead.")
+        deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent.")
     hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
     if hb_noexe == "eval":
         deny("eval", "eval evades inspection; not allowed for any agent.")
