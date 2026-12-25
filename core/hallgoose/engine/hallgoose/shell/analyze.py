@@ -190,7 +190,7 @@ def _analyze_single(command: str, ctx, *, lexed: bool = False) -> V.Verdict:
         if not (r.kind == "repo" and r.rel == "."):
             return V.deny("git-dash-c", f"'git -C {d}' is not allowed for any agent; run git from the repository root (-C may only name the root).", V.EVASION)
     cmd = gn.command
-    masked = searchmask.mask(cmd)
+    masked = searchmask.mask(cmd) if gitnorm.join_continuations(command) == command else cmd
     if masked != cmd:
         lines = gitnorm.normalize(masked).lines
         rule_cmd_lines = masked.split("\n")

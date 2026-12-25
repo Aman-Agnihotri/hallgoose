@@ -15,23 +15,45 @@ _SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 _STOP_CHARS = frozenset("$`\\(){}#@<\r")
 _GLOB_START = frozenset("*?[")
 _DQ_BAD_NEXT = frozenset('"$`\\')
+_WORD_DELIM = frozenset(" \t\n\r;&|>")
+_REDIR_END = frozenset(" \t\n\r;&|")
 _PIPE_SHORT = re.compile(r"^-[A-Za-z0-9]+$")
 _NUMERIC = re.compile(r"^[+]?[0-9]+$")
-_PIPE_FILTERS = frozenset("head tail wc sort uniq cut cat".split())
-_REDIR_END = frozenset(" \t\n\r;&|")
+_PIPE_NUM_OPTS = {
+    "head": frozenset("nc"),
+    "tail": frozenset("nc"),
+    "uniq": frozenset("fsw"),
+    "cut": frozenset("bcf"),
+    "sort": frozenset("k"),
+    "cat": frozenset(),
+    "wc": frozenset(),
+}
+
+
+def _fs(s: str) -> frozenset[str]:
+    return frozenset(s.split())
 
 
 class _Word(NamedTuple):
-    val: str; start: int; end: int; had_quote: bool; started_quoted: bool; first_quote: int
+    val: str
+    start: int
+    end: int
+    had_quote: bool
+    started_quoted: bool
+    first_quote: int
 
 
 class _ToolSpec(NamedTuple):
-    pat_short: frozenset[str]; pat_long: frozenset[str]; patfile_short: frozenset[str]; patfile_long: frozenset[str]
-    val_short: frozenset[str]; val_long: frozenset[str]; opt_eq_long: frozenset[str]
-    bool_short: frozenset[str]; bool_long: frozenset[str]; dd_requires_pat: bool = False
-
-
-def _fs(s: str) -> frozenset[str]: return frozenset(s.split())
+    pat_short: frozenset[str]
+    pat_long: frozenset[str]
+    patfile_short: frozenset[str]
+    patfile_long: frozenset[str]
+    val_short: frozenset[str]
+    val_long: frozenset[str]
+    opt_eq_long: frozenset[str]
+    bool_short: frozenset[str]
+    bool_long: frozenset[str]
+    dd_requires_pat: bool = False
 
 
 _GREP = _ToolSpec(
@@ -61,7 +83,8 @@ _PS_BOOL = _fs("-casesensitive -simplematch -notmatch -allmatches -quiet -list -
 
 
 def _base(w: _Word) -> str | None:
-    if w.had_quote or any(c in _GLOB_START for c in w.val): return None
+    if w.had_quote or any(c in _GLOB_START for c in w.val):
+        return None
     name = w.val.rsplit("/", 1)[-1].lower()
     return name[:-4] if name.endswith(".exe") else name
 
@@ -77,38 +100,54 @@ def _read_word(cmd: str, i: int) -> tuple[_Word, int] | None:
     while i < n:
         ch = cmd[i]
         if ch in ("'", '"'):
-            started_quoted = started_quoted or i == start
-            if not had_quote: first_quote = i
-            had_quote = True; i += 1
+            started_quoted = i == start
+            first_quote = i
+            had_quote = True
+            i += 1
             while i < n and cmd[i] != ch:
                 c = cmd[i]
-                if c in "\n\r" or (ch == '"' and (c in "$`" or (c == "\\" and (i + 1 >= n or cmd[i + 1] in _DQ_BAD_NEXT)))): return None
-                buf.append(c); i += 1
-            if i >= n: return None
+                if c in "\n\r":
+                    return None
+                if ch == '"' and (c in "$`" or (c == "\\" and (i + 1 >= n or cmd[i + 1] in _DQ_BAD_NEXT))):
+                    return None
+                buf.append(c)
+                i += 1
+            if i >= n:
+                return None
             i += 1
-        elif ch in " \t\n;&|>" or ch in _STOP_CHARS:
+            if i < n and cmd[i] not in _WORD_DELIM:
+                return None
             break
-        else:
-            buf.append(ch); i += 1
-    return None if i == start else (_Word("".join(buf), start, i, had_quote, started_quoted, i if first_quote < 0 else first_quote), i)
+        if ch in _WORD_DELIM or ch in _STOP_CHARS:
+            break
+        buf.append(ch)
+        i += 1
+    if i == start:
+        return None
+    return _Word("".join(buf), start, i, had_quote, started_quoted, i if first_quote < 0 else first_quote), i
 
 
 def _read_redir(cmd: str, i: int) -> int | None:
     n = len(cmd)
-    if cmd[i] in "0123456789*&" and i + 1 < n and cmd[i + 1] == ">": i += 1
+    if cmd[i] in "0123456789*&" and i + 1 < n and cmd[i + 1] == ">":
+        i += 1
     op_len = 2 if i + 1 < n and cmd[i + 1] in (">", "|") else 1
     i += op_len
     if i < n and cmd[i] == "&":
-        if op_len != 1: return None
+        if op_len != 1:
+            return None
         i += 1
         if i < n and cmd[i] == "-":
             end = i + 1
         else:
             end = i
-            while end < n and "0" <= cmd[end] <= "9": end += 1
-            if end == i: return None
+            while end < n and "0" <= cmd[end] <= "9":
+                end += 1
+            if end == i:
+                return None
         return end if (end == n or cmd[end] in _REDIR_END) else None
-    while i < n and cmd[i] in " \t": i += 1
+    while i < n and cmd[i] in " \t":
+        i += 1
     res = _read_word(cmd, i)
     return res[1] if res is not None else None
 
@@ -118,137 +157,221 @@ def _lex_stage(cmd: str, i: int) -> tuple[list[_Word], str, int]:
     n, words = len(cmd), []
     while i < n:
         ch = cmd[i]
-        if ch in " \t": i += 1
-        elif ch == "\n" or ch == ";": return words, "SEP", i + 1
-        elif ch == "\r": return (words, "SEP", i + 2) if i + 1 < n and cmd[i + 1] == "\n" else (words, "STOP", i)
-        elif ch == "|": return (words, "SEP", i + 2) if i + 1 < n and cmd[i + 1] == "|" else (words, "PIPE", i + 1)
-        elif ch == "&" and not (i + 1 < n and cmd[i + 1] == ">"): return (words, "SEP", i + 2) if i + 1 < n and cmd[i + 1] == "&" else (words, "SEP", i + 1)
-        elif ch in _STOP_CHARS: return words, "STOP", i
+        if ch in " \t":
+            i += 1
+        elif ch == "\n" or ch == ";":
+            return words, "SEP", i + 1
+        elif ch == "\r":
+            if i + 1 < n and cmd[i + 1] == "\n":
+                return words, "SEP", i + 2
+            return words, "STOP", i
+        elif ch == "|":
+            if i + 1 < n and cmd[i + 1] == "|":
+                return words, "SEP", i + 2
+            return words, "PIPE", i + 1
+        elif ch == "&" and not (i + 1 < n and cmd[i + 1] == ">"):
+            if i + 1 < n and cmd[i + 1] == "&":
+                return words, "SEP", i + 2
+            return words, "SEP", i + 1
+        elif ch in _STOP_CHARS:
+            return words, "STOP", i
         elif ch == ">" or (ch in "0123456789*&" and i + 1 < n and cmd[i + 1] == ">"):
             end = _read_redir(cmd, i)
-            if end is None: return words, "STOP", i
+            if end is None:
+                return words, "STOP", i
             i = end
         else:
             res = _read_word(cmd, i)
-            if res is None: return words, "STOP", i
-            words.append(res[0]); i = res[1]
+            if res is None:
+                return words, "STOP", i
+            words.append(res[0])
+            i = res[1]
     return words, "EOF", i
 
 
 def _parse_ps_search(words: list[_Word]) -> list[tuple[int, int]] | None:
     edits: list[tuple[int, int]] = []
-    pat_seen, i = False, 1
+    explicit_pat = False
+    first_pos: tuple[int, int] | None = None
+    i = 1
     while i < len(words):
         w = words[i]
-        if _bad_word(w): return None
+        if _bad_word(w):
+            return None
         if w.val.startswith("-"):
+            if w.had_quote:
+                return None
             low = w.val.lower()
-            if w.had_quote: return None
-            if low in _PS_BOOL: i += 1
+            if low in _PS_BOOL:
+                i += 1
             elif low == _PS_PAT or low in _PS_VAL:
-                if i + 1 >= len(words) or _bad_word(words[i + 1]): return None
-                if low == _PS_PAT: edits.append((words[i + 1].start, words[i + 1].end)); pat_seen = True
+                if i + 1 >= len(words) or _bad_word(words[i + 1]):
+                    return None
+                if low == _PS_PAT:
+                    edits.append((words[i + 1].start, words[i + 1].end))
+                    explicit_pat = True
                 i += 2
-            else: return None
+            else:
+                return None
         else:
-            if not pat_seen: edits.append((w.start, w.end)); pat_seen = True
+            if first_pos is None:
+                first_pos = (w.start, w.end)
             i += 1
-    return edits if pat_seen else None
+    if explicit_pat:
+        return edits or None
+    return [first_pos] if first_pos is not None else None
 
 
 def _parse_search(words: list[_Word]) -> list[tuple[int, int]] | None:
     head = _base(words[0]) if words else None
-    if head == "select-string": return _parse_ps_search(words)
+    if head == "select-string":
+        return _parse_ps_search(words)
     if head == "git":
-        if len(words) < 2 or words[1].val != "grep" or words[1].had_quote: return None
+        if len(words) < 2 or words[1].val != "grep" or words[1].had_quote:
+            return None
         spec, i = _GIT_GREP, 2
-    elif head in _SPECS: spec, i = _SPECS[head], 1
-    else: return None
+    elif head in _SPECS:
+        spec, i = _SPECS[head], 1
+    else:
+        return None
     edits: list[tuple[int, int]] = []
-    pat_seen = end_opts = False
+    explicit_pat = end_opts = False
+    first_pos: tuple[int, int] | None = None
     while i < len(words):
         w = words[i]
-        if not w.started_quoted and w.val[:1] in _GLOB_START: return None
+        if not w.started_quoted and w.val[:1] in _GLOB_START:
+            return None
         if end_opts or not w.val.startswith("-") or w.val == "-":
-            if (w.had_quote and w.val.startswith("-")) or (end_opts and w.val.startswith("-")): return None
-            if not pat_seen:
-                if end_opts and spec.dd_requires_pat: return None
-                edits.append((w.start, w.end)); pat_seen = True
-            i += 1; continue
-        if w.started_quoted: return None
+            if (w.had_quote and w.val.startswith("-")) or (end_opts and w.val.startswith("-")):
+                return None
+            if first_pos is None:
+                first_pos = (w.start, w.end)
+            i += 1
+            continue
+        if w.started_quoted:
+            return None
         if w.val == "--":
-            if w.had_quote or (spec.dd_requires_pat and not pat_seen): return None
-            end_opts, i = True, i + 1; continue
+            if w.had_quote or (spec.dd_requires_pat and not explicit_pat and first_pos is None):
+                return None
+            end_opts = True
+            i += 1
+            continue
         if w.val.startswith("--"):
             opt, eq, val = w.val.partition("=")
             is_pat = opt in spec.pat_long
             is_val = is_pat or opt in spec.patfile_long or opt in spec.val_long or (opt in spec.opt_eq_long and bool(eq))
-            if w.first_quote < w.start + len(opt) + (1 if eq else 0): return None
+            if w.first_quote < w.start + len(opt) + (1 if eq else 0):
+                return None
             if is_val:
                 if eq:
-                    if w.first_quote < w.end and val.startswith("-"): return None
-                    if is_pat: edits.append((w.start + len(opt) + 1, w.end))
+                    if w.first_quote < w.end and val.startswith("-"):
+                        return None
+                    if is_pat:
+                        edits.append((w.start + len(opt) + 1, w.end))
                 elif i + 1 < len(words) and not _bad_word(words[i + 1]):
-                    if is_pat: edits.append((words[i + 1].start, words[i + 1].end))
+                    if is_pat:
+                        edits.append((words[i + 1].start, words[i + 1].end))
                     i += 1
-                else: return None
-                pat_seen = pat_seen or is_pat or opt in spec.patfile_long
-            elif opt not in spec.bool_long or eq: return None
-            i += 1; continue
+                else:
+                    return None
+                if is_pat or opt in spec.patfile_long:
+                    explicit_pat = True
+            elif opt not in spec.bool_long or eq or w.had_quote:
+                return None
+            i += 1
+            continue
         k = 1
         while k < len(w.val):
             ch = w.val[k]
-            if w.first_quote <= w.start + k: return None
-            if ch in spec.bool_short: k += 1; continue
+            if w.first_quote <= w.start + k:
+                return None
+            if ch in spec.bool_short:
+                k += 1
+                continue
             is_pat = ch in spec.pat_short
-            if not (is_pat or ch in spec.patfile_short or ch in spec.val_short): return None
-            pat_seen = pat_seen or is_pat or ch in spec.patfile_short
+            if not (is_pat or ch in spec.patfile_short or ch in spec.val_short):
+                return None
+            if is_pat or ch in spec.patfile_short:
+                explicit_pat = True
             if k + 1 < len(w.val) or w.first_quote < w.end:
-                if w.first_quote < w.end and w.val[k + 1:].startswith("-"): return None
-                if is_pat: edits.append((w.start + k + 1, w.end))
+                if w.first_quote < w.end and w.val[k + 1:].startswith("-"):
+                    return None
+                if is_pat:
+                    edits.append((w.start + k + 1, w.end))
             elif i + 1 < len(words) and not _bad_word(words[i + 1]):
-                if is_pat: edits.append((words[i + 1].start, words[i + 1].end))
+                if is_pat:
+                    edits.append((words[i + 1].start, words[i + 1].end))
                 i += 1
-            else: return None
+            else:
+                return None
             break
+        else:
+            if w.had_quote:
+                return None
         i += 1
-    return edits if pat_seen else None
+    if explicit_pat:
+        return edits or None
+    return [first_pos] if first_pos is not None else None
 
 
 def _is_safe_pipe_filter(words: list[_Word]) -> bool:
     head = _base(words[0]) if words else None
-    if head not in _PIPE_FILTERS: return False
-    for w in words[1:]:
-        if w.had_quote: return False
-        if _PIPE_SHORT.match(w.val):
-            if head == "sort" and ("o" in w.val[1:] or "T" in w.val[1:]): return False
-        elif not _NUMERIC.match(w.val): return False
+    num_opts = _PIPE_NUM_OPTS.get(head) if head is not None else None
+    if num_opts is None:
+        return False
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w.had_quote or not _PIPE_SHORT.match(w.val):
+            return False
+        flags = w.val[1:]
+        if head == "sort" and ("o" in flags or "T" in flags):
+            return False
+        for idx, ch in enumerate(flags):
+            if ch in num_opts:
+                if idx + 1 == len(flags):
+                    if i + 1 >= len(words) or words[i + 1].had_quote or not _NUMERIC.match(words[i + 1].val):
+                        return False
+                    i += 1
+                break
+        i += 1
     return True
 
 
 def mask(cmd: str) -> str:
     """Return cmd with proven-literal search patterns replaced by MASK."""
-    if not cmd or "--%" in cmd or any(ch in _SMART_QUOTES for ch in cmd): return cmd
+    if not cmd or "--%" in cmd or any(ch in _SMART_QUOTES or (ch.isspace() and ch not in " \t\n\r") for ch in cmd):
+        return cmd
     n, i, all_edits = len(cmd), 0, []
     while i < n:
         words, term, i = _lex_stage(cmd, i)
         if not words:
-            if term in ("STOP", "EOF"): break
+            if term in ("STOP", "EOF"):
+                break
             continue
         pipe_edits = _parse_search(words)
         ok = pipe_edits is not None
         while term == "PIPE":
             words, term, i = _lex_stage(cmd, i)
-            if not words: ok = False; break
+            if not words:
+                ok = False
+                break
             if ok:
                 sub = _parse_search(words)
-                if sub is not None: pipe_edits.extend(sub)
-                elif not _is_safe_pipe_filter(words): ok = False
-        if term == "STOP": break
-        if ok and pipe_edits: all_edits.extend(pipe_edits)
-    if not all_edits: return cmd
+                if sub is not None:
+                    pipe_edits.extend(sub)
+                elif not _is_safe_pipe_filter(words):
+                    ok = False
+        if term == "STOP":
+            break
+        if ok and pipe_edits:
+            all_edits.extend(pipe_edits)
+    if not all_edits:
+        return cmd
     parts, pos = [], 0
     for start, end in all_edits:
-        parts.append(cmd[pos:start]); parts.append(MASK); pos = end
+        parts.append(cmd[pos:start])
+        parts.append(MASK)
+        pos = end
     parts.append(cmd[pos:])
     return "".join(parts)
