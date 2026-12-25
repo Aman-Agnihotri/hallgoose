@@ -30,7 +30,26 @@ jobs:
       - name: Shared policy cases
         run: python -I core/hallgoose/bin/hallgoose selftest --quiet
       - name: Unit tests with required evidence coverage
-        run: python -I tests/run_ci.py
+        run: python -I tests/run_ci.py --group core
+
+  test-cases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Git version
+        run: git --version
+      - name: Keep line endings as committed (a stray CR once broke a guard)
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Slow policy-case subprocess tests
+        run: python -I tests/run_ci.py --group slow
 
   # The phase 3 gate: 7 combinations of harnesses on 2 systems, 14 jobs. Each job installs its
   # combination with the shipped installer, feeds every shared case through each installed
