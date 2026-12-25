@@ -59,6 +59,33 @@ def _first(regex, lines):
     return any(regex.search(l) for l in lines)
 
 
+_PS_SQ = frozenset("'\u2018\u2019\u201a\u201b")
+_PS_DQ = frozenset('"\u201c\u201d\u201e')
+
+
+def _has_unquoted_ps_heredoc(s: str) -> bool:
+    if "--%" in s or "<<" not in s:
+        return False
+    i, n, q = 0, len(s), None
+    while i < n:
+        c = s[i]
+        if q is not None:
+            if (q is _PS_DQ and c == "`") or (c in q and i + 1 < n and s[i + 1] in q):
+                i += 2
+                continue
+            if c in q:
+                q = None
+        elif c == "`":
+            i += 2
+            continue
+        elif c in _PS_SQ or c in _PS_DQ:
+            q = _PS_SQ if c in _PS_SQ else _PS_DQ
+        elif s[i:i + 2] == "<<":
+            return True
+        i += 1
+    return False
+
+
 def _pick_verdict(orig: V.Verdict, lex_verdicts: list[V.Verdict]) -> V.Verdict:
     """Combine the original-text backstop verdict and dialect-lexed verdicts without
     ever relaxing a denial from orig. Concrete mandatory protection hits win over a
@@ -131,7 +158,7 @@ def analyze(command: str, ctx) -> V.Verdict:
                     if v.denied:
                         dialect_verdicts[d].append(v)
             for t in (lx.executable, *lx.substitutions):
-                if d == "powershell" and "<<" in t:
+                if d == "powershell" and _has_unquoted_ps_heredoc(t):
                     bx = lexer.lex(t, "bash")
                     if not bx.ambiguous and "__HG_HD__" in bx.executable:
                         for bt in (bx.executable, *bx.substitutions):

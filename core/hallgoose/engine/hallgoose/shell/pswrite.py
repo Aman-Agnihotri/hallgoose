@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import collections
 import os
+import posixpath
 import re
 
 from . import gitnorm
@@ -50,7 +51,13 @@ LAUNCHERS = {"start", "conhost", "forfiles", "schtasks", "at", "wscript", "cscri
              "invoke-cimmethod", "invoke-wmimethod", "register-scheduledtask",
              "new-scheduledtask", "new-scheduledtaskaction", "new-service",
              "register-objectevent", "register-engineevent", "register-wmievent"}
-INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|pwsh|powershell)(\.exe)?$")
+INTERPRETERS = re.compile(r"^(python[0-9.]*|py|node|nodejs|deno|bun|perl|ruby|php|ts-node|tsx|bash|sh|zsh|dash|ksh|fish|ash|cmd|pwsh|powershell)(\.exe)?$")
+_WRAPPER_VAL_OPTS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "exec": frozenset({"-a"}), "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "nice": frozenset({"-n", "--adjustment"}), "ionice": frozenset({"-c", "-n", "-p", "-P", "-u"}),
+}
 _STDIN_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
 _STDIN_NODE = frozenset({"node", "nodejs", "tsx", "ts-node"})
 _STDIN_PYTHON = re.compile(r"^(python[0-9.]*|py)$")
@@ -60,13 +67,17 @@ _STDIN_OPT_VALS = {
     "node": frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--input-type", "-C", "--conditions", "--tsconfig", "-P", "--project"}),
     "perl": frozenset({"-I"}), "ruby": frozenset({"-I", "-r"}), "php": frozenset({"-c", "-d"}),
 }
+_STDIN_BUNDLE_VAL = {
+    "shell": re.compile(r"^[+-][A-Za-z]+[oO]$"), "python": re.compile(r"^-[A-Za-z]+[WX]$"),
+    "perl": re.compile(r"^-[A-Za-z]+I$"), "ruby": re.compile(r"^-[A-Za-z]+[Ir]$"), "php": re.compile(r"^-[A-Za-z]+[cd]$"),
+}
 _STDIN_INFO_FLAGS = {
     "shell": frozenset({"--version", "--help"}), "python": frozenset({"-V", "--version", "-h", "--help"}),
-    "node": frozenset({"-v", "--version", "-h", "--help", "--test"}), "perl": frozenset({"-v", "-V", "--version", "-h", "--help", "-c"}),
+    "node": frozenset({"-v", "--version", "-h", "--help", "--test"}), "perl": frozenset({"-v", "-V", "--version", "-h", "--help"}),
     "ruby": frozenset({"--version", "-h", "--help"}), "php": frozenset({"-v", "--version", "-h", "--help", "-l"}),
 }
 _DENO_ENV, _DENO_INFO = frozenset({"--env-file"}), frozenset({"-v", "-V", "--version", "-h", "--help"})
-_REDIR = re.compile(r"^([0-6*&]?(?:>>|>\||>))(&(?:[0-9]+|-))?")
+_REDIR = re.compile(r"^((?:[0-9]+|[*&])?(?:>>|>\||>))(&(?:[0-9]+|-))?")
 
 USE_TOOLS = "use the file tools (they are path-checked)"
 
@@ -81,12 +92,9 @@ def tokenize_stmts(s: str):
 
 
 def _tokenize_stmts(s: str):
-    stmts = []
-    cur = []
-    paren_depth = 0
-    after_pipe = False
-    cur_piped = False
-    pipe_chain_start = 0
+    stmts, cur = [], []
+    paren_depth, after_pipe, cur_piped, pipe_chain_start = 0, False, False, 0
+    seen_case, in_dbracket = False, False
 
     def emit(reset_pipe: bool):
         nonlocal cur, after_pipe, cur_piped, pipe_chain_start
@@ -94,11 +102,16 @@ def _tokenize_stmts(s: str):
             stmts.append([cur, cur_piped])
             cur = []
         if reset_pipe:
-            after_pipe = False
-            pipe_chain_start = len(stmts)
+            after_pipe, pipe_chain_start = False, len(stmts)
 
     def add(tok):
-        nonlocal cur_piped, pipe_chain_start
+        nonlocal cur_piped, pipe_chain_start, seen_case, in_dbracket
+        if tok == ("WORD", "case"):
+            seen_case = True
+        elif tok == ("WORD", "[[") and (not cur or (cur[-1][0] == "WORD" and cur[-1][1] in CONTROL_FLOW)):
+            in_dbracket = True
+        elif tok == ("WORD", "]]"):
+            in_dbracket = False
         if not cur:
             cur_piped = after_pipe
             if not after_pipe:
@@ -109,24 +122,26 @@ def _tokenize_stmts(s: str):
     while i < n:
         c = s[i]
         if c in "\r\n;{}":
-            if c in "\r\n{" and not cur and after_pipe:
+            if after_pipe and ((c in "\r\n" and not cur) or (c == "{" and all(k == "WORD" and v in ("!", "time") for k, v in cur))):
+                if c == "{":
+                    cur = []
                 i += 1
                 continue
             emit(True)
             i += 1
             continue
-        if s[i:i + 2] == "|&":
+        if not in_dbracket and s[i:i + 2] == "|&":
             emit(False)
             after_pipe = True
             i += 2
             continue
-        if s[i:i + 2] in ("&&", "||", "$(", "@("):
+        if s[i:i + 2] in ("&&", "||", "$(") or (not in_dbracket and s[i:i + 2] == "@("):
             if s[i:i + 2] in ("$(", "@("):
                 paren_depth += 1
             emit(True)
             i += 2
             continue
-        if c == "|":
+        if not in_dbracket and c == "|":
             emit(False)
             after_pipe = True
             i += 1
@@ -134,18 +149,20 @@ def _tokenize_stmts(s: str):
         if c.isspace():
             i += 1
             continue
-        if c == "(":
+        if not in_dbracket and c == "(":
             paren_depth += 1
             add(("OP", c))
             i += 1
             continue
-        if c == ")":
+        if not in_dbracket and c == ")":
             if paren_depth > 0:
                 paren_depth -= 1
-            else:
+            elif seen_case:
                 cur_piped = False
-                for k in range(pipe_chain_start, len(stmts)):
-                    stmts[k][1] = False
+                if ("WORD", "case") not in cur:
+                    c_idx = next((k for k in range(len(stmts) - 1, pipe_chain_start - 1, -1) if ("WORD", "case") in stmts[k][0]), pipe_chain_start)
+                    for k in range(c_idx, len(stmts)):
+                        stmts[k][1] = False
             add(("OP", c))
             i += 1
             continue
@@ -186,9 +203,15 @@ def _tokenize_stmts(s: str):
         buf = []
         was_quoted = False
         has_unquoted = False
-        while i < n and not s[i].isspace() and s[i] not in ";|&\r\n(){}<>":
-            if s[i:i + 2] in ("$(", "@("):
+        stops = ";&\r\n{}<>" if in_dbracket else ";|&\r\n(){}<>"
+        while i < n and not s[i].isspace() and s[i] not in stops:
+            if s[i:i + 2] == "$(" or (not in_dbracket and s[i:i + 2] == "@("):
                 break
+            if s[i] in ("\\", "`") and i + 1 < n and s[i + 1] in (s[i], "|"):
+                has_unquoted = True
+                buf.append(s[i:i + 2])
+                i += 2
+                continue
             if s[i] in ("'", '"'):
                 was_quoted = True
                 q = s[i]
@@ -413,7 +436,7 @@ def _check_stmt(stmt, raw_cmd, deny, scope, tmp_only, *, piped=False, check_pipe
             queue.append((sub_seq, False))
 
 
-def _parse_head(raw_seq):
+def _parse_head(raw_seq, *, skip_cmd_lookup: bool = False):
     cleaned = [(k, v) for (k, v) in raw_seq if k != "OP"]
     if not cleaned:
         return None, None, []
@@ -447,9 +470,12 @@ def _parse_head(raw_seq):
         if hk == "WORD" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", hv):
             idx0 += 1
             continue
-        hv_unesc = re.sub(r"[`\\]", "", hv).lower() if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
-        if hb in WRAPPERS or (hv_unesc in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc)):
-            if hb == "command" or hv_unesc == "command":
+        hb_noexe = hb[:-4] if hb.endswith(".exe") else hb
+        hv_unesc = _base(re.sub(r"[`\\]", "", hv).lower()) if (hk == "WORD" and ("`" in hv or "\\" in hv)) else ""
+        hv_unesc_noexe = hv_unesc[:-4] if hv_unesc.endswith(".exe") else hv_unesc
+        wname = hb_noexe if hb_noexe in WRAPPERS else (hv_unesc_noexe if hv_unesc_noexe in WRAPPERS and re.fullmatch(r"[a-z][a-z0-9_.-]*", hv_unesc_noexe) else "")
+        if wname:
+            if skip_cmd_lookup and wname == "command":
                 is_lookup = False
                 for _, wv in cleaned[idx0 + 1:]:
                     if wv == "--" or not wv.startswith("-"):
@@ -459,9 +485,13 @@ def _parse_head(raw_seq):
                         break
                 if is_lookup:
                     break
+            val_opts = _WRAPPER_VAL_OPTS.get(wname, ())
             idx0 += 1
             while idx0 < len(cleaned):
                 wv = cleaned[idx0][1]
+                if wv in val_opts:
+                    idx0 += 2
+                    continue
                 if wv.startswith("-") or "=" in wv or re.match(r"^[0-9]+(\.[0-9]+)?[smhd]?$", wv):
                     idx0 += 1
                     continue
@@ -473,17 +503,21 @@ def _parse_head(raw_seq):
     return cleaned[idx0][0], cleaned[idx0][1], cleaned[idx0 + 1:]
 
 
+def _is_stdin_target(p: str | None) -> bool:
+    return p is not None and (posixpath.normpath(p) if p.startswith("/") else p) in _STDIN_TARGETS
+
+
 def _first_pos(vals: list[str], opt_vals: frozenset[str], info: frozenset[str], kind: str = "") -> tuple[int, str | None]:
-    i = 0
+    i, bval = 0, _STDIN_BUNDLE_VAL.get(kind)
     while i < len(vals):
         a = vals[i]
         if a == "--":
             return i + 1, vals[i + 1] if i + 1 < len(vals) else ""
-        if a in info or (kind == "python" and a == "-m"):
+        if a in info or (kind == "python" and a.startswith("-m")):
             return i, None
         if kind == "shell" and re.match(r"^-[A-Za-z]*s[A-Za-z]*$", a):
             return i, ""
-        if a in opt_vals or (kind == "shell" and re.match(r"^-[A-Za-z]+[oO]$", a)):
+        if a in opt_vals or (bval and bval.match(a)):
             i += 2
         elif (a.startswith("-") or (kind == "shell" and a.startswith("+"))) and a != "-":
             i += 1
@@ -493,20 +527,21 @@ def _first_pos(vals: list[str], opt_vals: frozenset[str], info: frozenset[str], 
 
 
 def _needs_stdin_script(head_base: str, args) -> bool:
-    hb, vals = (head_base[:-4] if head_base.endswith(".exe") else head_base), [a for _, a in args]
+    hb, vals = re.sub(r"\.(?:exe|cmd|bat)$", "", head_base), [a for _, a in args]
     if hb == "cmd":
         return vals != ["/?"]
     if hb in ("deno", "bun"):
         i, sub = _first_pos(vals, _DENO_ENV, _DENO_INFO)
-        if sub is None or sub not in ("", "run"):
+        if sub is None:
             return False
-        return sub == "" or _first_pos(vals[i + 1:], _DENO_ENV, frozenset())[1] in _STDIN_TARGETS
+        if sub == "repl" or _is_stdin_target(sub):
+            return True
+        return sub == "run" and _is_stdin_target(_first_pos(vals[i + 1:], _DENO_ENV, frozenset())[1])
     kind = ("shell" if hb in _STDIN_SHELLS else "python" if _STDIN_PYTHON.match(hb)
             else "node" if hb in _STDIN_NODE else hb if hb in ("perl", "ruby", "php") else "")
     if not kind or (kind == "shell" and vals == ["-n"]):
         return False
-    _, pos = _first_pos(vals, _STDIN_OPT_VALS[kind], _STDIN_INFO_FLAGS[kind], kind)
-    return pos is not None and pos in _STDIN_TARGETS
+    return _is_stdin_target(_first_pos(vals, _STDIN_OPT_VALS[kind], _STDIN_INFO_FLAGS[kind], kind)[1])
 
 
 def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only, *, piped=False, check_piped=False):
@@ -548,15 +583,13 @@ def _check_seq(raw_seq, has_rin, raw_cmd, deny, scope, tmp_only, *, piped=False,
         if unesc != head_raw and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", unesc):
             _check_head(unesc, args, has_rin, raw_cmd, deny, scope, tmp_only)
     if check_piped and piped:
-        p_head, p_args = head_raw, args
-        if ("OP", ")") in raw_seq:
-            pk, ph, pa = _parse_head(raw_seq[:raw_seq.index(("OP", ")"))])
-            if pk is None:
-                return
-            p_head = ph[1:] if (pk == "WORD" and len(ph) > 1 and ph[0] in "&." and ph[1] not in "\\/.") else ph
-            p_args = pa
+        p_seq = raw_seq[:raw_seq.index(("OP", ")"))] if ("OP", ")") in raw_seq else raw_seq
+        pk, ph, pa = _parse_head(p_seq, skip_cmd_lookup=True)
+        if pk is None:
+            return
+        p_head = ph[1:] if (pk == "WORD" and len(ph) > 1 and ph[0] in "&." and ph[1] not in "\\/.") else ph
         for cand in (p_head, re.sub(r"[`\\]", "", p_head) if ("`" in p_head or "\\" in p_head) else p_head):
-            if _needs_stdin_script(_base(cand.lower()), p_args):
+            if _needs_stdin_script(_base(cand.lower()), pa):
                 deny("stdin-script", f"piping a script into '{cand}' evades inspection; run the command directly instead.")
 
 
@@ -579,7 +612,7 @@ def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
             if a in ("-c", "-"):
                 deny("inline-interpreter", f"inline python (-c or a script on stdin) is not allowed for any agent; {USE_TOOLS}.")
     if has_rin and INTERPRETERS.match(head_base):
-        deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent.")
+        deny("stdin-script", "feeding a script to an interpreter through stdin evades inspection; not allowed for any agent. Run the command directly instead.")
     hb_noexe = head_base[:-4] if head_base.endswith(".exe") else head_base
     if hb_noexe == "eval":
         deny("eval", "eval evades inspection; not allowed for any agent.")
