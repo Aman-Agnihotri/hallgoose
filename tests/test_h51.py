@@ -374,6 +374,45 @@ class H51SearchPatternMasking(unittest.TestCase):
                     if want_rule is not None:
                         self.assertEqual(v.rule, want_rule, f"{cmd!r} -> {v.to_json()}")
 
+    def test_r3_review_ps_comma_and_leading_rbracket_denied(self):
+        # R3-BLOCK-1: PowerShell comma ',' operator injects options or shifts -Path
+        # R3-BLOCK-2: PowerShell leading ']' token-splitting injects options or leading glob
+        cases = [
+            ("rg 'vercel deploy' ,--pre=sh docs", "cli-deploy"),
+            ("rg 'vercel deploy' ,'--pre=sh' docs", "cli-deploy"),
+            ("rg 'vercel deploy' ,--hostname-bin=sh docs", "cli-deploy"),
+            ("rg 'vercel deploy' ,-z docs", "cli-deploy"),
+            ("git grep -A 1 ,-Osh -e 'git push' docs/a.md", "git-push"),
+            ("git grep -A 1 ,--open-files-in-pager=sh -e 'git push' docs/a.md", "git-push"),
+            ("git grep -A 1 ,--textconv -e 'git push' docs/a.md", "git-push"),
+            ("grep -n 'git push' ,-f docs/a.md", "git-push"),
+            ("Select-String -Path a.txt, 'git push' foo", "git-push"),
+            ("Select-String -InputObject a, 'git push' foo", "git-push"),
+            ("rg 'vercel deploy' ]--pre=sh docs", "cli-deploy"),
+            ("rg 'vercel deploy' ]'--pre=sh' docs", "cli-deploy"),
+            ("rg 'vercel deploy' ]--hostname-bin=sh docs", "cli-deploy"),
+            ("rg 'vercel deploy' ]-z docs", "cli-deploy"),
+            ("rg 'vercel deploy' ]* docs", "cli-deploy"),
+            ("grep -n 'git push' docs/a.md ]-f", "git-push"),
+            ("grep -n 'git push' docs/a.md ]*", "git-push"),
+            ("Select-String -Pattern 'git push' docs/a.md ]-OutVariable ov", "git-push"),
+        ]
+        for cmd, want_rule in cases:
+            for h, tool in self._all_contexts():
+                with self.subTest(cmd=cmd, harness=h, tool=tool):
+                    v = self._decide(cmd, h=h, tool=tool)
+                    self.assertEqual((v.decision, v.rule), ("deny", want_rule), f"{cmd!r} -> {v.to_json()}")
+
+        # Quoted commas and mid-word ']' (e.g. docs/a[0].md) stay allowed
+        for ok_cmd in (
+            "grep -n 'git push, vercel deploy' docs/a.md",
+            "grep -n 'git push' docs/a[0].md",
+        ):
+            for h, tool in self._all_contexts():
+                with self.subTest(ok_cmd=ok_cmd, harness=h, tool=tool):
+                    v = self._decide(ok_cmd, h=h, tool=tool)
+                    self.assertEqual(v.decision, "allow", f"{ok_cmd!r} -> {v.to_json()}")
+
     def test_searchmask_linear_timing_near_max_input(self):
         from hallgoose.shell import searchmask
 
