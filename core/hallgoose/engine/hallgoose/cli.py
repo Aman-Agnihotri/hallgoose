@@ -337,7 +337,13 @@ def main(argv: list[str] | None = None) -> int:
             return checks.ci(a.base, a.head, a.branch, a.policy_dir, a.repo)
         return checks.config(a.root)
     if a.cmd == "selftest":
+        import tempfile
         from .selftest import run_cases
+        folder = tempfile.gettempdir()
+        if "{" in folder or "}" in folder:
+            print(f"Cannot run selftest. The temp path contains braces: {folder}\n"
+                  "Point TMPDIR (TEMP and TMP on Windows) at a plain folder without braces.", file=sys.stderr)
+            return 2
         n, failures = run_cases(Path(a.cases), Path(a.policy_dir), a.quiet)
         for f in failures:
             print(f"  FAIL {f}")

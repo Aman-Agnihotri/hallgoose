@@ -135,7 +135,8 @@ def run_cases(cases_file: Path, policy_dir: Path, quiet: bool = False) -> tuple[
                 if (ev.get("decision"), ev.get("rule", "")) != (v.decision, v.rule):
                     problems.append(f"explain says {ev.get('decision')}/{ev.get('rule')}")
             if problems:
-                failures.append(f"line {c.line} [{c.id}]: {'; '.join(problems)} (reason: {v.reason})")
+                failures.append(f"line {c.line} [{c.id}]: {'; '.join(problems)} "
+                                f"(engine's answer to a test command: {v.reason})")
             elif not quiet:
                 print(f"  ok: {c.id}")
     finally:
