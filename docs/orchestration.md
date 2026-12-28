@@ -97,7 +97,7 @@ If the editor reports a lock after an interruption, close other editors for that
 
 ## Inspect a linked role
 
-Run this from any worktree root in the same clone to find the reviewer and see which live checks remain in T3 Code.
+Run this from any worktree root in the same clone to find the reviewer folder and see which live checks remain in T3 Code. Without `--root`, it can select a sibling folder. It does not prove your session is in that folder.
 
 ```sh
 python -I .hallgoose/bin/hallgoose status --role reviewer --cockpit t3code
@@ -133,7 +133,24 @@ Omitting `--packet` uses the scope name as the packet ID. Without a matching pac
 1. Run `python -I .hallgoose/bin/hallgoose worktree list` to locate each role. Check `python -I .hallgoose/bin/hallgoose doctor` in each directory. Review trust and [verify file and shell hooks](configuration.md#verify-live-hooks) for the sessions you will use.
 2. From each role's worktree, run `python -I .hallgoose/bin/hallgoose launch` to start its interactive CLI. If you open an editor session yourself, choose the correct root and role instructions. Strict mode requires the verified launch path.
 3. Ask the implementer to read `packets/p1.md`, run the specified checks and write the results and exact commit ID to `reports/p1/`. Keep the durable summary in `docs/work/docs.md` alongside the project change.
-4. Give the reviewer the packet ID, base and commit to inspect. The reviewer's detached checkout stays at its starting revision. Use `git rev-parse refs/heads/work/docs` to confirm the tip and `git --no-pager diff --stat origin/main...work/docs` to inspect the proposed change against a current `origin/main`. An uncommitted edit in another directory won't appear here.
+4. Give the reviewer the packet ID, reviewer root, full base and candidate commit IDs, and absolute report path under `reviews/`. A detached reviewer checkout stays at its starting revision even as the feature branch advances.
+
+   In the **fresh reviewer session**, run both checks from the worktree root before reading the diff. **Stop and tell the person** at the first error, mismatch or uncertain result.
+
+   ```sh
+   python -I .hallgoose/bin/hallgoose status --root . --role reviewer --cockpit t3code --json
+   ```
+
+   Exit code 0 only means the inspection finished. In `worktrees[0]`, match `root` and the full `revision` to the reviewer folder and candidate in the brief. Check that `project_access` is `locked`.
+
+   Replace the placeholder with the full report path from the brief. Keep the quotes. This checks permission without writing the file.
+
+   ```sh
+   python -I .hallgoose/bin/hallgoose explain --write "<full report path from the brief>"
+   ```
+
+   Once both checks pass, review the diff between the supplied base and candidate. Uncommitted edits in another worktree won't appear in it.
+
 5. Have the reviewer record findings against the reviewed commit in `reviews/`. Return any changes to the implementer and repeat review on the new commit. A person decides when to push and merge.
 
 ## Carry decisions through a handoff
@@ -145,6 +162,18 @@ Keep the packet's three assignment lines first. Follow them with the objective, 
 Choose direct Git queries for inspection and native file tools for permitted edits before making a call. If Hallgoose denies a call, stop that objective across the team. Report the rule and carry the stop into the handoff. Changing workers or tools does not reopen it. Unrelated approved work may continue.
 
 In the report, distinguish implementation, observation, human acceptance and independent review. Record which revision and working tree each check covered and the exit status of the check itself. A later commit needs fresh evidence. These are workflow instructions. The hooks check individual actions and the exchange checks assignment headers. Neither infers approval or recognizes a reworded task.
+
+### Before calling a packet complete
+
+1. **Confirm the target.** Match the packet ID, scope, branch, objective and acceptance criteria to the latest handoff.
+   Record the full commit IDs for the current comparison base and candidate. Keep the original starting commit separate.
+2. **Check the holds.** Compare the packet's Holds section with the project's decision record and any outstanding stops.
+   If no holds apply, say so. If the section is missing or the records disagree, keep the affected work blocked.
+3. **Open the required files.** In `status --all`, **Reports assigned** means the implementer may write a report. The folder can still be empty.
+   Read the report under `reports/<id>/` and any required independent verdict in `reviews/<id>.md`.
+   Check each file for the right packet, author role and full base and candidate IDs. Verify the commands, working tree and exit codes. Read the verdict and check for unresolved findings.
+4. **Report gaps.** Mark absent or empty files as missing, results for older commits as stale and claims you cannot verify as unknown.
+   List blockers and remaining human actions. Call the packet complete only when every required item matches the target and meets the acceptance criteria.
 
 ## Codex profiles
 
