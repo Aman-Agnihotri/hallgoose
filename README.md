@@ -94,6 +94,11 @@ Keep production credentials out of agent sessions. Require the `guardrails` job 
 
 ## Development
 
-From the Hallgoose checkout, run the [test suite](tests/) with `python -m unittest discover -s tests`. [CI](.github/workflows/ci.yml) also exercises all seven adapter combinations on Windows and Linux.
+Run the [test suite](tests/) with `python -m unittest discover -s tests` from a real Git checkout.
+The installer tests read executable modes from Git's index. A source ZIP has no index.
+[CI](.github/workflows/ci.yml) also exercises all seven adapter combinations on Windows and Linux.
+
+On Windows, `NtCreateDirectoryObject` with `0xC0000022` means Git Bash could not start in the sandbox.
+Treat any other failure as a real failure.
 
 [MIT License](LICENSE) · Aman Agnihotri
