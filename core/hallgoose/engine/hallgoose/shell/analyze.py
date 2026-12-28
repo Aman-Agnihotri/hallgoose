@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 
 from .. import verdict as V
-from . import commands, gitnorm, lexer, messages, pswrite, searchmask, tokens
+from . import commands, gitnorm, lexer, messages, pipedscript, pswrite, searchmask, tokens
 from .messages import ATTRIBUTION as ATTRIBUTION
 
 SEP = r"(?:^|[;&|(){}\s])"
@@ -119,6 +119,16 @@ def analyze(command: str, ctx) -> V.Verdict:
                     v = _analyze_single(sub, ctx, lexed=True)
                     if v.denied:
                         dialect_verdicts[d].append(v)
+
+    # Only the bash view removes heredoc bodies, so when there is one, read its text as every dialect.
+    heredoc = [lx for lx in views if lx.dialect == "bash" and not lx.ambiguous and "__HG_HD__" in lx.executable]
+    for lx in heredoc or views:
+        for text in () if lx.ambiguous else (lx.executable, *lx.substitutions):
+            for d in by_dialect if heredoc else (lx.dialect,):
+                name = pipedscript.find(text, d)
+                if name:
+                    dialect_verdicts[d].append(V.deny("stdin-script", f"piping a script into '{name}' evades inspection; "
+                                                      "run the command directly instead.", V.EVASION))
 
     suppressed_dialects: set[str] = set()
     prefix_verdicts: list[V.Verdict] = []

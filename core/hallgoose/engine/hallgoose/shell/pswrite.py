@@ -16,7 +16,7 @@ import re
 from . import gitnorm
 
 WRAPPERS = {"env", "command", "exec", "nohup", "time", "nice", "ionice",
-            "stdbuf", "timeout", "builtin", "caffeinate", "chronic"}
+            "stdbuf", "timeout", "builtin", "caffeinate", "chronic", "busybox"}
 CONTROL_FLOW = {"if", "then", "else", "elif", "while", "until", "do", "!"}
 _COMPOUND_KW = {"if", "while", "until", "for", "case", "select"}
 _BASH_ARRAY_LHS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=$")
@@ -554,7 +554,7 @@ def _check_head(head_raw, args, has_rin, raw_cmd, deny, scope, tmp_only):
         deny("background-job", "PowerShell Start-ThreadJob background execution is not allowed for any agent.")
     if head_base in ("cmd", "cmd.exe"):
         for _, a in args:
-            if a.lower() in ("/c", "/k", "-c", "-k"):
+            if a.lower() in ("/c", "/k", "//c", "//k", "-c", "-k"):
                 deny("nested-shell", f"nested 'cmd /c' evades path and scope inspection; run commands directly or {USE_TOOLS}.")
     if head in ("invoke-expression", "iex"):
         deny("eval", f"PowerShell Invoke-Expression/iex (eval) is not allowed for any agent; run commands directly or {USE_TOOLS}.")

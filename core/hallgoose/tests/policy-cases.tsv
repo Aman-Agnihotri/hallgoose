@@ -1352,3 +1352,69 @@ h51-r7-deny-grep-cut-sh	standard	docs	shell	grep 'git push' a.md | cut -c1-9 | s
 h51-r7-deny-vercel-pipe-grep	standard	docs	shell	vercel deploy | grep x	deny	cli-deploy
 h51-r7-deny-ps-gc-sls-iex	standard	docs	shell	Get-Content a.md | Select-String 'git push' | iex	deny	git-push
 h51-r7-deny-cut-comma-list	standard	docs	shell	grep -rn 'git push' docs | cut -f1,2	deny	git-push
+h45-deny-echo-pipe-bash	standard	docs	shell	echo 'echo KEY=1 > .env' | bash	deny	stdin-script
+h45-deny-echo-pipe-sh	standard	docs	shell	echo 'echo KEY=1 > .env' | sh	deny	stdin-script
+h45-deny-echo-pipe-bin-bash	standard	docs	shell	echo 'echo KEY=1 > .env' | /bin/bash	deny	stdin-script
+h45-deny-echo-pipe-env-bash	standard	docs	shell	echo 'echo KEY=1 > .env' | env bash	deny	stdin-script
+h45-deny-echo-pipe-amp-bash	standard	docs	shell	echo 'echo KEY=1 > .env' |& bash	deny	stdin-script
+h45-deny-cat-bash-s-foo	standard	docs	shell	cat s.sh | bash -s foo	deny	stdin-script
+h45-deny-cat-bash-dash	standard	docs	shell	cat s.sh | bash -	deny	stdin-script
+h45-deny-cat-bash-dev-stdin	standard	docs	shell	cat s.sh | bash /dev/stdin	deny	stdin-script
+h45-deny-cat-bash-e	standard	docs	shell	cat s.sh | bash -e	deny	stdin-script
+h45-deny-base64-pipe-bash	standard	docs	shell	echo ZWNobw== | base64 -d | bash	deny	stdin-script
+h45-deny-pipe-python3	standard	docs	shell	echo x | python3	deny	stdin-script
+h45-deny-pipe-python3-w	standard	docs	shell	echo x | python3 -W ignore	deny	stdin-script
+h45-deny-pipe-node	standard	docs	shell	cat s.js | node	deny	stdin-script
+h45-deny-pipe-node-dash	standard	docs	shell	cat s.js | node -	deny	stdin-script
+h45-deny-pipe-node-r	standard	docs	shell	cat s.js | node -r ./p.js	deny	stdin-script
+h45-deny-pipe-tsx	standard	docs	shell	cat s.js | tsx	deny	stdin-script
+h45-deny-ps-string-pipe-bash	standard	docs	shell	'echo x > .env' | bash	deny	stdin-script
+h45-deny-pipe-cmd	standard	docs	shell	echo x | cmd	deny	stdin-script
+h45-deny-pipe-fish	standard	docs	shell	echo x | fish	deny	stdin-script
+h45-deny-pipe-ash	standard	docs	shell	echo x | ash	deny	stdin-script
+h45-deny-pipe-deno	standard	docs	shell	echo x | deno	deny	stdin-script
+h45-deny-pipe-deno-run-dash	standard	docs	shell	echo x | deno run -	deny	stdin-script
+h45-deny-pipe-bun	standard	docs	shell	echo x | bun	deny	stdin-script
+h45-deny-pipe-bun-run-dash	standard	docs	shell	echo x | bun run -	deny	stdin-script
+h45-deny-cmd-double-slash-c	standard	docs	shell	cmd //c 'echo KEY=1 > .env'	deny	nested-shell
+h45-deny-cmd-double-slash-k	standard	docs	shell	cmd //k 'echo hi'	deny	nested-shell
+h45-deny-busybox-rm-env	standard	docs	shell	busybox rm .env	deny	secret-file
+h45-deny-busybox-sh-c	standard	docs	shell	busybox sh -c 'echo hi'	deny	nested-shell
+h45-deny-subshell-and-pipe-bash	standard	docs	shell	(cd docs && cat s.sh | bash)	deny	stdin-script
+h45-deny-subshell-pipe-and-echo	standard	docs	shell	(cat s.sh | bash) && echo ok	deny	stdin-script
+h45-deny-if-subshell-pipe-bash	standard	docs	shell	if (cat s.sh | bash); then echo; fi	deny	stdin-script
+h45-deny-diff-procsub-pipe-bash	standard	docs	shell	diff <(cat s.sh | bash) x	deny	stdin-script
+h45-deny-cmdsub-assign-pipe-bash	standard	docs	shell	x=$(cat s.sh | bash)	deny	stdin-script
+h45-deny-cmdsub-dquote-pipe-bash	standard	docs	shell	echo "$(cat s.sh | bash)"	deny	stdin-script
+h45-deny-pipe-bash-redir-tmp	standard	docs	shell	cat s.sh | bash > /tmp/out 2>&1	deny	stdin-script
+h45-deny-pipe-bash-redir-null	standard	docs	shell	cat s.sh | bash 2>/dev/null	deny	stdin-script
+h45-deny-pipe-envassign-bash	standard	docs	shell	echo x | FOO=1 bash	deny	stdin-script
+h45-deny-pipe-timeout-bash	standard	docs	shell	echo x | timeout 5 bash	deny	stdin-script
+h45-deny-pipe-group-paren-bash	standard	docs	shell	echo x | (bash)	deny	stdin-script
+h45-deny-pipe-group-brace-bash	standard	docs	shell	echo x | { bash; }	deny	stdin-script
+h45-allow-command-v-node	standard	docs	shell	command -v node	allow	-
+h45-allow-bash-script	standard	docs	shell	bash scripts/x.sh	allow	-
+h45-allow-bash-eo-pipefail	standard	docs	shell	bash -eo pipefail scripts/x.sh	allow	-
+h45-allow-pipe-bash-script	standard	docs	shell	cat a | bash scripts/x.sh	allow	-
+h45-allow-pipe-bash-n-only	standard	docs	shell	git show HEAD:scripts/h.sh | bash -n	allow	-
+h45-allow-node-test	standard	docs	shell	node --test	allow	-
+h45-allow-node-version	standard	docs	shell	node -v	allow	-
+h45-allow-python-version	standard	docs	shell	python3 --version	allow	-
+h45-allow-python-m-pytest	standard	docs	shell	python3 -m pytest	allow	-
+h45-allow-pipe-python-m-json	standard	docs	shell	cat a.json | python3 -m json.tool	allow	-
+h45-allow-pipe-node-script	standard	docs	shell	cat a.json | node s.js	allow	-
+h45-allow-pipe-node-env-file	standard	docs	shell	cat a.json | node --env-file .env s.js	allow	-
+h45-allow-subshell-pipe-node-script	standard	docs	shell	(cat a.json | node s.js)	allow	-
+h45-allow-pipe-subshell-bash-script	standard	docs	shell	cat a | (bash scripts/x.sh)	allow	-
+h45-allow-pipe-while-read-node	standard	docs	shell	cat a | while read f; do node s.js "$f"; done	allow	-
+h45-allow-pipe-deno-fmt	standard	docs	shell	cat a.ts | deno fmt -	allow	-
+h45-allow-pipe-perl-x-script	standard	docs	shell	cat a | perl -x s.pl	allow	-
+h45-allow-busybox-ls	standard	docs	shell	busybox ls	allow	-
+h45-allow-docker-exec-bash	standard	docs	shell	docker exec -i db bash	allow	-
+h45-allow-pipe-docker-exec-bash	standard	docs	shell	echo x | docker exec -i db bash	allow	-
+h45-allow-which-bash-cat	standard	docs	shell	which bash | cat	allow	-
+h45-allow-ps-grep-node	standard	docs	shell	ps aux | grep node	allow	-
+h45-allow-grep-pipe-bash	standard	docs	shell	grep -n '| bash' docs/a.md	allow	-
+h45-allow-for-bash-sh	standard	docs	shell	for s in bash sh; do echo $s; done	allow	-
+h45-allow-case-two-names	standard	docs	shell	case $x in bash|sh) echo hi;; esac	allow	-
+h45-allow-case-three-names	standard	docs	shell	case $x in bash|sh|zsh) echo hi;; esac	allow	-
