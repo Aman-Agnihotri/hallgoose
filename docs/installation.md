@@ -79,6 +79,15 @@ python -I .hallgoose/bin/hallgoose policy status
 python -I .hallgoose/bin/hallgoose policy diff
 ```
 
+By default, `selftest` runs the standard cases against your project's policy. Custom rules can cause some cases to fail.
+To check the installed engine against the shipped policy, run the following from the project root.
+
+```sh
+python -I .hallgoose/bin/hallgoose selftest --policy-dir .hallgoose/defaults --quiet
+```
+
+Treat any failure in this run as a real problem. A pass does not test your project's own rules. Use `explain` for a specific decision and a [live canary](configuration.md#run-a-canary) to check the hook.
+
 Review the changes, especially new human-only rules. Merge what your project needs. Then record the decision for each relevant file, for example `python -I .hallgoose/bin/hallgoose policy acknowledge config.toml`. Acknowledgment clears the pending notice. It does not merge the upstream changes. Pending changes persist across upgrades until reviewed.
 
 ### What removal preserves
