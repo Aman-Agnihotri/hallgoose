@@ -292,13 +292,15 @@ class StopStep(ProjectTest):
 
     def test_project_check_reserves_time_for_cleanup(self):
         from hallgoose import project
-        with patch.object(project.subprocess, "Popen") as popen:
+        # A fixed clock: two real readings in one tick can differ from the budget by a rounding error.
+        with patch.object(project.subprocess, "Popen") as popen, \
+                patch.object(project.time, "monotonic", return_value=100.0):
             with project.stop_budget(5), self.assertRaises(subprocess.TimeoutExpired):
                 project.run(".", "bash", "script", [], timeout=30)
             popen.assert_not_called()
             with project.stop_budget(20):
                 project.run(".", "bash", "script", [], timeout=30)
-            self.assertLessEqual(popen.return_value.wait.call_args.kwargs["timeout"], 14)
+            self.assertEqual(popen.return_value.wait.call_args.kwargs["timeout"], 14)
             project.run(".", "bash", "script", [], timeout=30)
             popen.return_value.wait.assert_called_with(timeout=30)
 
