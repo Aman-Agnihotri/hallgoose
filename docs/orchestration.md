@@ -143,10 +143,10 @@ Omitting `--packet` uses the scope name as the packet ID. Without a matching pac
 
    Exit code 0 only means the inspection finished. In `worktrees[0]`, match `root` and the full `revision` to the reviewer folder and candidate in the brief. Check that `project_access` is `locked`.
 
-   Set `reviewFile` to the absolute report path from the brief. Check permission without writing the file.
+   Replace the placeholder with the full report path from the brief. Keep the quotes. This checks permission without writing the file.
 
    ```sh
-   python -I .hallgoose/bin/hallgoose explain --write "$reviewFile"
+   python -I .hallgoose/bin/hallgoose explain --write "<full report path from the brief>"
    ```
 
    Once both checks pass, review the diff between the supplied base and candidate. Uncommitted edits in another worktree won't appear in it.
@@ -162,6 +162,18 @@ Keep the packet's three assignment lines first. Follow them with the objective, 
 Choose direct Git queries for inspection and native file tools for permitted edits before making a call. If Hallgoose denies a call, stop that objective across the team. Report the rule and carry the stop into the handoff. Changing workers or tools does not reopen it. Unrelated approved work may continue.
 
 In the report, distinguish implementation, observation, human acceptance and independent review. Record which revision and working tree each check covered and the exit status of the check itself. A later commit needs fresh evidence. These are workflow instructions. The hooks check individual actions and the exchange checks assignment headers. Neither infers approval or recognizes a reworded task.
+
+### Before calling a packet complete
+
+1. **Confirm the target.** Match the packet ID, scope, branch, objective and acceptance criteria to the latest handoff.
+   Record the full commit IDs for the current comparison base and candidate. Keep the original starting commit separate.
+2. **Check the holds.** Compare the packet's Holds section with the project's decision record and any outstanding stops.
+   If no holds apply, say so. If the section is missing or the records disagree, keep the affected work blocked.
+3. **Open the required files.** In `status --all`, **Reports assigned** means the implementer may write a report. The folder can still be empty.
+   Read the report under `reports/<id>/` and any required independent verdict in `reviews/<id>.md`.
+   Check each file for the right packet, author role and full base and candidate IDs. Verify the commands, working tree and exit codes. Read the verdict and check for unresolved findings.
+4. **Report gaps.** Mark absent or empty files as missing, results for older commits as stale and claims you cannot verify as unknown.
+   List blockers and remaining human actions. Call the packet complete only when every required item matches the target and meets the acceptance criteria.
 
 ## Codex profiles
 
