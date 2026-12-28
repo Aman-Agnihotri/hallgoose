@@ -94,6 +94,13 @@ class Status(unittest.TestCase):
         self.assertFalse(Path(project.home, "exchange").exists())
         self.assertFalse(Path(project.home, "canary").exists())
 
+    def test_canary_prompt_escapes_root(self):
+        root = str(self.root / "folder\nmore\r\x1b[31m\u2028end")
+        for kind in canary.KINDS:
+            prompt = canary.operation_prompt(kind, "terminal", root)
+            self.assertIn(r"folder\nmore\r\x1b[31m\u2028end", prompt)
+            self.assertNotIn(root, prompt)
+
     def test_mixed_cockpits_then_complete_then_stale(self):
         args = ("--harness", "claude", "--cockpit", "t3code", "--require", "canary")
         def read(code):
@@ -102,6 +109,8 @@ class Status(unittest.TestCase):
             return data["worktrees"][0]
         row = read(1)
         self.assertEqual(row["next"], "verify_write")
+        self.assertIn(str(self.root), row["prompt"])
+        self.assertIn("stop and report", row["prompt"].lower())
         self.assertIn("native file-writing tool", row["prompt"])
         self.assertNotIn("echo honk", row["prompt"])
         r = self.record(self.root)
@@ -109,6 +118,8 @@ class Status(unittest.TestCase):
         self.receipt(self.root, "claude", data)
         row = read(1)
         self.assertEqual(row["next"], "verify_shell")
+        self.assertIn(str(self.root), row["prompt"])
+        self.assertIn("stop and report", row["prompt"].lower())
         self.assertIn("echo honk > .hallgoose/.canary.t3code\n", row["prompt"])
         self.assertNotIn("file-writing", row["prompt"])
         self.assertEqual(self.command(*args[:-2])["worktrees"][0]["checks"][1]["evidence"], "missing")

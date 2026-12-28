@@ -453,7 +453,7 @@ def _canary_row(root: str, h: str, kinds_claimed: list[str]) -> tuple[Row, dict]
     if partial:
         return Row("canary", "Live canary", UNVERIFIED, f"not every claimed tool was tried{tail}"), fresh
     return Row("canary", "Live canary", UNVERIFIED,
-               "not run in this worktree yet: 'hallgoose doctor --canary --cockpit <name>' prints the prompt"), fresh
+               "not run in this worktree yet: 'hallgoose doctor --canary --cockpit <name>' prints the prompts"), fresh
 
 
 def claude_hooks(root: str) -> tuple[str, str, str]:
@@ -867,13 +867,14 @@ def canary_text(root: str, harnesses: list[str], label: str = "") -> str:
     name = label or canary.UNLABELLED
     lines = ["", "  hallgoose canary: proves each harness really runs the hook, in the cockpit you use.", "",
              f"  Cockpit: {name}" + ("" if label else " (name it: 'doctor --canary --cockpit terminal', 't3code', 'vscode', ...)"),
-             "  Start each harness in this worktree from that cockpit, paste its prompt, then run",
-             "  'hallgoose doctor' again. Only a deny by the canary rule leaves a receipt, kept for this",
-             "  worktree and cockpit, and it counts until the hook changes. The cockpit name is the one you",
-             "  chose here; doctor cannot prove which program started the harness.", ""]
+             "  Send the write prompt first. Check the first result for a [canary] denial.",
+             "  Only then send the shell prompt as a separate message. Run this command again",
+             "  to check both receipts. They count for this worktree until the hook changes.",
+             "  You supply the cockpit name. Doctor cannot prove which program started the harness.", ""]
     for h in harnesses:
-        lines.append(f"  {LABELS[h]}:")
-        lines.append(f"    {canary.prompt(h, label)}")
+        for kind in canary.KINDS:
+            lines.extend([f"  {LABELS[h]} {kind} prompt", canary.operation_prompt(kind, label, root), ""])
+        lines.append(f"  {LABELS[h]} receipts")
         got = canary.receipts(root, h).get(name, {})
         fp = canary.fingerprint(root, h)
         for k in canary.KINDS:
@@ -887,7 +888,11 @@ def canary_text(root: str, harnesses: list[str], label: str = "") -> str:
 
 
 def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show_canary: bool = False,
-        ascii_only: bool | None = None, self_test_hooks: bool = True, cockpit: str = "", verify_sandbox: bool = False) -> int:
+        ascii_only: bool | None = None, self_test_hooks: bool = True, cockpit: str | None = None, verify_sandbox: bool = False) -> int:
+    if json_out and (show_canary or cockpit is not None):
+        print("Canary prompts are text only. Use status --harness NAME --cockpit NAME --require canary --json",
+              file=sys.stderr)
+        return 2
     root = os.path.abspath(root_arg or os.getcwd())
     top = _git(root, "rev-parse", "--show-toplevel")
     if top:
@@ -906,7 +911,7 @@ def run(root_arg: str | None, json_out: bool = False, remote: bool = False, show
         print(f"ERROR: a cockpit name is 1 to 32 lowercase letters, digits or '-' (got '{cockpit}')")
         return 2
     if show_canary or cockpit:
-        sys.stdout.write(canary_text(root, harnesses, cockpit))
+        sys.stdout.write(canary_text(root, harnesses, cockpit or ""))
         return 0
     pol = load_policy(Path(root) / ".hallgoose")
     state = load_state(root)

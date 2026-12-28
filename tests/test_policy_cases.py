@@ -2,11 +2,42 @@
 
 import json
 import unittest
+from pathlib import Path
 
 from helpers import CORE, Project
 from hallgoose import selftest
 
 CASES = CORE / "hallgoose" / "tests" / "policy-cases.tsv"
+
+
+class SelftestCommand(unittest.TestCase):
+    def setUp(self):
+        self.p = Project(git_init=False)
+        self.addCleanup(self.p.close)
+        self.cases = Path(self.p.tmp) / "sample.tsv"
+
+    def test_brace_in_temp_path_stops_before_first_case(self):
+        self.cases.write_text("first\tstandard\tdocs\twrite\tREADME.md\tallow\t-\n", encoding="utf-8")
+        for brace in "{}":
+            with self.subTest(brace=brace):
+                folder = self.cases.parent / ("temp" + brace)
+                folder.mkdir()
+                env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(folder))
+                p = self.p.bin("selftest", "--cases", str(self.cases), env=env)
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                output = p.stdout + p.stderr
+                for part in (str(folder), "TMPDIR", "TEMP", "TMP ", "plain folder"):
+                    self.assertIn(part, output)
+                self.assertNotIn("ok: first", output)
+                self.assertNotIn("[first]", output)
+                self.assertNotIn("passed", output)
+
+    def test_failure_labels_the_engine_answer(self):
+        self.cases.write_text("sample\tstandard\tdocs\tshell\tgit status\tdeny\t-\n", encoding="utf-8")
+        p = self.p.bin("selftest", "--cases", str(self.cases), "--quiet")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("[sample]", p.stdout)
+        self.assertIn("engine's answer to a test command", p.stdout)
 
 
 class PolicyCases(unittest.TestCase):

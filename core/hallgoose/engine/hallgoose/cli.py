@@ -266,9 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--root", help="project root (default: the current directory)")
     d.add_argument("--json", action="store_true", help="the same result as JSON")
     d.add_argument("--remote", action="store_true", help="also check branch protection and code-owner review on GitHub")
-    d.add_argument("--canary", action="store_true", help="print the canary prompt for each harness and its receipts")
-    d.add_argument("--cockpit", default="", metavar="NAME",
-                   help="the cockpit you will paste the canary prompt into (terminal, t3code, vscode...); implies --canary")
+    d.add_argument("--canary", action="store_true", help="print two canary prompts per harness and its receipts")
+    d.add_argument("--cockpit", metavar="NAME",
+                   help="where you will send the prompts (terminal, t3code, vscode...). Implies --canary")
     d.add_argument("--ascii", action="store_true", help="plain-text markers (+ ? ! -) instead of symbols")
     d.add_argument("--no-hook-run", action="store_true", help="do not run the installed hook commands")
     d.add_argument("--verify-sandbox", action="store_true", help="verify this Codex profile with live sandbox probes")
@@ -337,7 +337,13 @@ def main(argv: list[str] | None = None) -> int:
             return checks.ci(a.base, a.head, a.branch, a.policy_dir, a.repo)
         return checks.config(a.root)
     if a.cmd == "selftest":
+        import tempfile
         from .selftest import run_cases
+        folder = tempfile.gettempdir()
+        if "{" in folder or "}" in folder:
+            print(f"Cannot run selftest. The temp path contains braces: {folder}\n"
+                  "Point TMPDIR (TEMP and TMP on Windows) at a plain folder without braces.", file=sys.stderr)
+            return 2
         n, failures = run_cases(Path(a.cases), Path(a.policy_dir), a.quiet)
         for f in failures:
             print(f"  FAIL {f}")
