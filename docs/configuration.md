@@ -303,8 +303,11 @@ Normal `doctor` exits 1 for actionable problems. Known gaps can remain even with
 python -I .hallgoose/bin/hallgoose doctor --canary --cockpit terminal
 ```
 
-3. Use the printed prompt for your agent. It requests a file-tool write and a shell write to a reserved canary path. If your agent stops after the first denial, give the other check as a separate, explicitly authorized request. Never retry a denied operation another way.
-4. Run the same doctor command again. Look for both `write: verified` and `shell: verified` under the selected agent. The prompt command can exit 0 even with no receipts.
+3. Check the absolute worktree root in both prompts for your agent. If the session is elsewhere, stop and report the mismatch. Send only the **write** prompt first.
+4. Check the first result for a `[canary]` denial. Only then send the **shell** prompt as a separate message. If the agent stopped after the first denial, explicitly authorize this second check in that message. Never retry a denied operation another way.
+5. Run the same doctor command again. Look for both `write: verified` and `shell: verified` under the selected agent. The prompt command can exit 0 even with no receipts.
+
+For [JSON evidence](#use-status-in-a-script), use `status --harness NAME --cockpit NAME --require canary --json` with your harness and label. Combining `doctor --json` with `--canary` or `--cockpit` exits 2.
 
 **The expected result is a denial ending in `[canary]`.** A refusal before calling a tool, an unrelated permission error or a generic hook failure leaves the check unverified. If the write succeeds, stop using that session for project work and inspect the root, trust and hook configuration.
 

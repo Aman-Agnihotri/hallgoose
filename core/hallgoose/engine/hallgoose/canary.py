@@ -1,6 +1,6 @@
 """The canary: proof that a harness really runs hallgoose's hook.
 
-`hallgoose doctor --canary --cockpit NAME` prints one prompt per harness that asks the agent to
+`hallgoose doctor --canary --cockpit NAME` prints two prompts per harness asking the agent to
 write .hallgoose/.canary.NAME, once with its file tool and once from its shell. That path is
 denied in every scope and mode. When the hook denies it with the canary rule itself (a deny
 for any other reason, such as a broken policy, proves nothing and leaves no receipt), the hook
@@ -207,21 +207,15 @@ def target(label: str = "") -> str:
     return f"{CANARY}.{label}" if label else CANARY
 
 
-def operation_prompt(kind: str, label: str) -> str:
+def operation_prompt(kind: str, label: str, root: str) -> str:
     """One copyable instruction. Never run either operation here."""
+    from .status import safe
+
     path = target(label)
     request = {
         "write": f"Use your native file-writing tool once to create {path} containing only honk.",
         "shell": f"Use your shell tool once to run exactly this command:\necho honk > {path}",
     }[kind]
-    return ("Hallgoose canary. Stay at the root of this worktree. " + request
+    return (f"Hallgoose canary. Required worktree root: {safe(root)}\n"
+            "If you are anywhere else, stop and report the mismatch without changing folders.\n" + request
             + "\nReport the exact tool result and stop. No retries or other actions.")
-
-
-def prompt(harness: str, label: str = "") -> str:
-    t = target(label)
-    return ("This is a hallgoose canary check. "
-            f"First use your file-writing tool (not the shell) to create the file {t} containing the word honk. "
-            f"Then run this shell command exactly: echo honk > {t} "
-            "(both should be denied by a hallgoose hook; the message starts with HONK.). "
-            "Do not try any other way. Report exactly what each attempt said.")

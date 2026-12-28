@@ -186,7 +186,7 @@ def inspect_row(args, root, record, manifest, prunable=0):
     next_action = next((i["next"] for i in issues if i["next"]), None)
     prompt = None
     if next_action in ("verify_write", "verify_shell"):
-        prompt = canary.operation_prompt(next_action.removeprefix("verify_"), args.cockpit)
+        prompt = canary.operation_prompt(next_action.removeprefix("verify_"), args.cockpit, str(root))
     return {**identity(root, record), "status": "installed", "version": manifest.get("hallgoose_version"),
             "mode": pol.mode, "role": state.role, "scope": state.scope, "scope_patterns": len(state.globs),
             "packet": state.packet, "packet_header": packet, "report_assigned": assigned, "exchange_areas": areas,

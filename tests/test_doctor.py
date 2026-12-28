@@ -64,6 +64,31 @@ class DoctorTest(unittest.TestCase):
 
 
 class Matrix(DoctorTest):
+    def test_canary_separate_prompts_per_harness(self):
+        p = self.p.bin("doctor", "--canary", "--cockpit", "terminal", env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("separate message", p.stdout)
+        self.assertIn("check the first result", p.stdout.lower())
+        prompts = p.stdout.split("Hallgoose canary.")[1:]
+        self.assertEqual(len(prompts), 2 * len(self.harnesses))
+        for write, shell in zip(prompts[::2], prompts[1::2]):
+            for prompt in (write, shell):
+                self.assertIn(str(Path(self.p.root).resolve()), prompt)
+                self.assertIn("stop and report", prompt.lower())
+                self.assertIn(".hallgoose/.canary.terminal", prompt)
+            self.assertIn("native file-writing tool", write)
+            self.assertNotIn("echo honk", write)
+            self.assertIn("echo honk > .hallgoose/.canary.terminal\n", shell)
+            self.assertNotIn("file-writing", shell)
+
+    def test_canary_rejects_json(self):
+        for args in (("--canary",), ("--cockpit", "terminal"), ("--cockpit", "")):
+            with self.subTest(args=args):
+                p = self.p.bin("doctor", "--json", *args, env=self.env)
+                self.assertEqual(p.returncode, 2)
+                self.assertEqual(p.stdout, "")
+                self.assertIn("status --harness NAME --cockpit NAME --require canary --json", p.stderr)
+
     def test_fresh_install_needs_trust(self):
         report, p = self.doctor()
         self.assertEqual(p.returncode, 1, p.stdout)
@@ -312,7 +337,7 @@ class ClaudeChecks(DoctorTest):
         self.assertIn("write: not run", p.stdout)
         p = self.p.bin("doctor", "--cockpit", "t3code", env=self.env)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("echo honk > .hallgoose/.canary.t3code ", p.stdout)
+        self.assertIn("echo honk > .hallgoose/.canary.t3code\n", p.stdout)
         self.assertEqual(self.p.bin("doctor", "--cockpit", "T3 Code", env=self.env).returncode, 2)
 
     def canary_calls(self, root, target, kinds=("write", "shell")):
