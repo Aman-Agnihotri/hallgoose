@@ -1,104 +1,168 @@
-# ![Hallgoose](docs/hallgoose.svg)
+<p align="center"><strong>Guardrails for coding agents. Give them the files for the job. Keep the publish button.</strong></p>
 
-**Choose what coding agents can edit. Keep publishing in human hands.**
+<p align="center">
+  <a href="#put-a-goose-in-the-repo">Quick start</a> ·
+  <a href="#what-gets-checked-and-when">How it works</a> ·
+  <a href="#guides">Documentation</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-Hallgoose applies one set of repository rules to **Claude Code**, **Codex** and **Antigravity**. Define which files an agent can change, reserve actions like pushing and deploying for people, and see why a tool call was blocked.
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/head-dark.svg">
+  <img width="100%" src="docs/art/head.svg" alt="Hallgoose">
+</picture>
+</h1>
 
-[Quick start](#install) · [Configuration](docs/configuration.md) · [Multi-agent workflows](docs/orchestration.md) · [Architecture](docs/architecture.md)
+## The agent finished the patch. Then it tried to push.
 
-## What a guardrail looks like
-
-Suppose you ask an agent to update your documentation. You give it a scope called `docs` that covers `docs/**` and `README.md`. It can edit the guide. If it tries to change authentication code, Hallgoose can stop the write before it happens.
-
-You can preview the same decision without running an agent or writing the file.
-
-```console
-$ python -I .hallgoose/bin/hallgoose explain --write src/auth.py
-HONK. Write denied.
-  Active scope    docs
-  Requested       src/auth.py
-  Rule            outside-scope
-  Policy          .hallgoose/scopes/docs.txt
-  Reason          write target 'src/auth.py' is outside the write scope 'docs'.
-                  Stop and report this; do not retry it another way.
+```sh
+python -I .hallgoose/bin/hallgoose explain --command "git push origin main"
 ```
 
-The same scope follows the worktree when you switch agents. A request to push the branch still hits the human-only `git-push` rule.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/honk-dark.svg">
+  <img width="100%" src="docs/art/honk.svg" alt="HONK">
+</picture>
 
-## How it works
+```text
+HONK. Human-only action.
+  Rule            git-push
+```
 
-| When | What Hallgoose checks |
-| --- | --- |
-| **Before a tool runs** | Agent hooks send file paths, shell commands and supported MCP calls to a shared Python engine. |
-| **Before a commit** | Git hooks check staged paths, the active scope, branch, secrets and commit message. |
-| **On a pull request** | GitHub Actions uses the base branch’s checker and policy. Once installed on the base, changing the rules in a PR cannot relax the checks for that same PR. |
+**That's the handoff.** The agent can prepare a commit. A person decides when to push.
 
-The engine uses the Python standard library. The policy lives in your repository, so your team can review changes to it like code.
+Hallgoose checks what coding agents try to do before they do it.
 
-## Install
+<sub>Shortened output. <code>explain</code> checks the command without running it.</sub>
 
-You’ll need **Git**, **Python 3.11+** and **Bash**. On Windows, use Git Bash. Choose any combination of `claude`, `codex` and `antigravity`.
+<p align="center">
+  <a href="https://github.com/Aman-Agnihotri/hallgoose/actions/workflows/ci.yml"><img src="https://github.com/Aman-Agnihotri/hallgoose/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776ab" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-555" alt="Tested on Windows and Linux">
+</p>
 
-Clone Hallgoose alongside your project. From the Hallgoose checkout, you can run the policy suite before installing anything.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/bend-dark.svg">
+  <img width="100%" src="docs/art/bend.svg" alt="The neck curves to the left.">
+</picture>
+
+## What gets blocked?
+
+- **Stick to the brief.** A scope lists the files a task may change. In standard mode, one file outside it blocks the whole patch. No scope lets an agent write `.env`.
+- **Hands off the release.** Only people push, merge, rewrite history, deploy or publish.
+- **Read the reason.** A HONK names the rule. Test it with `explain`.
+
+## Three agents. One policy.
+
+| Agent | Tool hooks | Subagents |
+| --- | --- | --- |
+| Claude Code | File edits, shell, MCP | Approved types |
+| Codex | File edits, shell, MCP | Blocked |
+| Antigravity | File edits, shell, MCP | Target checked before launch |
+
+[Adapter limits](docs/architecture.md#adapter-boundaries) · [Project policy](docs/configuration.md#project-policy)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/loop-dark.svg">
+  <img width="100%" src="docs/art/loop.svg" alt="The neck forms a loop.">
+</picture>
+
+## Put a goose in the repo
+
+**Git, Python 3.11+ and Bash.** Git Bash on Windows. No extra Python packages.
+
+Use a clean checkout with at least one commit. [Already have hooks or agent settings?](docs/installation.md#existing-files)
+
+**First, next door.** Clone Hallgoose beside your project.
 
 ```sh
 git clone https://github.com/Aman-Agnihotri/hallgoose.git
-cd hallgoose
-python -I core/hallgoose/bin/hallgoose selftest --quiet
 ```
 
-From the **root of the project you want to protect**, preview the installation. This example selects Claude Code and Codex.
+**In your project root.** Preview the install for any mix of `claude`, `codex` and `antigravity`.
 
 ```sh
 python -I ../hallgoose/installer/hallgoose install --harness claude,codex --dry-run
 ```
 
-Review the proposed files and Git hook settings. If they look right, install and inspect the result.
+**Happy with the plan?** Install and check.
 
 ```sh
 python -I ../hallgoose/installer/hallgoose install --harness claude,codex
 python -I .hallgoose/bin/hallgoose doctor
 ```
 
-A fresh install starts **locked**. In standard mode, guarded project writes stay blocked until you activate a scope.
+Project writes start locked. [Use `tooling` for the first commit](docs/installation.md#before-the-first-commit). [Check the live hooks](docs/configuration.md#verify-live-hooks).
 
-1. [Finish setup](docs/installation.md#before-the-first-commit) and review the generated hooks and policy.
-2. [Verify the hooks](docs/configuration.md#verify-live-hooks) in the terminal or editor you actually use.
-3. [Create a scope](docs/configuration.md#create-a-scope) and test its limits with `explain`.
+## Set a scope
 
-Already using Git hooks or agent settings? See [existing installations and upgrades](docs/installation.md) before adopting any files.
+Docs only? [Create `.hallgoose/scopes/docs.txt`](docs/configuration.md#create-a-scope).
 
-## Optional orchestration
-
-Start with a single checkout. When you want independent planning, implementation and review, [set up a multi-agent workflow](docs/orchestration.md). Each role gets its own Git worktree and shares a directory for plans, reports and reviews. You choose the model for each role and start the sessions yourself.
-
-Open the [project dashboard](docs/orchestration.md#project-dashboard) from any linked worktree. Compare the reviewer’s commit with the implementer’s, find missing hook checks and [edit your model choices](docs/orchestration.md#edit-personal-models) without changing team defaults.
-
-```sh
-python -I .hallgoose/bin/hallgoose dashboard --cockpit terminal
+```text
+docs/**
+README.md
 ```
 
-Use the arrow keys to select a worktree, **Enter** for details and **E** for settings. Add `--read-only` to browse without editing or `--plain` for numbered prompts.
+Merge it into the base branch. Only people [set and clear scopes](docs/configuration.md#start-and-finish-a-task).
 
-## What to verify
+<details>
+<summary>What did the goose see?</summary>
 
-To see which live checks are still missing, [inspect saved canary results](docs/configuration.md#inspect-saved-canary-results) from an installed project. This example checks Claude Code in a terminal without starting an agent.
+With `docs` active in standard mode, the guide edit passes. A typo in `src/auth.py` is still a change to `src/auth.py`.
 
-```sh
-python -I .hallgoose/bin/hallgoose status --harness claude --cockpit terminal
+```console
+$ python -I .hallgoose/bin/hallgoose explain --write docs/guide.md
+Allowed.
+
+$ python -I .hallgoose/bin/hallgoose explain --write src/auth.py
+HONK. Write denied.
+  Active scope    docs
+  Rule            outside-scope
+  Reason          write target 'src/auth.py' is outside the write scope 'docs'.
 ```
 
-Hallgoose helps prevent mistakes. It cannot intercept a tool call if the agent never loads its hook. A successful canary verifies the tested tool path in that worktree. Sandbox isolation, network access and remote branch protection need separate checks.
+<sub>Shortened output from the project root.</sub>
 
-Keep production credentials out of agent sessions. Require the `guardrails` job and code-owner review on the protected branch. See [how enforcement works and where it stops](docs/architecture.md).
+</details>
 
-## Development
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/return-dark.svg">
+  <img width="100%" src="docs/art/return.svg" alt="A feather beside the neck.">
+</picture>
 
-Run the [test suite](tests/) with `python -m unittest discover -s tests` from a real Git checkout.
-The installer tests read executable modes from Git's index. A source ZIP has no index.
-[CI](.github/workflows/ci.yml) also exercises all seven adapter combinations on Windows and Linux.
+## What gets checked, and when?
 
-On Windows, `NtCreateDirectoryObject` with `0xC0000022` means Git Bash could not start in the sandbox.
-Treat any other failure as a real failure.
+| When | What happens |
+| --- | --- |
+| Before a tool runs | Hallgoose checks file edits, shell commands and MCP calls sent by agent hooks |
+| Before a commit | Git hooks check staged files, scope, branch, secrets and commit message |
+| On a pull request | Once Hallgoose is on the base branch, GitHub Actions checks the diff against that branch's rules |
 
-[MIT License](LICENSE) · Aman Agnihotri
+## Limits
+
+Hallgoose isn't a sandbox.
+
+- A hook that never loads can't block a call. [Run a canary](docs/configuration.md#run-a-canary) in each worktree and environment. It covers only the file and shell operations tested.
+- Configure network isolation and GitHub branch protection separately. Require the `guardrails` check.
+- Keep production credentials out of agent sessions.
+
+## Guides
+
+[Installation and upgrades](docs/installation.md) · [Scopes and policy](docs/configuration.md) · [Multi-agent workflows](docs/orchestration.md) · [Architecture](docs/architecture.md)
+
+## Contributing
+
+**Got a HONK you didn't deserve?** [Report it](https://github.com/Aman-Agnihotri/hallgoose/issues) with the command and full message. Remove credentials and private paths first.
+
+[Setup, tests and pull requests](docs/CONTRIBUTING.md)
+
+## License
+
+[MIT](LICENSE) © Aman Agnihotri
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/feet-dark.svg">
+  <img width="100%" src="docs/art/feet.svg" alt="The goose’s body and feet.">
+</picture>
