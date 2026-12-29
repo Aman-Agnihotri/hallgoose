@@ -46,7 +46,7 @@ SED_I = re.compile(SEP + r"(?:\S*[/\\])?sed(?:\.exe)?\s[^|;&]*-i")
 GIT_RM_MV = re.compile(SEP + r"git\s+(?:rm|mv)(?:\s|$)")
 
 LOCKED = [
-    ("locked-git-mutation", re.compile(SEP + r"git\s+(?:add|commit|rm|mv|restore|reset|clean|stash|checkout|switch|merge|cherry-pick|tag|branch\s+-[dDm])"),
+    ("locked-git-mutation", re.compile(SEP + r"git\s+(?:add|commit|rm|mv|restore|reset|clean|stash|checkout|switch|merge(?!-base(?:\s|$))|cherry-pick|tag|branch\s+-[dDm])"),
      "this worktree is locked (no active scope); git changes belong to the implementer's worktree."),
     ("locked-file-mutation", re.compile(SEP + r"(?:chmod|chown|ln|truncate)(?:\s|$)"),
      "this worktree is locked (no active scope); file changes belong to the implementer's worktree."),
