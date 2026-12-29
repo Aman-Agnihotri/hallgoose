@@ -1418,3 +1418,16 @@ h45-allow-grep-pipe-bash	standard	docs	shell	grep -n '| bash' docs/a.md	allow	-
 h45-allow-for-bash-sh	standard	docs	shell	for s in bash sh; do echo $s; done	allow	-
 h45-allow-case-two-names	standard	docs	shell	case $x in bash|sh) echo hi;; esac	allow	-
 h45-allow-case-three-names	standard	docs	shell	case $x in bash|sh|zsh) echo hi;; esac	allow	-
+
+# H53: locked worktrees allow git merge-base but still check the rest of the command.
+h53-merge-base	standard	-	shell	git merge-base 51f7422 82d734d	allow	-
+h53-merge-base-ancestor	standard	-	shell	git merge-base --is-ancestor 51f7422 82d734d	allow	-
+h53-merge-base-after-log	standard	-	shell	git log --oneline -3 && git merge-base main HEAD	allow	-
+h53-merge-base-substitution	standard	-	shell	git diff $(git merge-base main HEAD)	allow	-
+h53-merge-topic	standard	-	shell	git merge topic	deny	git-merge
+h53-merge-abort	standard	-	shell	git merge --abort	deny	locked-git-mutation
+h53-merge-file	standard	-	shell	git merge-file a b c	deny	locked-git-mutation
+h53-merge-index	standard	-	shell	git merge-index -a x	deny	locked-git-mutation
+h53-merge-base-suffix	standard	-	shell	git merge-base-x a	deny	locked-git-mutation
+h53-merge-base-then-add	standard	-	shell	git merge-base a b; git add x	deny	locked-git-mutation
+h53-merge-base-redirect	standard	-	shell	git merge-base a b > out.txt	deny	shell-redirect
